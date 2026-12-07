@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import re
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote_plus
@@ -49,11 +50,20 @@ FORECAST_HOUR = 9         # Israel time: the day's recorded forecast is made at 
 MODEL_DAILY_CAP = 110     # headline-reading calls per day (the free allowance is 150)
 MIN_SAMPLES = 8           # forecasts of one signal type needed before its weight is adjusted
 
-# Free language model through GitHub Models (uses the workflow's own token, no extra account).
-# If the call fails or the daily allowance is used up, the keyword rules below take over.
-MODEL_URL = "https://models.github.ai/inference/chat/completions"
-CLASSIFY_MODELS = os.environ.get("CLASSIFY_MODELS", "openai/gpt-4o-mini,openai/gpt-4.1-mini").split(",")
-THESIS_MODELS = os.environ.get("THESIS_MODELS", "openai/gpt-4.1,openai/gpt-4o,openai/gpt-4o-mini").split(",")
+# Language model for reading headlines and writing the daily analysis. Any provider with an
+# OpenAI-compatible endpoint works; the first one whose key is set as a repository secret is used.
+# Without a key, or when the call fails, the keyword rules below take over.
+LLM_PROVIDERS = [
+    {"env": "GEMINI_API_KEY", "name": "Gemini", "base": "https://generativelanguage.googleapis.com/v1beta/openai",
+     "fast": ["flash-lite", "flash"], "strong": ["flash", "flash-lite"]},
+    {"env": "GROQ_API_KEY", "name": "Groq", "base": "https://api.groq.com/openai/v1",
+     "fast": ["instant", "8b", "llama"], "strong": ["versatile", "70b", "llama"]},
+    {"env": "LLM_API_KEY", "name": "custom", "base": os.environ.get("LLM_BASE_URL", ""), "fast": [""], "strong": [""]},
+]
+LLM_SKIP = ("embed", "tts", "image", "audio", "live", "vision", "guard", "whisper", "aqa", "veo", "imagen",
+            "robotics", "computer", "speech", "translate", "learnlm", "omni", "decision")
+LLM = {}                     # provider and model names chosen for this run (kept in state.json for the day)
+CLASSIFY_MODELS, THESIS_MODELS = "fast", "strong"
 CLASSIFY_BATCH = 20          # headlines per model call
 CLASSIFY_MAX_CALLS = 3       # per run
 THESIS_MAX_PER_RUN = 8
@@ -118,10 +128,14 @@ COMPANY_RULES = [
 # Macro headlines are stored once; "effect" says which way each category leans.
 MACRO_RULES = [
     {"type": "macro", "label": "הורדת ריבית", "weight": 3,
-     "kw": ["cuts rates", "rate cut", "cuts interest", "lowers rates", "הורדת ריבית", "הוריד את הריבית", "מוריד ריבית"],
+     "kw": ["cuts rates", "cut rates", "cuts interest", "lowers rates", "lowered rates",
+            "הוריד את הריבית", "הורידה את הריבית", "מוריד את הריבית"],
+     "need": ["fed", "federal reserve", "fomc", "bank of israel", "בנק ישראל", "הפד", "הנגיד"],
      "effect": {"banks": -1, "ai": 1, "tech": 1, "chips": 1, "aviation": 1}},
     {"type": "macro", "label": "העלאת ריבית", "weight": 3,
-     "kw": ["raises rates", "rate hike", "hikes rates", "העלאת ריבית", "העלה את הריבית", "מעלה ריבית"],
+     "kw": ["raises rates", "raised rates", "hikes rates", "raises interest", "lifts rates",
+            "העלה את הריבית", "העלתה את הריבית", "מעלה את הריבית"],
+     "need": ["fed", "federal reserve", "fomc", "bank of israel", "בנק ישראל", "הפד", "הנגיד"],
      "effect": {"banks": 1, "ai": -1, "tech": -1, "chips": -1, "aviation": -1}},
     {"type": "geopolitics", "label": "הסלמה ביטחונית", "weight": 3,
      "kw": ["escalation", "missile attack", "strikes on", "war with", "הסלמה", "מתקפת טילים", "מלחמה עם"],
@@ -176,6 +190,8 @@ def match_rule(text, rules):
     t = text.lower()
     best = None
     for r in rules:
+        if "need" in r and not any(k in t for k in r["need"]):
+            continue
         if any(k in t for k in r["kw"]) and (best is None or r["weight"] > best["weight"]):
             best = r
     return best
@@ -275,31 +291,73 @@ def send_telegram(text):
     return r.status_code == 200
 
 
-def ask_model(models, system, user, max_tokens=3000):
-    """One chat request to GitHub Models. Returns parsed JSON, or None when unavailable."""
-    token = os.environ.get("GITHUB_TOKEN")
-    if not token:
+def llm_provider():
+    for p in LLM_PROVIDERS:
+        if os.environ.get(p["env"]) and p["base"]:
+            return p
+    return None
+
+
+def llm_ready():
+    return llm_provider() is not None
+
+
+def choose_models(provider, kind):
+    """Pick model names for "fast" or "strong" work. Names change often, so they are read from the
+    provider's own list instead of being written here; LLM_MODELS_FAST / LLM_MODELS_STRONG override."""
+    forced = os.environ.get("LLM_MODELS_" + kind.upper())
+    if forced:
+        return [m.strip() for m in forced.split(",") if m.strip()]
+    r = requests.get(provider["base"] + "/models", timeout=30,
+                     headers={"Authorization": "Bearer " + os.environ[provider["env"]]})
+    ids = [str(m.get("id", "")).split("/")[-1] for m in r.json().get("data", [])]
+    ids = [m for m in ids if m and not any(w in m.lower() for w in LLM_SKIP)]
+
+    def version(m):
+        found = re.search(r"(\d+(?:\.\d+)?)", m)
+        return (float(found.group(1)) if found else 0.0, "preview" not in m and "exp" not in m)
+
+    out = []
+    for word in provider[kind]:
+        hits = [m for m in ids if word in m.lower() and (kind != "strong" or word != "flash" or "lite" not in m.lower())]
+        for m in sorted(hits, key=version, reverse=True)[:2]:
+            if m not in out:
+                out.append(m)
+    return out[:4]
+
+
+def ask_model(kind, system, user, max_tokens=3000):
+    """One chat request to the configured provider. Returns parsed JSON, or None when unavailable."""
+    provider = llm_provider()
+    if not provider:
         return None
+    if LLM.get("provider") != provider["name"] or kind not in LLM:
+        LLM["provider"] = provider["name"]
+        LLM[kind] = safe(choose_models, provider, kind, default=[]) or []
+        print(f"[info] {provider['name']} models for {kind}: {LLM[kind]}")
     BUDGET["used"] += 1
-    for model in models:
-        try:
-            r = requests.post(MODEL_URL, timeout=90,
-                              headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
-                              json={"model": model.strip(), "temperature": 0.1, "max_tokens": max_tokens,
-                                    "messages": [{"role": "system", "content": system},
-                                                 {"role": "user", "content": user}]})
-            if r.status_code != 200:
-                print(f"[warn] model {model}: HTTP {r.status_code} {r.text[:120]}")
-                continue
-            text = r.json()["choices"][0]["message"]["content"]
-            return json.loads(text[text.index("{"): text.rindex("}") + 1])
-        except Exception as exc:
-            body = ""
+    for model in LLM[kind]:
+        for attempt in (1, 2):
+            r = None
             try:
-                body = f" | type={r.headers.get('content-type')} len={len(r.content)} body={r.text[:300]!r}"
-            except Exception:
-                pass
-            print(f"[warn] model {model}: {exc}{body}")
+                r = requests.post(provider["base"] + "/chat/completions", timeout=90,
+                                  headers={"Authorization": "Bearer " + os.environ[provider["env"]],
+                                           "Content-Type": "application/json"},
+                                  json={"model": model, "temperature": 0.1, "max_tokens": max_tokens,
+                                        "messages": [{"role": "system", "content": system},
+                                                     {"role": "user", "content": user}]})
+                if r.status_code == 429 and attempt == 1:
+                    time.sleep(15)            # per-minute limit: wait once, then move on
+                    continue
+                if r.status_code != 200:
+                    print(f"[warn] model {model}: HTTP {r.status_code} {r.text[:200]!r}")
+                    break
+                text = r.json()["choices"][0]["message"]["content"]
+                return json.loads(text[text.index("{"): text.rindex("}") + 1])
+            except Exception as exc:
+                body = f" | body={r.text[:200]!r}" if r is not None else ""
+                print(f"[warn] model {model}: {exc}{body}")
+                break
     return None
 
 
@@ -362,6 +420,8 @@ def refine_with_model(candidates, stocks_by_id):
     for e in candidates:
         if e.get("relevant") is False or (e["stockId"] == "macro" and e.get("norule")):
             continue   # judged irrelevant, or a macro headline nobody could classify
+        if e.get("norule") and e.get("classifiedBy") == "rules" and e.get("quality", 0) < 0.9:
+            continue   # no model read it and no rule matched: only major press is worth keeping
         e.pop("norule", None)
         e.pop("relevant", None)
         keep.append(e)
@@ -370,7 +430,7 @@ def refine_with_model(candidates, stocks_by_id):
 
 def daily_thesis(watch_stocks, stocks_out, events, forecasts, analysis, now):
     """Once a day, ask the model for a full written analysis of each company. Returns True if anything changed."""
-    if not os.environ.get("GITHUB_TOKEN") or now.astimezone(IL).hour < 7:
+    if not llm_ready() or now.astimezone(IL).hour < 7:
         return False
     today = now.astimezone(IL).date().isoformat()
     out_by_id = {s["id"]: s for s in stocks_out}
@@ -760,6 +820,10 @@ def run(now=None):
     if handle_commands(watch, state):
         WATCH.write_text(json.dumps(watch, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     events = state.get("updates", [])
+    # stored headlines must still pass today's rules (the rules get stricter over time)
+    events = [e for e in events if e.get("classifiedBy") != "rules"
+              or (e["stockId"] == "macro" and match_rule(e["title"], MACRO_RULES))
+              or (e["stockId"] != "macro" and (e.get("rule") != "other" or e.get("quality", 0) >= 0.9))]
     forecasts = state.get("forecasts", [])
     weights = state.get("weights", {})
     lessons = state.get("lessons") or [dict(x) for x in SEED_LESSONS]
@@ -778,8 +842,12 @@ def run(now=None):
     today_il = now.astimezone(IL).date().isoformat()
     hour_il = now.astimezone(IL).hour
     BUDGET["used"] = (state.get("modelCalls") or {}).get(today_il, 0)
+    LLM.clear()
+    if (state.get("llm") or {}).get("day") == today_il:
+        LLM.update({k: v for k, v in state["llm"].items() if k != "day"})
     full = (now.minute // 10) % 3 == 0          # the wider set of searches runs every third scan
     alerts, new_events, stocks_out, prices = [], [], [], {}
+    first_run = not state.get("seen")
 
     open_moves = {u["stockId"]: u for u in unexplained
                   if not u.get("explainedBy") and (now - parse_iso(u["at"])) < timedelta(hours=48)}
@@ -903,7 +971,9 @@ def run(now=None):
 
     digest_key = f"{today_il}-{hour_il}"
     message = None
-    if alerts:
+    if first_run:
+        message = f"מעקב המניות הופעל: {len(stocks_out)} מניות במעקב. מעכשיו יגיעו לכאן התראות וסיכומים."
+    elif alerts:
         message = "\n\n".join(alerts[:8])
     elif hour_il in DIGEST_HOURS and state.get("lastDigest") != digest_key:
         lines = [f"{s['name']}: {DIR_HE[s['forecast']['dir']]} ({s['forecast']['confidence']}%)"
@@ -920,7 +990,7 @@ def run(now=None):
               "lessons": lessons[:40]}
     private = {"unexplained": unexplained[-60:], "learnedQueries": learned, "alerted": alerted,
                "lastDigest": state.get("lastDigest"), "seen": seen, "tgOffset": state.get("tgOffset", 0),
-               "modelCalls": {today_il: BUDGET["used"]}}
+               "modelCalls": {today_il: BUDGET["used"]}, "llm": dict(LLM, day=today_il)}
     DATA.parent.mkdir(parents=True, exist_ok=True)
     DATA.write_text(json.dumps(public, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     STATE.write_text(json.dumps(private, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")

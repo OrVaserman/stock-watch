@@ -69,7 +69,7 @@ assert "price" not in st["rafael"] and "forecast" not in st["rafael"]
 titles = [e["title"] for e in res["updates"]]
 assert "Unrelated headline about cooking" not in titles
 assert any(e["important"] for e in res["updates"])
-assert len(res["forecasts"]) == n_traded and msg and sent, "expected alert on the important headline"
+assert len(res["forecasts"]) == n_traded and "הופעל" in msg and len(sent) == 1, "the first run sends one hello, not a flood"
 n_events = len(res["updates"])
 
 # same hour again: nothing new, no duplicate events or forecasts
@@ -91,14 +91,13 @@ assert "seen" not in pub and "tgOffset" not in pub, "bookkeeping must stay out o
 assert "seen" in json.loads(scan.STATE.read_text(encoding="utf-8"))
 json.loads(scan.DATA.read_text(encoding="utf-8"))
 print("rules-only checks passed")
-print("sample alert:\n" + sent[0])
 print("ANT forecast:", st["ant"]["forecast"])
 print("POLI forecast:", st["poli"]["forecast"])
 
 
 # ---- part 2: with the language model (faked here) ----------------------------
 import os  # noqa: E402
-os.environ["GITHUB_TOKEN"] = "test"
+os.environ["GEMINI_API_KEY"] = "test"
 scan.DATA = tmp / "data2.json"
 scan.STATE = tmp / "state2.json"
 scan.ANALYSIS = tmp / "analysis2.json"
@@ -170,9 +169,10 @@ print("model checks passed")
 
 # ---- part 3: leader statements, unexplained moves, learning, Telegram commands -------------
 scan.ask_model = lambda *a, **k: None
-os.environ.pop("GITHUB_TOKEN", None)
+os.environ.pop("GEMINI_API_KEY", None)
 scan.DATA = tmp / "data3.json"
 scan.STATE = tmp / "state3.json"
+scan.STATE.write_text('{"seen": ["earlier"]}')            # not a first run
 scan.ANALYSIS = tmp / "analysis3.json"
 sent.clear()
 t0 = datetime(2026, 12, 7, 12, 0, tzinfo=timezone.utc)
@@ -196,6 +196,7 @@ assert res["lessons"][0]["id"] == "l-2026-12-07-leader-statement"
 # a 5% drop with no stored reason is flagged, then explained by a boosted search, which becomes a lesson
 scan.DATA = tmp / "data4.json"
 scan.STATE = tmp / "state4.json"
+scan.STATE.write_text('{"seen": ["earlier"]}')            # not a first run
 sent.clear()
 scan.fetch_news = lambda q, lang: []
 
