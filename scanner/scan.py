@@ -294,7 +294,12 @@ def ask_model(models, system, user, max_tokens=3000):
             text = r.json()["choices"][0]["message"]["content"]
             return json.loads(text[text.index("{"): text.rindex("}") + 1])
         except Exception as exc:
-            print(f"[warn] model {model}: {exc}")
+            body = ""
+            try:
+                body = f" | type={r.headers.get('content-type')} len={len(r.content)} body={r.text[:300]!r}"
+            except Exception:
+                pass
+            print(f"[warn] model {model}: {exc}{body}")
     return None
 
 
