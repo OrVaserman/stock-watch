@@ -283,4 +283,10 @@ fc = [{"dir": "up", "confidence": 65, "outcome": "wrong"}] * 8 + [{"dir": "up", 
    + [{"dir": "down", "confidence": 45, "outcome": "correct"}] * 5 + [{"dir": "down", "confidence": 45, "outcome": "wrong"}] * 2
 ls, m = [], {}
 assert scan.calibrate(fc, m, ls, t0) == 55 and ls and scan.make_forecast(8, [], None, t0, 55)["confidence"] == 55
+# one story reported by many outlets counts once, not many times
+one = [dict(evs[-1], at=scan.iso(t0 - timedelta(hours=2)))]
+many = one * 8
+s1 = scan.score_stock(st, one, None, None, None, t0)[0]
+s8 = scan.score_stock(st, many, None, None, None, t0)[0]
+assert s1 < s8 < 1.5 * s1, (s1, s8)
 print("self-improvement checks passed")

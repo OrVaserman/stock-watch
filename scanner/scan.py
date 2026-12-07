@@ -585,9 +585,18 @@ def score_stock(stock, events, change_pct, momentum_pct, sentiment, now, weights
                * learned_mult(weights, kind))
         parts.append((val, e.get("label") or e["title"][:40], kind))
     parts.sort(key=lambda p: -abs(p[0]))
-    score = sum(p[0] for p in parts)
+    # Ten outlets reporting one story are one signal, not ten: within each signal type and direction
+    # the strongest headline counts in full, the second at 30%, the third at 10%, the rest not at all.
+    score, seen_kind, shown = 0.0, {}, []
+    for v, label, kind in parts:
+        key = (kind, v > 0)
+        rank = seen_kind.get(key, 0)
+        seen_kind[key] = rank + 1
+        score += v * (1.0, 0.3, 0.1)[rank] if rank < 3 else 0.0
+        if rank == 0:
+            shown.append((v, label))
     dominant = parts[0][2] if parts else "momentum"
-    reasons = [f"{label} ({'+' if v > 0 else '−'})" for v, label, _ in parts[:3]]
+    reasons = [f"{label} ({'+' if v > 0 else '−'})" for v, label in shown[:3]]
     if momentum_pct is not None:
         m = max(-1.0, min(1.0, momentum_pct / 5.0)) * P["momentum"] * learned_mult(weights, "momentum")
         score += m
@@ -615,6 +624,8 @@ def make_forecast(score, reasons, accuracy, now, cap=None):
         conf = min(conf, 45)   # the track record is poor, so do not sound sure
     if cap:
         conf = min(conf, cap)  # high-confidence calls have not been earning their confidence
+    if not llm_ready():
+        conf = min(conf, 55)   # headlines were sorted by keywords only, so do not sound sure
     text = "אותות: " + ", ".join(reasons) + "." if reasons else "אין אותות מספיק חזקים לכיוון כלשהו."
     return {"dir": direction, "confidence": round(conf), "reason": text, "at": iso(now), "score": round(score, 2)}
 
