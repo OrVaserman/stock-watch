@@ -1,0 +1,319 @@
+{
+  "stocks": [
+    {
+      "id": "poli",
+      "name": "בנק הפועלים",
+      "nameEn": "Bank Hapoalim",
+      "ticker": "POLI.TA",
+      "display": "POLI",
+      "exchange": "בורסת תל אביב",
+      "category": "banks",
+      "currency": "ILS",
+      "status": "traded",
+      "queries": [
+        "בנק הפועלים",
+        "Bank Hapoalim"
+      ],
+      "match": [
+        "הפועלים",
+        "hapoalim"
+      ]
+    },
+    {
+      "id": "ant",
+      "name": "Anthropic",
+      "nameEn": "Anthropic",
+      "ticker": "ANT",
+      "display": "ANT",
+      "exchange": "נאסד\"ק",
+      "stocktwits": "ANT",
+      "category": "ai",
+      "currency": "USD",
+      "status": "traded",
+      "statusNote": "נסחרת בנאסד\"ק מאז 19 בנובמבר 2026.",
+      "queries": [
+        "Anthropic stock",
+        "Anthropic",
+        "אנתרופיק"
+      ],
+      "match": [
+        "anthropic",
+        "אנתרופיק",
+        "claude"
+      ],
+      "leaders": [
+        "Dario Amodei"
+      ]
+    },
+    {
+      "id": "iai",
+      "name": "התעשייה האווירית",
+      "nameEn": "Israel Aerospace Industries IAI",
+      "category": "defense",
+      "status": "ipo",
+      "statusNote": "חברה ממשלתית שעוד לא נסחרת. ההנפקה בתהליך.",
+      "queries": [
+        "התעשייה האווירית",
+        "Israel Aerospace Industries",
+        "בועז לוי התעשייה האווירית"
+      ],
+      "match": [
+        "התעשייה האווירית",
+        "תע\"א",
+        "israel aerospace",
+        "iai"
+      ]
+    },
+    {
+      "id": "rafael",
+      "name": "רפאל",
+      "nameEn": "Rafael Advanced Defense Systems",
+      "category": "defense",
+      "status": "private",
+      "statusNote": "חברה ממשלתית שלא נסחרת בבורסה.",
+      "queries": [
+        "רפאל מערכות לחימה",
+        "Rafael Advanced Defense Systems"
+      ],
+      "match": [
+        "רפאל",
+        "rafael"
+      ],
+      "leaders": [
+        "יואב תורג'מן"
+      ]
+    },
+    {
+      "id": "anduril",
+      "name": "Anduril",
+      "nameEn": "Anduril Industries Palmer Luckey",
+      "category": "defense",
+      "status": "private",
+      "statusNote": "החברה הביטחונית של פאלמר לאקי, מייסד אוקיולוס. פרטית ולא נסחרת.",
+      "queries": [
+        "Anduril Industries"
+      ],
+      "match": [
+        "anduril"
+      ],
+      "leaders": [
+        "Palmer Luckey"
+      ]
+    },
+    {
+      "id": "elal",
+      "name": "אל על",
+      "nameEn": "El Al Israel Airlines",
+      "ticker": "ELAL.TA",
+      "display": "ELAL",
+      "exchange": "בורסת תל אביב",
+      "category": "aviation",
+      "currency": "ILS",
+      "status": "traded",
+      "queries": [
+        "אל על",
+        "El Al Airlines"
+      ],
+      "match": [
+        "אל על",
+        "el al airlines",
+        "el al israel"
+      ]
+    },
+    {
+      "id": "amd",
+      "name": "AMD",
+      "nameEn": "Advanced Micro Devices",
+      "ticker": "AMD",
+      "display": "AMD",
+      "exchange": "נאסד\"ק",
+      "stocktwits": "AMD",
+      "category": "chips",
+      "currency": "USD",
+      "status": "traded",
+      "queries": [
+        "AMD stock",
+        "Advanced Micro Devices"
+      ],
+      "match": [
+        "amd",
+        "advanced micro devices"
+      ],
+      "leaders": [
+        "Lisa Su"
+      ]
+    },
+    {
+      "id": "eslt",
+      "name": "אלביט מערכות",
+      "nameEn": "Elbit Systems",
+      "ticker": "ESLT.TA",
+      "display": "ESLT",
+      "exchange": "בורסת תל אביב",
+      "category": "defense",
+      "currency": "ILS",
+      "status": "traded",
+      "queries": [
+        "אלביט מערכות",
+        "Elbit Systems"
+      ],
+      "match": [
+        "אלביט מערכות",
+        "elbit systems"
+      ],
+      "leaders": [
+        "בצלאל מכליס"
+      ]
+    },
+    {
+      "id": "nxsn",
+      "name": "נקסט ויז'ן",
+      "nameEn": "Next Vision Stabilized Systems",
+      "ticker": "NXSN.TA",
+      "display": "NXSN",
+      "exchange": "בורסת תל אביב",
+      "category": "defense",
+      "currency": "ILS",
+      "status": "traded",
+      "queries": [
+        "נקסט ויז'ן",
+        "Next Vision Stabilized Systems"
+      ],
+      "match": [
+        "נקסט ויז'ן",
+        "נקסט ויזן",
+        "next vision"
+      ]
+    },
+    {
+      "id": "aryt",
+      "name": "ארית תעשיות",
+      "nameEn": "Aryt Industries",
+      "ticker": "ARYT.TA",
+      "display": "ARYT",
+      "exchange": "בורסת תל אביב",
+      "category": "defense",
+      "currency": "ILS",
+      "status": "traded",
+      "queries": [
+        "ארית תעשיות",
+        "רשף טכנולוגיות"
+      ],
+      "match": [
+        "ארית",
+        "רשף טכנולוגיות",
+        "aryt"
+      ]
+    },
+    {
+      "id": "bsen",
+      "name": "מנועי בית שמש",
+      "nameEn": "Bet Shemesh Engines",
+      "ticker": "BSEN.TA",
+      "display": "BSEN",
+      "exchange": "בורסת תל אביב",
+      "category": "defense",
+      "currency": "ILS",
+      "status": "traded",
+      "queries": [
+        "מנועי בית שמש",
+        "Bet Shemesh Engines"
+      ],
+      "match": [
+        "מנועי בית שמש",
+        "בית שמש מנועים",
+        "bet shemesh engines"
+      ]
+    },
+    {
+      "id": "ktos",
+      "name": "Kratos",
+      "nameEn": "Kratos Defense & Security Solutions",
+      "ticker": "KTOS",
+      "display": "KTOS",
+      "exchange": "נאסד\"ק",
+      "stocktwits": "KTOS",
+      "category": "defense",
+      "currency": "USD",
+      "status": "traded",
+      "queries": [
+        "Kratos Defense"
+      ],
+      "match": [
+        "kratos"
+      ],
+      "leaders": [
+        "Eric DeMarco"
+      ]
+    },
+    {
+      "id": "avav",
+      "name": "AeroVironment",
+      "nameEn": "AeroVironment",
+      "ticker": "AVAV",
+      "display": "AVAV",
+      "exchange": "נאסד\"ק",
+      "stocktwits": "AVAV",
+      "category": "defense",
+      "currency": "USD",
+      "status": "traded",
+      "queries": [
+        "AeroVironment"
+      ],
+      "match": [
+        "aerovironment"
+      ],
+      "leaders": [
+        "Wahid Nawabi"
+      ]
+    },
+    {
+      "id": "krmn",
+      "name": "Karman",
+      "nameEn": "Karman Holdings",
+      "ticker": "KRMN",
+      "display": "KRMN",
+      "exchange": "בורסת ניו יורק",
+      "stocktwits": "KRMN",
+      "category": "defense",
+      "currency": "USD",
+      "status": "traded",
+      "queries": [
+        "Karman Holdings",
+        "Karman Space & Defense"
+      ],
+      "match": [
+        "karman"
+      ]
+    },
+    {
+      "id": "pltr",
+      "name": "Palantir",
+      "nameEn": "Palantir Technologies",
+      "ticker": "PLTR",
+      "display": "PLTR",
+      "exchange": "נאסד\"ק",
+      "stocktwits": "PLTR",
+      "category": "defense",
+      "currency": "USD",
+      "status": "traded",
+      "queries": [
+        "Palantir"
+      ],
+      "match": [
+        "palantir"
+      ],
+      "leaders": [
+        "Alex Karp"
+      ]
+    }
+  ],
+  "macro": {
+    "queries": [
+      "בנק ישראל ריבית",
+      "Federal Reserve interest rate decision",
+      "הפסקת אש",
+      "chip export controls"
+    ]
+  }
+}
