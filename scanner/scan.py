@@ -141,7 +141,9 @@ COMPANY_RULES = [
             "רוכשת את", "רכישת", "מיזוג עם", "תרכוש את", "רכשה את"],
      "skip": ["buys shares", "buys stock", "adds shares", "stake in", "קנה מניות", "talks collapse"]},
     {"type": "contract", "label": "חוזה או הזמנה גדולה", "dir": 1, "weight": 3, "subject": True,
-     "kw": ["wins contract", "awarded", "contract worth", "order worth", "signs deal", "partnership",
+     "kw": ["wins contract", "awarded", "contract worth", "order worth", "signs deal", "partnership", "secures contract",
+            "lands contract", "wins order", "receives order", "army contract", "navy contract", "air force contract",
+            "pentagon contract", "defense contract", "government contract", "contract from", "contracts to supply",
             "זכתה בחוזה", "חוזה בהיקף", "הזמנה בהיקף", "עסקת ענק", "חתמה על הסכם", "שיתוף פעולה"]},
     {"type": "legal", "label": "תביעה, חקירה או רגולציה", "dir": -1, "weight": 3,
      "kw": ["lawsuit", "sued", "probe", "investigation", "antitrust", "fined", "subpoena",
@@ -249,6 +251,8 @@ def match_rule(text, rules, names=(), leaders=()):
     """The strongest rule whose keywords appear in the headline. names: how the company is written
     (for rules that need it named first); leaders: its leaders (for rules about what a leader said)."""
     t = text.lower()
+    # amounts are taken out, so "wins $1.2 billion contract" reads as "wins contract"
+    t = re.sub(r"\s+", " ", re.sub(r"(?:us)?\$\s?[\d.,]+\s?(?:billion|million|bn|m|b)?|[\d.,]+\s?(?:billion|million|מיליארד|מיליון)(?: dollars| דולר| ש\"ח)?", " ", t))
     bare = t
     for n in names:
         if n:
@@ -340,6 +344,11 @@ def fetch_symbol(name):
 
 
 TG = {"chat": None, "claimed": False, "status": ""}   # chat found automatically when TELEGRAM_CHAT_ID is not set
+
+
+def b_(name):
+    """Hebrew "in" before a name: "בבנק הפועלים", but "ב-AMD"."""
+    return ("ב" if HEB_RE.match(name or "") else "ב-") + (name or "")
 
 
 def why_for(rule):
@@ -462,6 +471,44 @@ def fetch_news(query, lang):
 
 
 NEWS = {"fail": 0, "ok": 0, "paused": False}
+SEARCH = {"engines": {}, "queries": {}, "n": 0}   # per run: what each engine and query found
+
+
+def fetch_bing(query, lang):
+    """Headlines from Bing News RSS: a second index, which catches stories Google News misses."""
+    import feedparser
+    from urllib.parse import urlparse, parse_qs
+    params = {"q": query, "format": "rss", "setlang": "he" if lang == "he" else "en-US", "cc": "IL" if lang == "he" else "US"}
+    r = requests.get("https://www.bing.com/news/search", params=params, headers=UA, timeout=20)
+    if r.status_code != 200:
+        return []
+    out = []
+    for e in feedparser.parse(r.content).entries[:30]:
+        link = e.get("link", "")
+        real = (parse_qs(urlparse(link).query).get("url") or [link])[0]
+        src = e.get("news_source") or e.get("source", {}).get("title", "") or urlparse(real).netloc.replace("www.", "")
+        pp = e.get("published_parsed")
+        at = datetime(*pp[:6], tzinfo=timezone.utc) if pp else datetime.now(timezone.utc)
+        out.append({"title": e.get("title", "").strip(), "source": src, "url": real, "at": at})
+    return out
+
+
+def fetch_yahoo(ticker):
+    """Yahoo Finance's own headline feed for one ticker."""
+    import feedparser
+    from urllib.parse import urlparse
+    r = requests.get("https://feeds.finance.yahoo.com/rss/2.0/headline", headers=UA, timeout=20,
+                     params={"s": ticker, "region": "US", "lang": "en-US"})
+    if r.status_code != 200:
+        return []
+    out = []
+    for e in feedparser.parse(r.content).entries[:30]:
+        pp = e.get("published_parsed")
+        at = datetime(*pp[:6], tzinfo=timezone.utc) if pp else datetime.now(timezone.utc)
+        link = e.get("link", "")
+        out.append({"title": e.get("title", "").strip(), "url": link,
+                    "source": "Yahoo Finance" if "yahoo" in link else urlparse(link).netloc.replace("www.", ""), "at": at})
+    return out
 SOURCES = {}     # how each outside source answered in this run, shown on the site
 # the SEC asks automated readers to name themselves as "Name email" and refuses other formats
 SEC_UA = {"User-Agent": "OrVaserman stock-watch " + (os.environ.get("SEC_CONTACT_EMAIL", "").strip()
@@ -583,14 +630,14 @@ def sec_events(stock, cik, known, now):
                 w = 4 if t["buy"] >= 1_000_000 else 3
                 out.append(make_event(sid, eid, iso(at), "insider", "קנייה של בעל עניין", 1, w,
                                       f"{who} bought {money(t['buy'])} of {name} stock",
-                                      f"קנייה של בעל עניין ב{stock['name']}: {who} קנה מניות בשווי {money_he(t['buy'])}", url, "SEC Form 4",
+                                      f"קנייה של בעל עניין {b_(stock['name'])}: {who} קנה מניות בשווי {money_he(t['buy'])}", url, "SEC Form 4",
                                       important=w >= 3))
             else:
                 w = 1 if t["plan"] else (3 if t["sell"] >= 10_000_000 else 2)
                 note = " לפי תוכנית מכירות קבועה מראש" if t["plan"] else ""
                 out.append(make_event(sid, eid, iso(at), "insider", "מכירה של בעל עניין", -1 if not t["plan"] else 0, w,
                                       f"{who} sold {money(t['sell'])} of {name} stock",
-                                      f"מכירה של בעל עניין ב{stock['name']}: {who} מכר מניות בשווי {money_he(t['sell'])}{note}", url, "SEC Form 4"))
+                                      f"מכירה של בעל עניין {b_(stock['name'])}: {who} מכר מניות בשווי {money_he(t['sell'])}{note}", url, "SEC Form 4"))
         elif form in ("S-1", "S-3", "S-3ASR", "424B5", "F-1", "F-3"):
             out.append(make_event(sid, eid, iso(at), "dilution", "תשקיף להנפקת ניירות ערך", -1, 2,
                                   f"{name} files {form} for a securities offering",
@@ -983,6 +1030,28 @@ def refine_with_model(candidates, stocks_by_id):
     return keep
 
 
+SEARCH_TERMS_SYSTEM = """You help a news scanner not miss material news about one listed company.
+Return only JSON: {"queries": [up to 4 short news-search phrases, English or Hebrew, that would find material news the
+company name alone misses: main products, subsidiaries, big customers or programmes, current CEO or founder],
+"aliases": [up to 4 distinctive names that, when they appear in a headline, almost surely mean this company: product or
+brand names, a subsidiary, the CEO's full name. Never generic words]}"""
+GENERIC = {"stock", "stocks", "shares", "company", "bank", "ai", "chip", "chips", "defense", "airline", "israel", "the",
+           "group", "systems", "technologies", "holdings", "industries", "inc", "ltd"}
+
+
+def ai_search_terms(stock, recent):
+    got = ask_model(THESIS_MODELS, SEARCH_TERMS_SYSTEM,
+                    json.dumps({"company": stock.get("nameEn") or stock["name"], "hebrew_name": stock["name"],
+                                "ticker": stock.get("ticker", ""), "status": stock.get("status", ""),
+                                "recent_headlines": recent[:8]}, ensure_ascii=False), max_tokens=500)
+    if not got:
+        return None
+    qs = [str(q).strip()[:60] for q in (got.get("queries") or []) if str(q).strip()][:4]
+    al = [str(a).strip()[:40] for a in (got.get("aliases") or [])
+          if len(str(a).strip()) >= 4 and str(a).strip().lower() not in GENERIC][:4]
+    return {"queries": qs, "aliases": al}
+
+
 def daily_thesis(watch_stocks, stocks_out, events, forecasts, analysis, now):
     """Once a day, ask the model for a full written analysis of each company. Returns True if anything changed."""
     if not llm_ready() or now.astimezone(IL).hour < 7:
@@ -1049,14 +1118,21 @@ def safe(fn, *args, default=None):
 
 
 # ---- core logic ------------------------------------------------------------
-def queries_for(stock, full, extra):
-    """Search phrases for one stock. The first is used every run; the rest every third run."""
+def queries_for(stock, full, extra, ai=(), qstats=None, scan_n=0):
+    """Search phrases for one stock. The first is used every run; the rest every third run. A phrase that
+    has run 30 times without finding anything relevant is tried only every fourth wide scan."""
     base = list(stock.get("queries", []))
     if stock["id"] == "macro":
         return base if full else base[:2]
     leaders = list(stock.get("leaders", []))
     generic = [f"{stock.get('nameEn') or stock['name']} CEO", f"מנכ\"ל {stock['name']}"]
-    qs = base[:1] + (base[1:] + leaders + generic if full else []) + list(extra)
+    wide = base[1:] + leaders + generic + list(ai) if full else []
+    if qstats is not None:
+        def useful(q):
+            runs, hits = (qstats.get(f"{stock['id']}|{q}") or [0, 0])[:2]
+            return hits > 0 or runs < 30 or (scan_n // 3) % 4 == 0
+        wide = [q for q in wide if useful(q)]
+    qs = base[:1] + wide + list(extra)
     seen, out = set(), []
     for q in qs:
         if q and q not in seen:
@@ -1065,17 +1141,39 @@ def queries_for(stock, full, extra):
     return out
 
 
-def collect_events(stock, known_ids, now, full=True, extra=()):
-    """New headlines for one stock (or the macro pseudo-stock), classified."""
+def collect_events(stock, known_ids, now, full=True, extra=(), ai=None, qstats=None, scan_n=0):
+    """New headlines for one stock (or the macro pseudo-stock), classified. Google News runs every scan;
+    on wide scans Bing News and Yahoo Finance's ticker feed are searched too."""
     is_macro = stock["id"] == "macro"
     rules = MACRO_RULES if is_macro else COMPANY_RULES
-    match = [m.lower() for m in stock.get("match", []) + stock.get("leaders", [])]
+    ai = ai or {}
+    match = [m.lower() for m in stock.get("match", []) + stock.get("leaders", []) + list(ai.get("aliases", []))]
     # headlines usually name a leader by surname only; short surnames would match unrelated words
     match += [n.split()[-1].lower() for n in stock.get("leaders", []) if len(n.split()[-1]) >= 5]
+    if stock.get("display") and len(stock["display"]) >= 3:
+        match.append(f"({stock['display'].lower()})")
     new = []
-    for q in queries_for(stock, full, extra):
+    qs = queries_for(stock, full, extra, ai.get("queries", []), qstats, scan_n)
+    jobs = [("google", q) for q in qs]
+    if full and not is_macro:
+        he = next((q for q in qs if re.search(r"[֐-׿]", q)), None)
+        jobs += [("bing", q) for q in dict.fromkeys([qs[0], he]) if q]
+        if stock.get("ticker"):
+            jobs.append(("yahoo", stock["ticker"]))
+    for engine, q in jobs:
         lang = "he" if re.search(r"[֐-׿]", q) else "en"
-        for item in safe(fetch_news, q, lang, default=[]) or []:
+        if engine == "google":
+            items = safe(fetch_news, q, lang, default=[]) or []
+        elif engine == "bing":
+            items = safe(fetch_bing, q, lang, default=[]) or []
+        else:
+            items = safe(fetch_yahoo, q, default=[]) or []
+        st_e = SEARCH["engines"].setdefault(engine, {"items": 0, "new": 0})
+        st_e["items"] += len(items)
+        qkey = f"{stock['id']}|{q}"
+        qrec = SEARCH["queries"].setdefault(qkey, [0, 0])
+        qrec[0] += 1
+        for item in items:
             title = item["title"]
             if not title or (now - item["at"]) > timedelta(days=3):
                 continue
@@ -1086,6 +1184,8 @@ def collect_events(stock, known_ids, now, full=True, extra=()):
             if eid in known_ids:
                 continue
             known_ids.add(eid)
+            st_e["new"] += 1
+            qrec[1] += 1
             quality = source_quality(item["source"])
             weight = rule["weight"] if rule else 1
             direction = 0 if is_macro or not rule else rule["dir"]
@@ -1099,7 +1199,7 @@ def collect_events(stock, known_ids, now, full=True, extra=()):
             new.append({
                 "id": eid, "stockId": stock["id"], "at": iso(item["at"]),
                 "type": "macro" if is_macro else (rule["type"] if rule and rule["type"] in ("analyst", "statement") else "news"),
-                "q": q,
+                "q": q, "via": engine, "foundAt": iso(now),
                 "rule": rule["type"] if rule else "other", "label": label, "classifiedBy": "rules",
                 "norule": rule is None,
                 "title": title,
@@ -1120,11 +1220,19 @@ def learned_mult(weights, kind):
     return max(0.5, min(1.4, 0.4 + 1.2 * w.get("ok", 0) / n))
 
 
+ADJ = {}          # per-stock signal multipliers written by post-mortems of confident misses
+
+
+def adj_mult(sid, kind):
+    return (ADJ.get(sid) or {}).get(kind, 1.0)
+
+
 HORIZON_SPAN = {"days": 1.0, "weeks": 2.5, "months": 5.0}   # how much slower news of each horizon fades
 SIZE_MULT = {0: 0.3, 1: 0.7, 2: 1.0, 3: 1.4}                # the model's estimate of how big the effect is
 
 
-def score_stock(stock, events, change_pct, momentum_pct, sentiment, now, weights=None, params=None, market_pct=None):
+def score_stock(stock, events, change_pct, momentum_pct, sentiment, now, weights=None, params=None, market_pct=None,
+                thesis=None):
     """Weighted, time-decayed sum of signals. Returns (score, reasons, dominant signal type)."""
     P = params or PARAMS
     parts = []
@@ -1150,7 +1258,7 @@ def score_stock(stock, events, change_pct, momentum_pct, sentiment, now, weights
         if e["stockId"] != "macro":     # blend the forecast record with how prices really reacted to such news
             learned = (learned + reaction_mult(e["stockId"], kind)) / 2 * source_mult(e.get("source"))
         val = (d * e.get("weight", 1) * e.get("quality", DEFAULT_QUALITY) * 0.5 ** (age / (P["half_life"] * span))
-               * learned * SIZE_MULT.get(e.get("size"), 1.0))
+               * learned * SIZE_MULT.get(e.get("size"), 1.0) * adj_mult(stock["id"], kind))
         parts.append((val, e.get("label") or e["title"][:40], kind))
     parts.sort(key=lambda p: -abs(p[0]))
     # Ten outlets reporting one story are one signal, not ten: within each signal type and direction
@@ -1169,6 +1277,10 @@ def score_stock(stock, events, change_pct, momentum_pct, sentiment, now, weights
         m = max(-1.0, min(1.0, momentum_pct / 5.0)) * P["momentum"] * learned_mult(weights, "momentum")
         score += m
         reasons.append(f"מומנטום 5 ימים {momentum_pct:+.1f}%")
+    if thesis is not None:         # the full written analysis is a slow background lean, not a daily trigger
+        score += max(-1.0, min(1.0, thesis / 100)) * 0.8 * learned_mult(weights, "thesis")
+        if abs(thesis) >= 40:
+            reasons.append("הניתוח המלא נוטה " + ("לחיוב" if thesis > 0 else "לשלילה"))
     if market_pct is not None:     # most stocks move with their market; the learned weight decides how much
         mk = max(-1.0, min(1.0, market_pct / 3.0)) * 0.5 * learned_mult(weights, "market")
         score += mk
@@ -1324,7 +1436,7 @@ def reaction_lessons(lessons, now):
                            f"ידיעות מסוג \"{label}\" {'הזיזו את המחיר פחות מהצפוי' if band == 'weak' else 'הזיזו את המחיר בעקביות'}",
                            f"מתוך {st['n']} ידיעות כאלה, המניה זזה בכיוון הצפוי (מעבר לתנועת השוק) ב-{round(hit * 100)}% מהמקרים, "
                            f"ובממוצע {st['sum'] / st['n']:+.2f}% ביום המסחר שאחרי.",
-                           "המשקל של הסוג הזה בתחזית עודכן לפי הרקורד, וההערכה ליד כל ידיעה כזאת מוצגת לפי התגובות שנמדדו.")
+                           "המשקל של הסוג הזה בתחזית עודכן לפי הרקורד, וההערכה ליד כל ידיעה כזאת מוצגת לפי התגובות שנמדדו.", sig=2, cat="reaction")
             bands[kind] = band
 
 
@@ -1361,6 +1473,81 @@ def digest(stocks_out, events, now):
     top = [n["headline"] for n in news[:3]]
     return ("סיכום מעקב מניות\n" + "\n".join(lines) + (("\nמה חשוב:\n• " + "\n• ".join(top)) if top else "")
             + f"\nכותרות חדשות ב-5 השעות האחרונות: {len(since)}")
+
+
+POSTMORTEM_SYSTEM = """You review a missed stock forecast for a private investor's tracker, in Hebrew.
+You get the forecast, the reasons behind it, the actual price move and the headlines around that time.
+Explain plainly why the price moved, what the forecast missed or misread, and one rule that would have helped.
+Use only the facts given; if they do not explain the move, say so. No advice to buy or sell.
+Return only JSON: {"cause": "<1-2 sentences>", "missed": "<1 sentence>", "lesson": "<1 sentence rule>",
+"significance": <1 small, 2 meaningful, 3 major>, "adjust": {"signal": "<one of the signal kinds given, or empty>",
+"change": "<down | up | empty>"}}"""
+
+
+def post_mortems(forecasts, events, stocks_by_id, lessons, now, budget=2):
+    """Every confident next-day call that missed by a real move is examined: by the model when it can,
+    otherwise from the record. The signal that misled is weighted down for that stock, and a lesson says why."""
+    done = 0
+    for f in forecasts:
+        if f.get("resolvedAt") != iso(now) or f.get("outcome") != "wrong" or f["dir"] == "flat":
+            continue
+        if int(f.get("horizonDays") or 1) != 1 or (f.get("confidence") or 0) < 58 or not f.get("priceAt"):
+            continue
+        chg = (f["priceAfter"] / f["priceAt"] - 1) * 100
+        if abs(chg) < 2:
+            continue
+        st = stocks_by_id.get(f["stockId"]) or {"name": f["stockId"]}
+        made = parse_iso(f["at"])
+        around = [e for e in events if e["stockId"] in (f["stockId"], "macro")
+                  and made - timedelta(days=2) <= parse_iso(e["at"]) <= now][:14]
+        kinds = sorted({e.get("rule") or "other" for e in around} | {f.get("signal") or "other"})
+        got = None
+        if done < budget and llm_ready():
+            got = ask_model(THESIS_MODELS, POSTMORTEM_SYSTEM, json.dumps({
+                "company": st.get("nameEn") or st["name"], "forecast": DIR_HE.get(f["dir"]), "confidence": f.get("confidence"),
+                "deciding_signal": f.get("signal"), "actual_move_pct": round(chg, 2), "signal_kinds": kinds,
+                "headlines": [{"at": e["at"][:16], "headline": e.get("titleHe") or e["title"], "lean": e.get("impact"),
+                               "kind": e.get("rule"), "weight": e.get("weight")} for e in around]}, ensure_ascii=False),
+                max_tokens=700)
+            done += 1
+        adj = (got or {}).get("adjust") or {}
+        kind = adj.get("signal") if adj.get("signal") in kinds else (f.get("signal") or "other")
+        up = adj.get("change") == "up"
+        cur = ADJ.setdefault(f["stockId"], {}).get(kind, 1.0)
+        new = round(max(0.5, min(1.5, cur * (1.15 if up else 0.85))), 2)
+        ADJ[f["stockId"]][kind] = new
+        label = TYPE_LABELS.get(kind, "מומנטום" if kind == "momentum" else kind)
+        try:
+            sig = max(1, min(3, int((got or {}).get("significance") or (3 if abs(chg) >= 5 else 2))))
+        except (TypeError, ValueError):
+            sig = 2
+        if got and got.get("cause"):
+            what = f"{got['cause']} {got.get('missed', '')}".strip()
+            fix = f"{got.get('lesson', '')} המשקל של \"{label}\" {b_(st['name'])} עודכן לפי {new:.2f}.".strip()
+        else:
+            tops = "; ".join((e.get("titleHe") or e["title"])[:80] for e in around[:2])
+            what = f"האות שהכריע את התחזית היה \"{label}\"." + (f" ידיעות באותו זמן: {tops}." if tops else "")
+            fix = f"המשקל של \"{label}\" {b_(st['name'])} ירד לפי {new:.2f}, עד שהרקורד ישתפר."
+        add_lesson(lessons, f"l-miss-{f['id']}", now,
+                   f"החטאה {b_(st['name'])}: צפינו ש{DIR_HE.get(f['dir'], '')} ({f.get('confidence')}%), המניה זזה {chg:+.1f}%",
+                   what, fix, f["stockId"], sig=sig, cat="miss")
+
+
+def search_summary(state, ai_terms, learned, now):
+    """For the site: what each engine found in the last week, how late stories are found, extra phrases."""
+    eng = {}
+    for day, row in (state.get("engines") or {}).items():
+        for k, v in row.items():
+            e = eng.setdefault(k, {"items": 0, "new": 0})
+            e["items"] += v.get("items", 0)
+            e["new"] += v.get("new", 0)
+    lags = sorted(x["h"] for x in (state.get("lags") or []))
+    imp = sorted(x["h"] for x in (state.get("lags") or []) if x.get("imp"))
+    med = lambda a: a[len(a) // 2] if a else None
+    return {"engines": eng, "lagMedian": med(lags), "lagImportant": med(imp), "lagN": len(lags),
+            "aiQueries": sum(len((v or {}).get("queries", [])) for v in ai_terms.values()),
+            "aiAliases": sum(len((v or {}).get("aliases", [])) for v in ai_terms.values()),
+            "promoted": sum(len(v) for v in learned.values())}
 
 
 def weekly_report(stocks_out, forecasts, events, lessons, hist_by_id, now):
@@ -1477,11 +1664,12 @@ def accuracy_for(forecasts, stock_id):
     return sum(f["outcome"] == "correct" for f in done) / len(done) if len(done) >= 10 else None
 
 
-def add_lesson(lessons, lid, now, title, what, fix, stock_id=None):
-    """Lessons are written by the scanner itself whenever it changes how it works."""
+def add_lesson(lessons, lid, now, title, what, fix, stock_id=None, sig=1, cat="general"):
+    """Lessons are written by the scanner itself whenever it changes how it works. sig: how much the
+    lesson matters (1 small, 2 meaningful, 3 major); cat: miss, search, weights, tuning, reaction, calibration."""
     if any(x["id"] == lid for x in lessons):
         return
-    item = {"id": lid, "at": iso(now), "title": title, "what": what, "fix": fix, "auto": True}
+    item = {"id": lid, "at": iso(now), "title": title, "what": what, "fix": fix, "auto": True, "sig": sig, "cat": cat}
     if stock_id:
         item["stockId"] = stock_id
     lessons.insert(0, item)
@@ -1535,7 +1723,7 @@ def tune(params, hist, events, weights, lessons, now):
                    f"בבדיקה לאחור על {days} ימי מסחר של המניות ברשימה, ההגדרות הקודמות פגעו ב-{round(acc * 100)}% "
                    f"מתוך {calls} תחזיות כיוון.",
                    f"{PARAM_HE[key]}: {params[key]:g} ← {v:g}. באותה בדיקה ההגדרה החדשה פגעה ב-{round(a * 100)}% "
-                   f"מתוך {c} תחזיות.")
+                   f"מתוך {c} תחזיות.", sig=2, cat="tuning")
         info = {"calls": c, "hits": round(a * c), "days": days, "acc": round(a * 100)}
         params = cand
     return params, info
@@ -1554,7 +1742,7 @@ def weight_lessons(weights, lessons, now):
                 add_lesson(lessons, f"l-weight-{kind}-{band}-{w['n']}", now,
                            f"האות \"{label}\" מקבל משקל {'נמוך' if band == 'low' else 'גבוה'} יותר",
                            f"תחזיות שהוכרעו על ידי האות הזה פגעו {w['ok']} פעמים מתוך {w['n']}.",
-                           f"האות נספר עכשיו פי {m:.2f} בחישוב הציון.")
+                           f"האות נספר עכשיו פי {m:.2f} בחישוב הציון.", sig=2, cat="weights")
             w["band"] = band
 
 
@@ -1572,12 +1760,12 @@ def calibrate(forecasts, model, lessons, now):
         add_lesson(lessons, f"l-conf-cap-{len(hi)}", now, "רמת הביטחון הוגבלה ל-55%",
                    f"תחזיות בביטחון גבוה פגעו ב-{round(a_hi * 100)}% ({len(hi)} תחזיות), פחות מתחזיות בביטחון נמוך "
                    f"({round(a_lo * 100)}%, {len(lo)} תחזיות).",
-                   "עד שהיחס יתהפך, אף תחזית לא מוצגת בביטחון של מעל 55%.")
+                   "עד שהיחס יתהפך, אף תחזית לא מוצגת בביטחון של מעל 55%.", sig=2, cat="calibration")
     elif a_hi >= a_lo + 0.05 and model.get("confCap"):
         model["confCap"] = None
         add_lesson(lessons, f"l-conf-free-{len(hi)}", now, "הוסרה ההגבלה על רמת הביטחון",
                    f"תחזיות בביטחון גבוה חזרו לפגוע יותר ({round(a_hi * 100)}% מול {round(a_lo * 100)}%).",
-                   "רמת הביטחון שוב נקבעת לפי עוצמת האותות.")
+                   "רמת הביטחון שוב נקבעת לפי עוצמת האותות.", sig=1, cat="calibration")
     return model.get("confCap")
 
 
@@ -1767,6 +1955,8 @@ def run(now=None):
     LLM["v"] = 2
     REACT.clear()
     REACT.update(state.get("reactions") or {})
+    ADJ.clear()
+    ADJ.update(state.get("adjust") or {})
     CALIB.clear()
     CALIB.update(calibration(state.get("forecasts", [])))
     scan_n = int(state.get("scanN", 0)) + 1
@@ -1792,6 +1982,9 @@ def run(now=None):
 
     open_moves = {u["stockId"]: u for u in unexplained
                   if not u.get("explainedBy") and (now - parse_iso(u["at"])) < timedelta(hours=48)}
+    SEARCH.update(engines={}, queries={})
+    qstats = state.get("qstats") or {}
+    ai_terms = state.get("aiSearch") or {}
     new_events += collect_events(dict(watch.get("macro", {}), id="macro"), known, now, full)
     for st in watch["stocks"]:
         extra = list(learned.get(st["id"], []))
@@ -1799,7 +1992,28 @@ def run(now=None):
         if mv:   # still looking for the reason behind a sharp move: search harder for this stock
             en, word = st.get("nameEn") or st["name"], "falls" if mv["changePct"] < 0 else "jumps"
             extra += [f"{en} stock {word}", f"{en} shares why", f"מניית {st['name']}"]
-        new_events += collect_events(st, known, now, full or bool(mv), extra)
+        new_events += collect_events(st, known, now, full or bool(mv), extra, ai_terms.get(st["id"]), qstats, scan_n)
+    for k, (runs, hits) in SEARCH["queries"].items():          # each phrase's record: runs, finds
+        rec = qstats.setdefault(k, [0, 0])
+        rec[0] += runs
+        rec[1] += hits
+    eng = state.get("engines") or {}
+    day_e = eng.setdefault(today_il, {})
+    for k, v in SEARCH["engines"].items():
+        d0 = day_e.setdefault(k, {"items": 0, "new": 0})
+        d0["items"] += v["items"]
+        d0["new"] += v["new"]
+    for d0 in sorted(eng)[:-8]:
+        eng.pop(d0)
+    state["engines"] = eng
+    if full and llm_ready():           # every 3 days, the model suggests search phrases and names for a few stocks
+        due = [st for st in watch["stocks"] if (ai_terms.get(st["id"]) or {}).get("day", "") <
+               (now - timedelta(days=3)).astimezone(IL).date().isoformat()][:2]
+        for st in due:
+            recent = [e.get("titleHe") or e["title"] for e in events if e["stockId"] == st["id"]][:8]
+            got = ai_search_terms(st, recent)
+            if got:
+                ai_terms[st["id"]] = dict(got, day=today_il)
     seen = (seen + [e["id"] for e in new_events])[-4000:]   # remember rejected headlines too
     stocks_by_id = {s["id"]: s for s in watch["stocks"]}
     new_events = refine_with_model(new_events, stocks_by_id)
@@ -1875,6 +2089,28 @@ def run(now=None):
     events = sorted(events + new_events, key=lambda e: e["at"], reverse=True)[:MAX_EVENTS]
     names = {s["id"]: s["name"] for s in watch["stocks"]}
 
+    lags = state.get("lags") or []
+    for e in new_events:
+        if e.get("via") and e["stockId"] != "macro":
+            h = (now - parse_iso(e["at"])).total_seconds() / 3600
+            if 0 <= h <= 72:
+                lags.append({"h": round(h, 1), "via": e["via"], "imp": bool(e.get("important")), "at": iso(now)})
+            st = stocks_by_id.get(e["stockId"])
+            if e.get("important") and h >= 4 and st and not first_run:
+                q = e.get("q", "")
+                promoted = e["via"] == "google" and q and q != (st.get("queries") or [""])[0] \
+                    and q not in learned.get(st["id"], [])
+                if promoted:
+                    learned[st["id"]] = (learned.get(st["id"], []) + [q])[-3:]
+                eng_he = {"google": "Google News", "bing": "Bing News", "yahoo": "Yahoo Finance"}.get(e["via"], e["via"])
+                add_lesson(lessons, f"l-late-{e['id']}", now, f"ידיעה חשובה על {st['name']} נמצאה באיחור של {round(h)} שעות",
+                           f"\"{e.get('titleHe') or e['title']}\" פורסמה ב-{e.get('source', '')} ונמצאה דרך {eng_he}"
+                           + (f" בחיפוש \"{q}\"." if q and e["via"] != "yahoo" else "."),
+                           (f"החיפוש \"{q}\" נכנס לסריקה הקבועה (כל 5 דקות)." if promoted else
+                            "המקור הזה נסרק עכשיו בכל סריקה רחבה, והפער נמדד בלוח \"מנוע החיפוש\"."),
+                           st["id"], sig=3 if h >= 12 else 2, cat="search")
+    state["lags"] = lags[-300:]
+
     # a reason found late for a sharp move becomes a lesson, and the search that found it becomes permanent
     for e in new_events:
         mv = open_moves.get(e["stockId"])
@@ -1884,7 +2120,8 @@ def run(now=None):
             st = stocks_by_id[e["stockId"]]
             if e.get("q") and e["q"] not in st.get("queries", []) and e["q"] not in learned.get(st["id"], []):
                 learned[st["id"]] = (learned.get(st["id"], []) + [e["q"]])[-3:]
-            lessons.insert(0, {"id": "l-" + mv["id"], "at": iso(now), "stockId": st["id"],
+            lessons.insert(0, {"id": "l-" + mv["id"], "at": iso(now), "stockId": st["id"], "sig": 3 if abs(mv["changePct"]) >= 5 else 2,
+                               "cat": "search",
                                "title": f"תנועה של {mv['changePct']:+.1f}% שהוסברה באיחור של כ-{hours} שעות",
                                "what": f"הסיבה שנמצאה: {e['title']}",
                                "fix": f"החיפוש \"{e.get('q', '')}\" נוסף לסריקה הקבועה של המניה.", "auto": True})
@@ -1981,7 +2218,9 @@ def run(now=None):
             elif "sentiment" in prev.get(st["id"], {}):
                 out["sentiment"] = prev[st["id"]]["sentiment"]
             mkt = market_mom.get(".TA" if st.get("ticker", "").endswith(".TA") else "")
-            score, reasons, dominant = score_stock(st, events, change, momentum, sentiment, now, weights, market_pct=mkt)
+            th_score = (analysis.get(st["id"]) or {}).get("score")
+            score, reasons, dominant = score_stock(st, events, change, momentum, sentiment, now, weights, market_pct=mkt,
+                                                   thesis=th_score if isinstance(th_score, (int, float)) else None)
             e_in = None
             e_date = (out.get("fund") or {}).get("earnings")
             if e_date:
@@ -1993,7 +2232,7 @@ def run(now=None):
             if acc_st is not None and acc_st < 0.5:
                 add_lesson(lessons, f"l-stock-cap-{st['id']}", now, f"הביטחון בתחזיות על {st['name']} הוגבל",
                            f"פחות ממחצית מתחזיות הכיוון על המניה פגעו ({round(acc_st * 100)}%).",
-                           "עד שהרקורד ישתפר, תחזיות על המניה הזאת מוצגות בביטחון של 45% לכל היותר.", st["id"])
+                           "עד שהרקורד ישתפר, תחזיות על המניה הזאת מוצגות בביטחון של 45% לכל היותר.", st["id"], sig=2, cat="calibration")
             fc = make_forecast(score, reasons, acc_st, now, conf_cap, e_in)
             out["forecast"] = fc
             old_dir = (prev.get(st["id"], {}).get("forecast") or {}).get("dir")
@@ -2024,6 +2263,7 @@ def run(now=None):
     update_reactions(events, hist_by_id, bench, REACT, now)
     reaction_lessons(lessons, now)
     resolve_forecasts(forecasts, prices, now, weights, {st["id"]: closes for st, closes in hist})
+    post_mortems(forecasts, events, stocks_by_id, lessons, now)
     weight_lessons(weights, lessons, now)
     model["confCap"] = calibrate(forecasts, model, lessons, now)
     model["calibration"] = {str(k): v for k, v in calibration(forecasts).items()}
@@ -2176,13 +2416,16 @@ def run(now=None):
                        "market": {"sp500_5d": market_mom.get(""), "ta125_5d": market_mom.get(".TA"),
                                   "sp500": day_change(bench.get("^GSPC")), "ta125": day_change(bench.get("^TA125.TA"))}},
               "stocks": stocks_out, "updates": events, "forecasts": forecasts, "weights": weights, "model": model,
-              "reactions": reactions, "lessons": lessons[:40]}
+              "reactions": reactions, "lessons": lessons[:80], "adjust": ADJ,
+              "search": search_summary(state, ai_terms, learned, now)}
     private = {"unexplained": unexplained[-60:], "learnedQueries": learned, "alerted": alerted,
                "lastDigest": state.get("lastDigest"), "seen": seen, "tgOffset": state.get("tgOffset", 0),
                "tgChat": TG["chat"],
                "modelCalls": {today_il: BUDGET["used"]}, "llm": dict(LLM, day=today_il),
                "reactions": REACT, "scanN": scan_n, "bench": bench, "fund": fund,
                "newsPauseUntil": state.get("newsPauseUntil"), "sources": sources_state, "cik": state.get("cik"),
+               "qstats": dict(sorted(qstats.items(), key=lambda kv: -kv[1][0])[:600]), "aiSearch": ai_terms,
+               "engines": eng, "lags": state.get("lags"), "adjust": ADJ,
                "reddit": state.get("reddit"), "earn": state.get("earn"), "weeklySent": state.get("weeklySent"),
                "weeklyText": state.get("weeklyText"), "tgBot": state.get("tgBot")}
     # a refused key can only be fixed in GitHub's secrets, which a running job does not see: ask the loop

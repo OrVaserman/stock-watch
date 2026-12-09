@@ -210,6 +210,9 @@ svg.spark{width:96px;height:30px;flex:none}
 .lesson:first-of-type{border-top:0;padding-top:0}
 .lesson b{font-weight:700}
 .lesson span{font-size:14px;max-width:64ch;line-height:1.55}
+.lesson .lh{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.lesson .sig{font-size:11.5px;font-weight:700;border-radius:6px;padding:1px 7px;background:var(--flatbg);color:var(--mute);max-width:none;line-height:1.5}
+.lesson .sig.s3{background:var(--downbg);color:var(--down)}.lesson .sig.s2{background:var(--warnbg);color:var(--warn)}
 </style>
 <section class="view" id="v-learn" hidden>
   <div class="panel" id="weeklyPanel" hidden></div>
@@ -219,6 +222,7 @@ svg.spark{width:96px;height:30px;flex:none}
   <div class="panel" id="reactPanel" hidden></div>
   <div class="panel" id="modelPanel" hidden></div>
   <div class="panel" id="methodPanel" hidden></div>
+  <div class="panel" id="searchPanel" hidden></div>
   <div class="panel" id="lessons"></div>
   <div class="panel">
     <h3>איך הבוט לומד</h3>
@@ -229,6 +233,8 @@ svg.spark{width:96px;height:30px;flex:none}
       <li>תנועה חדה שהבוט לא הסביר נחקרת בדיעבד, והמקור שהתפספס נכנס לרשימת הלקחים שנבדקת בכל סריקה.</li>
       <li>אחרי כל ידיעה נמדד כמה המניה זזה ביום שאחרי ואחרי 3 ימים, בניכוי השוק. מזה נלמד כמה כל סוג ידיעה וכל מקור חדשות באמת משפיעים.</li>
       <li>פעם ביום ההגדרות של החישוב נבדקות לאחור על חודשיים של מסחר, ומשתנות רק אם שינוי מוכיח שיפור ברור.</li>
+      <li>כל תחזית בביטחון גבוה שהחטיאה בתנועה של 2% ומעלה נבחנת: Gemini מסביר מה הזיז את המניה ומה פוספס, והאות שהטעה מקבל משקל נמוך יותר במניה הזאת.</li>
+      <li>ידיעה חשובה שנמצאה באיחור של כמה שעות הופכת ללקח, והחיפוש שמצא אותה עובר לסריקה הקבועה.</li>
     </ol>
   </div>
 </section>
@@ -690,6 +696,8 @@ function renderDetailInner(){var box=clear($("detail")),s=stock(S.sel);
       w.appendChild(el("div","sub","טווח 52 שבועות · "+Math.round((1-s.price/F.hi52)*100)+"% מתחת לשיא"));var bar=el("div","r52"),mk=el("i");mk.style.right=(pos*100)+"%";bar.appendChild(mk);w.appendChild(bar);
       var lab=el("div","r52l");add(lab,el("span","num",fmtPrice({price:F.lo52,currency:s.currency})),el("span","num",fmtPrice({price:F.hi52,currency:s.currency})));w.appendChild(lab);kp.appendChild(w)}
     kp.appendChild(el("p","sub","לפי Yahoo Finance, מתעדכן פעם ביום."));side.insertBefore(kp,side.firstChild)}
+  var ML=S.lessons.filter(function(x){return x.stockId===s.id}).slice(0,4);
+  if(ML.length){var lp=panel("מה הבוט למד על המניה הזאת");ML.forEach(function(x){var d=el("div","lesson");d.appendChild(el("b",null,x.title||""));if(x.fix){var f2=el("span","c-up","מה השתנה: ");f2.appendChild(document.createTextNode(x.fix));d.appendChild(f2)}d.appendChild(el("span","note",fmtDay(x.at)));lp.appendChild(d)});side.appendChild(lp)}
   var RS=S.reactions&&S.reactions.byStock&&S.reactions.byStock[s.id];
   if(RS){var rk=Object.keys(RS).filter(function(k){return RS[k]&&RS[k].n>=2}).sort(function(a,b){return RS[b].n-RS[a].n});
     if(rk.length){var rp=panel("איך המניה הגיבה לחדשות");rp.appendChild(el("p","sub","כמה המניה זזה בכיוון שהידיעה צפתה, ביום המסחר שאחרי ובניכוי תנועת המדד. נמדד אוטומטית ומשפיע על משקל הידיעות בתחזית."));
@@ -755,9 +763,19 @@ function renderLearn(){var R=resolved(),all=rate(R),p=clear($("accPanel"));
   var me=clear($("methodPanel")),RL=S.method&&Array.isArray(S.method.rules)?S.method.rules:[];me.hidden=!RL.length;
   if(RL.length){me.appendChild(el("h3",null,"כללים שהבוט גיבש לעצמו מתוך הרקורד"));
     RL.slice(0,15).forEach(function(x){if(!x)return;var d=el("div","lesson");d.appendChild(el("b",null,x.text||""));if(x.evidence)d.appendChild(el("span","note","על סמך: "+x.evidence));me.appendChild(d)})}
-  var ls=clear($("lessons"));ls.appendChild(el("h3",null,"לקחים שהבוט בודק בכל סריקה"));
-  if(!S.lessons.length)ls.appendChild(el("p","mute","עוד לא נרשמו לקחים."));
-  S.lessons.forEach(function(x){var d=el("div","lesson");d.appendChild(el("b",null,x.title||""));
+  var SP=clear($("searchPanel")),SR=S.search;SP.hidden=!SR;
+  if(SR){SP.appendChild(el("h3",null,"מנוע החיפוש"));var EN={google:"Google News",bing:"Bing News",yahoo:"Yahoo Finance"},E=SR.engines||{};
+    SP.appendChild(el("p","note","בכל סריקה נשאלים כמה מנועים במקביל. \"חדשות\" הן כותרות רלוונטיות שאף מנוע אחר לא הביא קודם. השבוע האחרון:"));
+    Object.keys(E).forEach(function(k){var e=E[k],row=el("div","fh");add(row,el("span",null,EN[k]||k),el("span","num mute",(e.items||0)+" כותרות נבדקו"),el("span","num",(e.new||0)+" חדשות"));SP.appendChild(row)});
+    if(isNum(SR.lagMedian))SP.appendChild(el("p",null,"זמן גילוי חציוני: "+fmtNum(SR.lagMedian,1)+" שעות מהפרסום"+(isNum(SR.lagImportant)?", ובידיעות חשובות "+fmtNum(SR.lagImportant,1)+" שעות":"")+" ("+SR.lagN+" ידיעות)."));
+    SP.appendChild(el("p","note",(SR.aiQueries||0)+" חיפושים ו-"+(SR.aiAliases||0)+" שמות נוספים (מוצרים, חברות בנות, מנהלים) הוצעו על ידי Gemini ונסרקים. "+(SR.promoted||0)+" חיפושים קודמו לסריקה הקבועה אחרי שתפסו ידיעה שהתפספסה. חיפוש שלא מוצא כלום 30 פעמים רץ לעיתים רחוקות יותר."))}
+  var ls=clear($("lessons")),LF=S.lf||"all",CAT_L={miss:"החטאה",search:"חיפוש",weights:"משקלים",tuning:"כוונון",reaction:"תגובת שוק",calibration:"ביטחון"};
+  ls.appendChild(el("h3",null,"לקחים שהבוט הפיק"));
+  var fl=el("div","chips");[["all","הכול"],["sig","משמעותיים"],["miss","החטאות"],["search","חיפוש"]].forEach(function(c){var b=el("button","chip",c[1]);b.type="button";b.setAttribute("aria-pressed",String(LF===c[0]));b.addEventListener("click",function(){S.lf=c[0];renderLearn()});fl.appendChild(b)});ls.appendChild(fl);
+  var LL=S.lessons.filter(function(x){return LF==="all"||(LF==="sig"?(x.sig||1)>=2:x.cat===LF)});
+  if(!LL.length)ls.appendChild(el("p","mute",S.lessons.length?"אין לקחים בסינון הזה.":"עוד לא נרשמו לקחים."));
+  LL.slice(0,40).forEach(function(x){var d=el("div","lesson"),hd=el("div","lh");hd.appendChild(el("b",null,x.title||""));
+    if(x.sig>=2)hd.appendChild(el("span","sig s"+x.sig,x.sig>=3?"משמעות גבוהה":"משמעותי"));if(CAT_L[x.cat])hd.appendChild(el("span","sig",CAT_L[x.cat]));d.appendChild(hd);
     if(x.what)d.appendChild(el("span",null,x.what));if(x.fix){var f=el("span","c-up","מה השתנה: ");f.appendChild(document.createTextNode(x.fix));d.appendChild(f)}
     var m=[x.auto?"הופק אוטומטית":"",stockName(x.stockId),fmtDay(x.at)].filter(Boolean).join(" · ");if(m)d.appendChild(el("span","note",m));ls.appendChild(d)})}
 
@@ -942,7 +960,7 @@ function staticLoad(first){
     if(!first&&nl&&ol&&nl<ol){return}        /* an older copy from a slower source: keep what is shown */
     var objs=function(x){return Array.isArray(x)?x.filter(function(o){return o&&typeof o==="object"&&!Array.isArray(o)}):[]},obj=function(x){return x&&typeof x==="object"&&!Array.isArray(x)?x:null};
     S.mode="static";S.stocks=objs(d.stocks).filter(function(o){return typeof o.id==="string"});S.updates=objs(d.updates).sort(byAt);S.forecasts=objs(d.forecasts).sort(byAt);
-    S.lessons=objs(d.lessons).sort(byAt);S.weights=obj(d.weights);S.model=obj(d.model);S.method=obj(d.method);S.meta=obj(d.meta);S.reactions=obj(d.reactions);S.requests=[];if(LN.items.length){mergeLive()}loadedNow();renderAll();if(S.view==="manage")renderConn();liveStart();
+    S.lessons=objs(d.lessons).sort(byAt);S.weights=obj(d.weights);S.model=obj(d.model);S.method=obj(d.method);S.meta=obj(d.meta);S.reactions=obj(d.reactions);S.search=obj(d.search);S.requests=[];if(LN.items.length){mergeLive()}loadedNow();renderAll();if(S.view==="manage")renderConn();liveStart();
     if(first)setInterval(function(){staticLoad(false)},30000)
   }).catch(function(){if(first){clearTimeout(timer);setStatus("bad","לא ניתן לטעון נתונים כרגע.");var b=clear($("stockList"));b.appendChild(el("div","empty","הנתונים לא זמינים. אם זו האפליקציה שב-Claude, צריך להיות מחוברים לחשבון."))}})}
 function dbLoad(db){S.mode="db";S.db=db;var bad=function(){clearTimeout(timer);setStatus("bad","החיבור לנתונים נותק. אפשר לפתוח את העמוד מחדש.")};

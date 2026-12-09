@@ -23,6 +23,8 @@ scan.fetch_fundamentals = lambda ticker: {"marketCap": 5e9, "pe": 20.5, "hi52": 
                                           "lo52": 5000 if ticker.endswith(".TA") else 80, "earnings": "2027-02-10"}
 
 
+scan.fetch_bing = lambda q, lang: []        # the second news index and the ticker feeds, tested in part 8
+scan.fetch_yahoo = lambda ticker: []
 scan.sec_ciks = lambda: {}                 # outside sources are faked in part 6; the rest of the tests never call them
 scan.fetch_maya = lambda now: []
 scan.reddit_posts = lambda terms: None
@@ -124,6 +126,10 @@ calls = []
 
 def fake_model(models, system, user, max_tokens=0):
     calls.append(system[:20])
+    if system is scan.SEARCH_TERMS_SYSTEM:
+        return {"queries": ["Claude AI model"], "aliases": ["Claude Opus", "stock"]}
+    if system is scan.POSTMORTEM_SYSTEM:
+        return {}
     if system is scan.DIGEST_SYSTEM:
         return {"text": "סיכום לדוגמה שכתב המודל."}
     if system is scan.THESIS_SYSTEM:
@@ -178,9 +184,10 @@ for k in range(1, 8):                                # the next runs finish the 
         break
 assert all("thesis" in s and s["thesis"]["source"] == "model" for s in res["stocks"])
 res, msg = scan.run(day1 + timedelta(minutes=45))        # a wide scan re-reads stored headlines once
-n_calls = len(calls)
+watched = (scan.CLASSIFY_SYSTEM[:20], scan.THESIS_SYSTEM[:20])
+n_calls = len([c for c in calls if c in watched])
 res, msg = scan.run(day1 + timedelta(minutes=50))
-assert len(calls) == n_calls, "rejected headlines and today's analysis must not be sent to the model again"
+assert len([c for c in calls if c in watched]) == n_calls, "rejected headlines and today's analysis must not be sent to the model again"
 
 # a fresh analysis written by Claude is not overwritten by the free model
 an = json.loads(scan.ANALYSIS.read_text(encoding="utf-8"))
@@ -481,3 +488,36 @@ pub = json.loads(scan.DATA.read_text(encoding="utf-8"))
 assert pub["meta"]["bot"] == "test_bot" and next(s for s in pub["stocks"] if s["id"] == "pltr")["muted"]
 scan.fetch_commands = lambda offset: []
 print("actions checks passed")
+
+
+# ---- part 8: wider search, late finds, post-mortems of confident misses -----------------------
+scan.DATA = tmp / "data10.json"
+scan.STATE = tmp / "state10.json"
+scan.STATE.write_text(json.dumps({"seen": ["x"], "scanN": 0}), encoding="utf-8")
+scan.fetch_news = lambda q, lang: []
+scan.fetch_bing = lambda q, lang: [{"title": "Elbit Systems wins $1.2 billion contract from European customer", "source": "Reuters",
+                                    "url": "https://example.com/eb", "at": sat - timedelta(hours=6)}] if "אלביט" in q or "Elbit" in q else []
+scan.fetch_yahoo = lambda t: [{"title": "Palantir (PLTR) wins Army contract", "source": "Yahoo Finance", "url": "https://example.com/p",
+                               "at": sat - timedelta(minutes=20)}] if t == "PLTR" else []
+res, msg = scan.run(sat)
+eb = [e for e in res["updates"] if e["stockId"] == "eslt" and "1.2 billion" in e["title"]]
+assert eb and eb[0]["via"] == "bing" and eb[0]["important"], eb
+assert any(e["stockId"] == "pltr" and e["via"] == "yahoo" for e in res["updates"])
+late = [x for x in res["lessons"] if x["id"].startswith("l-late-")]
+assert late and late[0]["sig"] == 2 and late[0]["cat"] == "search", late
+pub = json.loads(scan.DATA.read_text(encoding="utf-8"))
+assert pub["search"]["engines"]["bing"]["new"] >= 1 and pub["search"]["lagN"] >= 1, pub["search"]
+
+# a query that keeps finding nothing is tried less often
+qs = scan.queries_for({"id": "x", "name": "X", "queries": ["a", "b"]}, True, [], (), {"x|b": [40, 0]}, scan_n=4)
+assert qs == ["a", "X CEO", 'מנכ"ל X'], qs
+
+# a confident miss is examined, writes a significant lesson and weighs the misleading signal down for that stock
+scan.ADJ.clear()
+lessons = []
+f = {"id": "amd-2026-12-10", "stockId": "amd", "at": scan.iso(sat - timedelta(days=1)), "dir": "up", "confidence": 64,
+     "priceAt": 100.0, "priceAfter": 94.0, "outcome": "wrong", "resolvedAt": scan.iso(sat), "horizonDays": 1, "signal": "contract"}
+scan.post_mortems([f], [], {"amd": {"name": "AMD"}}, lessons, sat)
+assert lessons and lessons[0]["cat"] == "miss" and lessons[0]["sig"] == 3 and scan.ADJ["amd"]["contract"] == 0.85, (lessons, scan.ADJ)
+scan.ADJ.clear()
+print("search and post-mortem checks passed")
