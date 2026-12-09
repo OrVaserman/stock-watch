@@ -1408,6 +1408,13 @@ def run(now=None):
                "modelCalls": {today_il: BUDGET["used"]}, "llm": dict(LLM, day=today_il),
                "reactions": REACT, "scanN": scan_n, "bench": bench, "fund": fund,
                "newsPauseUntil": state.get("newsPauseUntil")}
+    # a refused key can only be fixed in GitHub's secrets, which a running job does not see: ask the loop
+    # to hand over to a fresh run soon, so a corrected key takes effect within about 20 minutes
+    flag = Path(os.environ.get("RESTART_FLAG", "/tmp/stock-watch-restart"))
+    if LLM.get("badKey") or telegram_state().startswith("error"):
+        flag.write_text("key problem")
+    elif flag.exists():
+        flag.unlink()
     DATA.parent.mkdir(parents=True, exist_ok=True)
     DATA.write_text(json.dumps(public, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     STATE.write_text(json.dumps(private, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")

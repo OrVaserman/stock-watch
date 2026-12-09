@@ -9,7 +9,8 @@ SCAN_CMD=${SCAN_CMD:-"python scanner/scan.py"}
 PUBLISH_CMD=${PUBLISH_CMD:-"sh scanner/pages.sh publish"}
 DISPATCH_CMD=${DISPATCH_CMD:-"gh api -X POST repos/${GITHUB_REPOSITORY:-x/y}/actions/workflows/scan.yml/dispatches -f ref=main"}
 
-end=$(( $(date +%s) + LOOP_MINUTES * 60 ))
+start=$(date +%s)
+end=$(( start + LOOP_MINUTES * 60 ))
 n=0
 while :; do
   n=$((n + 1))
@@ -24,6 +25,8 @@ while :; do
   wait=$(( gap - now % gap ))           # line up with :00/:05/:10... (or :00/:15/:30/:45)
   [ "$wait" -lt 45 ] && wait=$(( wait + gap ))
   if [ $(( now + wait )) -ge "$end" ]; then break; fi
+  # a key was refused: hand over to a fresh run after 20 minutes, since only a new run sees fixed secrets
+  if [ -f /tmp/stock-watch-restart ] && [ $(( now - start )) -ge 1200 ]; then echo "=== key problem: restarting to pick up secrets"; break; fi
   sleep "$wait"
 done
 
