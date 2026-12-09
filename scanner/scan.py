@@ -232,17 +232,29 @@ def fetch_symbol(name):
     return None
 
 
+TG = {"chat": None, "claimed": False}   # chat found automatically when TELEGRAM_CHAT_ID is not set
+
+
+def tg_chat():
+    return os.environ.get("TELEGRAM_CHAT_ID") or TG["chat"]
+
+
 def fetch_commands(offset):
-    """New Telegram messages from the owner: list of (update_id, text)."""
-    token, chat = os.environ.get("TELEGRAM_TOKEN"), os.environ.get("TELEGRAM_CHAT_ID")
-    if not token or not chat:
+    """New Telegram messages from the owner: list of (update_id, text).
+    Without TELEGRAM_CHAT_ID, the first private chat that writes to the bot becomes the owner's chat."""
+    token = os.environ.get("TELEGRAM_TOKEN")
+    if not token:
         return []
     r = requests.get(f"https://api.telegram.org/bot{token}/getUpdates", timeout=20,
                      params={"offset": offset + 1, "timeout": 0})
     out = []
     for u in r.json().get("result", []):
         m = u.get("message") or {}
-        if str((m.get("chat") or {}).get("id")) == str(chat) and m.get("text"):
+        c = m.get("chat") or {}
+        if not tg_chat() and c.get("type") == "private" and c.get("id"):
+            TG["chat"], TG["claimed"] = str(c["id"]), True
+        chat = tg_chat()
+        if chat and str(c.get("id")) == str(chat) and m.get("text"):
             out.append((u["update_id"], m["text"].strip()))
         else:
             out.append((u["update_id"], ""))   # someone else's message: skip it but move past it
@@ -283,7 +295,7 @@ def fetch_sentiment(symbol):
 
 
 def send_telegram(text):
-    token, chat = os.environ.get("TELEGRAM_TOKEN"), os.environ.get("TELEGRAM_CHAT_ID")
+    token, chat = os.environ.get("TELEGRAM_TOKEN"), tg_chat()
     if not token or not chat:
         return False
     r = requests.post(f"https://api.telegram.org/bot{token}/sendMessage",
@@ -780,6 +792,10 @@ def handle_commands(watch, state):
     changed = False
     for uid, text in safe(fetch_commands, state.get("tgOffset", 0), default=[]) or []:
         state["tgOffset"] = max(state.get("tgOffset", 0), uid)
+        if TG["claimed"]:
+            TG["claimed"] = False
+            safe(send_telegram, "מחובר ✅ מעכשיו ההתראות של מעקב מניות יגיעו לכאן.\n"
+                                "פקודות: /list, /add <שם חברה>, /remove <שם>")
         cmd, _, arg = text.partition(" ")
         cmd, arg = cmd.lower().split("@")[0], arg.strip()
         stocks = watch["stocks"]
@@ -828,6 +844,7 @@ def run(now=None):
     state = load_json(DATA, {})
     state.update(load_json(STATE, {}))       # bookkeeping lives in its own file (older runs kept it in data.json)
     analysis = load_json(ANALYSIS, {})
+    TG["chat"], TG["claimed"] = state.get("tgChat"), False
     if handle_commands(watch, state):
         WATCH.write_text(json.dumps(watch, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     events = state.get("updates", [])
@@ -1001,6 +1018,7 @@ def run(now=None):
               "lessons": lessons[:40]}
     private = {"unexplained": unexplained[-60:], "learnedQueries": learned, "alerted": alerted,
                "lastDigest": state.get("lastDigest"), "seen": seen, "tgOffset": state.get("tgOffset", 0),
+               "tgChat": TG["chat"],
                "modelCalls": {today_il: BUDGET["used"]}, "llm": dict(LLM, day=today_il)}
     DATA.parent.mkdir(parents=True, exist_ok=True)
     DATA.write_text(json.dumps(public, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")

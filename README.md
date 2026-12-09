@@ -1,6 +1,6 @@
 # מעקב מניות
 
-סורק חינמי שרץ כל 10 דקות ב-GitHub Actions, בלי שרת. את הכותרות קורא מודל שפה (Gemini או Groq, בתוכנית החינמית שלהם), ואם אין מפתח או שהקריאה נכשלת הסורק חוזר לכללי מילות מפתח. כלי ניסיוני, לא ייעוץ השקעות.
+סורק חינמי שרץ כל 10 דקות בימי מסחר (כל 30 דקות בלילה ובסופ"ש) ב-GitHub Actions, בלי שרת. את הכותרות קורא מודל שפה (Gemini או Groq, בתוכנית החינמית שלהם), ואם אין מפתח או שהקריאה נכשלת הסורק חוזר לכללי מילות מפתח. כלי ניסיוני, לא ייעוץ השקעות.
 
 ## הקמה חד-פעמית
 
@@ -9,8 +9,8 @@
 3. **האתר:** Settings ← Pages ← Source: Deploy from a branch ← ענף `gh-pages`, תיקייה `/ (root)`.
 4. **התראות ופקודות בטלגרם (מומלץ):**
    - בטלגרם פותחים שיחה עם `@BotFather`, שולחים `/newbot` ומקבלים טוקן.
-   - שולחים הודעה כלשהי לבוט החדש, פותחים בדפדפן `https://api.telegram.org/bot<הטוקן>/getUpdates` ומעתיקים את המספר שב-`chat.id`.
-   - Settings ← Secrets and variables ← Actions ← New repository secret: `TELEGRAM_TOKEN` ו-`TELEGRAM_CHAT_ID`.
+   - Settings ← Secrets and variables ← Actions ← New repository secret: `TELEGRAM_TOKEN`.
+   - פותחים את הבוט החדש ולוחצים Start. הסורק מזהה את השיחה לבד ושולח "מחובר ✅" (עד 10 דקות). `TELEGRAM_CHAT_ID` לא חובה.
 5. **מודל שפה (מומלץ מאוד):** בלי מודל הסורק מסווג כותרות לפי מילות מפתח בלבד, וזה גס.
    - יוצרים מפתח חינמי ב-aistudio.google.com (Get API key).
    - Settings ← Secrets and variables ← Actions ← New repository secret בשם `GEMINI_API_KEY`.
