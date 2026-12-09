@@ -7,7 +7,7 @@
 #            straight from the "data" branch, so it stays fresh without a Pages build.
 set -e
 DATA_FILES="data.json state.json analysis.json"
-SITE_FILES="index.html manifest.json icon-192.png icon-512.png"
+SITE_FILES="index.html manifest.json icon-192.png icon-512.png sw.js"
 STAMP=${PAGES_STAMP:-/tmp/stock-watch-pages}
 
 push_dir() {   # push_dir <dir> <branch> <message>
