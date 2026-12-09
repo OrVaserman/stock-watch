@@ -74,7 +74,9 @@ TRANSLATE_PER_RUN = 40       # headlines translated per scan by the free transla
 CLASSIFY_MODELS, THESIS_MODELS = "fast", "strong"
 CLASSIFY_BATCH = 16          # headlines per model call (each now carries a translation and an explanation)
 CLASSIFY_MAX_CALLS = 3       # per run
-THESIS_MAX_PER_RUN = 8
+THESIS_MAX_PER_RUN = 3
+MODEL_SECONDS = 150          # model time allowed per scan, so a slow or busy model never delays prices and alerts
+CLOCK = {"start": 0.0}
 CLAUDE_THESIS_DAYS = 3       # a thesis written by Claude is kept this long before the free model may replace it
 CATEGORIES = ("banks", "ai", "defense", "tech", "chips", "aviation", "other")
 # why each kind of news matters, for headlines that no language model explained
@@ -832,6 +834,8 @@ def ask_model(kind, system, user, max_tokens=3000):
     provider = llm_provider()
     if not provider or LLM.get("exhausted") or LLM.get("badKey"):
         return None
+    if CLOCK["start"] and time.monotonic() - CLOCK["start"] > MODEL_SECONDS:
+        return None
     if LLM.get("provider") != provider["name"] or not LLM.get(kind):
         LLM["provider"] = provider["name"]
         LLM[kind] = safe(choose_models, provider, kind, default=[]) or []
@@ -865,8 +869,8 @@ def ask_model(kind, system, user, max_tokens=3000):
                         LLM["error"] = "המכסה היומית החינמית של כל המודלים נגמרה. עד מחר הסיווג לפי מילות מפתח."
                         return None
                     break
-                if r.status_code == 429 and attempt == 1:
-                    time.sleep(15)            # per-minute limit: wait once, then move on
+                if r.status_code == 429 and attempt == 1 and time.monotonic() - CLOCK["start"] < MODEL_SECONDS - 20:
+                    time.sleep(10)            # per-minute limit: wait once, then move on
                     continue
                 if r.status_code != 200:
                     print(f"[warn] model {model}: HTTP {r.status_code} {r.text[:200]!r}")
@@ -1707,6 +1711,7 @@ def handle_commands(watch, state):
 
 def run(now=None):
     now = now or datetime.now(timezone.utc)
+    CLOCK["start"] = time.monotonic()
     watch = load_json(WATCH, {"stocks": []})
     state = load_json(DATA, {})
     state.update(load_json(STATE, {}))       # bookkeeping lives in its own file (older runs kept it in data.json)

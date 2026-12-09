@@ -172,10 +172,14 @@ assert macro["effects"]["banks"] == -1 and macro["important"]
 st = {s["id"]: s for s in res["stocks"]}
 assert st["poli"]["forecast"]["score"] < 0 < 1, st["poli"]["forecast"]
 assert sum("thesis" in s for s in res["stocks"]) == min(len(res["stocks"]), scan.THESIS_MAX_PER_RUN)
-res, msg = scan.run(day1 + timedelta(minutes=20))   # the next run finishes the companies left over
+for k in range(1, 8):                                # the next runs finish the companies left over
+    res, msg = scan.run(day1 + timedelta(minutes=5 * k))
+    if all("thesis" in s for s in res["stocks"]):
+        break
 assert all("thesis" in s and s["thesis"]["source"] == "model" for s in res["stocks"])
+res, msg = scan.run(day1 + timedelta(minutes=45))        # a wide scan re-reads stored headlines once
 n_calls = len(calls)
-res, msg = scan.run(day1 + timedelta(minutes=40))
+res, msg = scan.run(day1 + timedelta(minutes=50))
 assert len(calls) == n_calls, "rejected headlines and today's analysis must not be sent to the model again"
 
 # a fresh analysis written by Claude is not overwritten by the free model
