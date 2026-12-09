@@ -5,7 +5,7 @@
 # chain continues; the hourly schedule in scan.yml restarts it if a run ever dies.
 set -u
 LOOP_MINUTES=${LOOP_MINUTES:-330}
-SCAN_CMD=${SCAN_CMD:-"python scanner/scan.py"}
+SCAN_CMD=${SCAN_CMD:-"python -u scanner/scan.py"}
 PUBLISH_CMD=${PUBLISH_CMD:-"sh scanner/pages.sh publish"}
 DISPATCH_CMD=${DISPATCH_CMD:-"gh api -X POST repos/${GITHUB_REPOSITORY:-x/y}/actions/workflows/scan.yml/dispatches -f ref=main"}
 
