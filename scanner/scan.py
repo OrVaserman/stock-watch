@@ -63,12 +63,36 @@ LLM_PROVIDERS = [
 LLM_SKIP = ("embed", "tts", "image", "audio", "live", "vision", "guard", "whisper", "aqa", "veo", "imagen",
             "robotics", "computer", "speech", "translate", "learnlm", "omni", "decision")
 LLM = {}                     # provider and model names chosen for this run (kept in state.json for the day)
+# used when the provider's model list cannot be read; "-latest" names follow the provider's current model
+DEFAULT_MODELS = {"Gemini": {"fast": ["gemini-flash-lite-latest", "gemini-flash-latest", "gemini-2.5-flash-lite"],
+                             "strong": ["gemini-flash-latest", "gemini-2.5-flash", "gemini-flash-lite-latest"]},
+                  "Groq": {"fast": ["llama-3.1-8b-instant", "llama-3.3-70b-versatile"],
+                           "strong": ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"]}}
+TRANSLATE_PER_RUN = 40       # headlines translated per scan by the free translation service when no model did it
 CLASSIFY_MODELS, THESIS_MODELS = "fast", "strong"
-CLASSIFY_BATCH = 20          # headlines per model call
+CLASSIFY_BATCH = 12          # headlines per model call (each now carries a translation and an explanation)
 CLASSIFY_MAX_CALLS = 3       # per run
 THESIS_MAX_PER_RUN = 8
 CLAUDE_THESIS_DAYS = 3       # a thesis written by Claude is kept this long before the free model may replace it
 CATEGORIES = ("banks", "ai", "defense", "tech", "chips", "aviation", "other")
+# why each kind of news matters, for headlines that no language model explained
+WHY_HE = {
+    "earnings": "דוחות מראים אם העסק באמת גדל. השוק מגיב בעיקר לפער מול הציפיות ולתחזית להמשך, פחות למספר עצמו.",
+    "deal": "רכישה או מיזוג משנים את גודל החברה ואת הכיוון שלה. לקונה ההשפעה תלויה במחיר ובמימון; לנרכשת היא בדרך כלל חיובית.",
+    "contract": "חוזה או הזמנה מוסיפים הכנסות עתידיות. ההשפעה תלויה בגודל ההזמנה ביחס להכנסות השנתיות של החברה.",
+    "legal": "תביעה, חקירה או רגולציה יוצרות סיכון לקנס, להגבלה על פעילות ולאי ודאות, שהשוק מתמחר מראש.",
+    "dilution": "גיוס הון או מכירת מניות מגדילים את כמות המניות ומדללים את בעלי המניות הקיימים, ולפעמים מרמזים על צורך בכסף.",
+    "analyst": "שינוי המלצה או מחיר יעד משפיע על קרנות שעוקבות אחרי האנליסטים. ההשפעה לרוב קצרה, לימים בודדים.",
+    "management": "שינוי בהנהלה מעלה שאלות על המשך האסטרטגיה. עזיבה פתאומית נתפסת בדרך כלל כשלילית.",
+    "ipo": "התקדמות להנפקה קובעת את שווי החברה בשוק ונותנת אפשרות לקנות את המניה. מחיר ההנפקה משפיע גם על חברות דומות.",
+    "product": "מוצר חדש או אבן דרך טכנולוגית מחזקים את הסיפור של החברה, אבל ההשפעה על ההכנסות מגיעה בהדרגה.",
+    "statement": "דברים של מנכ\"ל, מייסד או בעל שליטה משנים את הציפיות לגבי האסטרטגיה והצמיחה. משקיעים מגיבים מהר להצהרות כאלה.",
+    "macro": "החלטות ריבית, אינפלציה ומדיניות משפיעות על כל השוק: על מרווחי הבנקים, על שווי חברות צמיחה ועל העלות של כסף.",
+    "geopolitics": "אירוע ביטחוני או מדיני משנה את הסיכון במשק. חברות ביטחוניות יכולות להרוויח, ותעופה ובנקים בדרך כלל נפגעים.",
+    "other": "ידיעה כללית על החברה. בלי פרט מהותי ההשפעה על המחיר בדרך כלל קטנה.",
+}
+SIZE_HE = {1: "קטנה (פחות מ-1%)", 2: "בינונית (1%–3%)", 3: "גדולה (מעל 3%)"}
+HORIZON_HE = {"days": "בימים הקרובים", "weeks": "בשבועות הקרובים", "months": "בחודשים הקרובים"}
 TYPE_LABELS = {
     "earnings": "דוחות ותחזיות", "deal": "רכישה או מיזוג", "contract": "חוזה או הזמנה", "legal": "תביעה או רגולציה",
     "dilution": "גיוס הון או מכירת מניות", "analyst": "המלצת אנליסטים", "management": "שינוי בהנהלה",
@@ -208,6 +232,7 @@ def fetch_prices(ticker):
     tk = yf.Ticker(ticker)
     hist = tk.history(period="3mo", interval="1d", auto_adjust=False)
     closes = [(idx.to_pydatetime(), float(c)) for idx, c in hist["Close"].dropna().items()]
+    volumes = [float(v) for v in hist["Volume"].fillna(0).tolist()] if "Volume" in hist else []
     try:
         currency = tk.fast_info["currency"]
     except Exception:
@@ -218,7 +243,29 @@ def fetch_prices(ticker):
         intraday = [(idx.to_pydatetime(), float(c)) for idx, c in bars["Close"].dropna().items()]
     except Exception:
         pass
-    return closes, currency, intraday
+    return closes, currency, intraday, volumes
+
+
+def fetch_fundamentals(ticker):
+    """Slow-changing facts about a listed company, read once a day: size, valuation, yearly range,
+    analyst targets and the next earnings date."""
+    import yfinance as yf
+    tk = yf.Ticker(ticker)
+    info = tk.info or {}
+    keys = {"marketCap": "marketCap", "trailingPE": "pe", "forwardPE": "fpe", "fiftyTwoWeekHigh": "hi52",
+            "fiftyTwoWeekLow": "lo52", "averageVolume": "avgVol", "targetMeanPrice": "target",
+            "targetHighPrice": "targetHi", "targetLowPrice": "targetLo", "numberOfAnalystOpinions": "analysts",
+            "recommendationKey": "rec", "dividendYield": "divYield", "beta": "beta", "sector": "sector",
+            "industry": "industry", "financialCurrency": "finCurrency", "currency": "currency"}
+    out = {v: info[k] for k, v in keys.items() if info.get(k) not in (None, "", "none")}
+    try:
+        cal = tk.calendar or {}
+        dates = cal.get("Earnings Date") if isinstance(cal, dict) else None
+        if dates:
+            out["earnings"] = str(dates[0])[:10]
+    except Exception:
+        pass
+    return out
 
 
 def fetch_symbol(name):
@@ -232,7 +279,7 @@ def fetch_symbol(name):
     return None
 
 
-TG = {"chat": None, "claimed": False}   # chat found automatically when TELEGRAM_CHAT_ID is not set
+TG = {"chat": None, "claimed": False, "status": ""}   # chat found automatically when TELEGRAM_CHAT_ID is not set
 
 
 def tg_chat():
@@ -244,9 +291,13 @@ def fetch_commands(offset):
     Without TELEGRAM_CHAT_ID, the first private chat that writes to the bot becomes the owner's chat."""
     token = os.environ.get("TELEGRAM_TOKEN")
     if not token:
+        TG["status"] = "no-token"
         return []
     r = requests.get(f"https://api.telegram.org/bot{token}/getUpdates", timeout=20,
                      params={"offset": offset + 1, "timeout": 0})
+    if r.status_code != 200:
+        TG["status"] = f"error-{r.status_code}"   # 401: the token is wrong; 409: a webhook is set on the bot
+        return []
     out = []
     for u in r.json().get("result", []):
         m = u.get("message") or {}
@@ -266,7 +317,14 @@ def fetch_news(query, lang):
     import feedparser
     hl, gl, ceid = ("he", "IL", "IL:he") if lang == "he" else ("en-US", "US", "US:en")
     url = f"https://news.google.com/rss/search?q={quote_plus(query)}+when:3d&hl={hl}&gl={gl}&ceid={ceid}"
-    feed = feedparser.parse(requests.get(url, headers=UA, timeout=20).content)
+    if NEWS["paused"]:
+        return []
+    r = requests.get(url, headers=UA, timeout=20)
+    if r.status_code != 200:
+        NEWS["fail"] += 1
+        return []
+    NEWS["ok"] += 1
+    feed = feedparser.parse(r.content)
     out = []
     for e in feed.entries[:30]:
         src = (e.get("source") or {}).get("title", "")
@@ -277,6 +335,9 @@ def fetch_news(query, lang):
         at = datetime(*pp[:6], tzinfo=timezone.utc) if pp else datetime.now(timezone.utc)
         out.append({"title": title.strip(), "source": src, "url": e.get("link", ""), "at": at})
     return out
+
+
+NEWS = {"fail": 0, "ok": 0, "paused": False}
 
 
 def fetch_sentiment(symbol):
@@ -299,8 +360,33 @@ def send_telegram(text):
     if not token or not chat:
         return False
     r = requests.post(f"https://api.telegram.org/bot{token}/sendMessage",
-                      data={"chat_id": chat, "text": text, "disable_web_page_preview": "true"}, timeout=20)
+                      data={"chat_id": chat, "text": text[:4000], "disable_web_page_preview": "true"}, timeout=20)
+    if r.status_code != 200:
+        TG["status"] = f"send-error-{r.status_code}"
     return r.status_code == 200
+
+
+def telegram_state():
+    """One word for the site: is the bot working, and if not, what is missing."""
+    if not os.environ.get("TELEGRAM_TOKEN"):
+        return "no-token"
+    if TG["status"].startswith(("error", "send-error")):
+        return TG["status"]
+    return "connected" if tg_chat() else "waiting-start"
+
+
+def translate_he(text):
+    """Free machine translation into Hebrew, used when no language model translated a headline."""
+    r = requests.get("https://translate.googleapis.com/translate_a/single", timeout=15, headers=UA,
+                     params={"client": "gtx", "sl": "auto", "tl": "iw", "dt": "t", "q": text})
+    if r.status_code != 200:
+        return None
+    parts = r.json()[0] or []
+    out = "".join(p[0] for p in parts if p and p[0]).strip()
+    return out or None
+
+
+HEB_RE = re.compile(r"[\u0590-\u05ff]")
 
 
 def llm_provider():
@@ -320,9 +406,17 @@ def choose_models(provider, kind):
     forced = os.environ.get("LLM_MODELS_" + kind.upper())
     if forced:
         return [m.strip() for m in forced.split(",") if m.strip()]
-    r = requests.get(provider["base"] + "/models", timeout=30,
-                     headers={"Authorization": "Bearer " + os.environ[provider["env"]]})
-    ids = [str(m.get("id", "")).split("/")[-1] for m in r.json().get("data", [])]
+    fallback = list(DEFAULT_MODELS.get(provider["name"], {}).get(kind, []))
+    try:
+        r = requests.get(provider["base"] + "/models", timeout=30,
+                         headers={"Authorization": "Bearer " + os.environ[provider["env"]]})
+        data = r.json().get("data", []) if r.status_code == 200 else []
+        if r.status_code != 200:
+            LLM["error"] = f"רשימת המודלים: HTTP {r.status_code} {r.text[:120]}"
+    except Exception as exc:
+        LLM["error"] = f"רשימת המודלים: {exc}"[:200]
+        data = []
+    ids = [str(m.get("id", "")).split("/")[-1] for m in data]
     ids = [m for m in ids if m and not any(w in m.lower() for w in LLM_SKIP)]
 
     def version(m):
@@ -335,20 +429,25 @@ def choose_models(provider, kind):
         for m in sorted(hits, key=version, reverse=True)[:2]:
             if m not in out:
                 out.append(m)
-    return out[:4]
+    for m in fallback:          # the "-latest" names as a last resort, even when the list was read
+        if m not in out:
+            out.append(m)
+    return out[:5]
 
 
 def ask_model(kind, system, user, max_tokens=3000):
     """One chat request to the configured provider. Returns parsed JSON, or None when unavailable."""
     provider = llm_provider()
-    if not provider:
+    if not provider or LLM.get("exhausted"):
         return None
-    if LLM.get("provider") != provider["name"] or kind not in LLM:
+    if LLM.get("provider") != provider["name"] or not LLM.get(kind):
         LLM["provider"] = provider["name"]
         LLM[kind] = safe(choose_models, provider, kind, default=[]) or []
         print(f"[info] {provider['name']} models for {kind}: {LLM[kind]}")
+    if not LLM[kind]:
+        return None
     BUDGET["used"] += 1
-    for model in LLM[kind]:
+    for model in list(LLM[kind]):
         for attempt in (1, 2):
             r = None
             try:
@@ -358,17 +457,28 @@ def ask_model(kind, system, user, max_tokens=3000):
                                   json={"model": model, "temperature": 0.1, "max_tokens": max_tokens,
                                         "messages": [{"role": "system", "content": system},
                                                      {"role": "user", "content": user}]})
+                if r.status_code == 429 and ("per day" in r.text.lower() or "perday" in r.text.lower()):
+                    LLM["exhausted"] = True    # the daily free allowance is used up: rules until tomorrow
+                    LLM["error"] = "המכסה היומית החינמית של המודל נגמרה. עד מחר הסיווג לפי מילות מפתח."
+                    return None
                 if r.status_code == 429 and attempt == 1:
                     time.sleep(15)            # per-minute limit: wait once, then move on
                     continue
                 if r.status_code != 200:
                     print(f"[warn] model {model}: HTTP {r.status_code} {r.text[:200]!r}")
+                    LLM["error"] = f"{model}: HTTP {r.status_code} {r.text[:120]}"
+                    if r.status_code in (400, 404):    # this name does not exist (any more): drop it for today
+                        LLM[kind] = [m for m in LLM[kind] if m != model]
                     break
                 text = r.json()["choices"][0]["message"]["content"]
-                return json.loads(text[text.index("{"): text.rindex("}") + 1])
+                got = json.loads(text[text.index("{"): text.rindex("}") + 1])
+                LLM["ok"], LLM["model"] = datetime.now(timezone.utc).isoformat(timespec="seconds"), model
+                LLM.pop("error", None)
+                return got
             except Exception as exc:
                 body = f" | body={r.text[:200]!r}" if r is not None else ""
                 print(f"[warn] model {model}: {exc}{body}")
+                LLM["error"] = f"{model}: {exc}"[:200]
                 break
     return None
 
@@ -378,7 +488,7 @@ BUDGET = {"used": 0}   # model calls made today, kept in data.json between runs
 
 CLASSIFY_SYSTEM = """You classify financial news headlines for a personal stock watchlist. Headlines are in Hebrew or English.
 For every item decide how the news is likely to affect that company's share price. Think about what actually happened, not about which words appear: a denial, a cancelled deal, a rumor, or bad news phrased politely must be read correctly.
-Return only JSON: {"items":[{"i":<index>,"relevant":<true|false>,"type":<one of: earnings, deal, contract, legal, dilution, analyst, management, statement, ipo, product, macro, geopolitics, other>,"dir":<1 up, -1 down, 0 unclear or neutral>,"weight":<1-5>,"reason":<one short Hebrew sentence: what happened and why it matters for this company>,"effects":{"banks":<-1|0|1>,"ai":<-1|0|1>,"defense":<-1|0|1>,"tech":<-1|0|1>,"chips":<-1|0|1>,"aviation":<-1|0|1>}}]}
+Return only JSON: {"items":[{"i":<index>,"relevant":<true|false>,"type":<one of: earnings, deal, contract, legal, dilution, analyst, management, statement, ipo, product, macro, geopolitics, other>,"dir":<1 up, -1 down, 0 unclear or neutral>,"weight":<1-5>,"he":<the headline translated into natural Hebrew; if it is already Hebrew, copy it>,"why":<1-2 short Hebrew sentences: what happened and why it matters for this company's business>,"effect":<1 short Hebrew sentence: the likely effect on the share price and what it depends on>,"size":<expected price effect: 0 none, 1 small under 1%, 2 medium 1-3%, 3 large over 3%>,"horizon":<"days", "weeks" or "months": when the effect is likely to show>,"effects":{"banks":<-1|0|1>,"ai":<-1|0|1>,"defense":<-1|0|1>,"tech":<-1|0|1>,"chips":<-1|0|1>,"aviation":<-1|0|1>}}]}
 Rules:
 - relevant=false when the headline is not really about this company (a person with the same name, another firm), is a duplicate rewording of general chatter, or has no bearing on its value. For company "macro", relevant=true only for real events that move markets: central bank decisions, inflation data, war or ceasefire, export rules, large government budgets.
 - weight is materiality relative to company size: 1 routine mention, 2 minor, 3 meaningful, 4 major (large contract, results far from expectations, IPO date or price set), 5 exceptional.
@@ -386,6 +496,7 @@ Rules:
 - type "statement" is a public statement by the company's CEO, founder, chair or controlling shareholder: a post on X, an essay, an interview, testimony. Read what was actually said. A leader calling to slow, pause or restrict the company's own industry, warning about demand, hinting at dilution or a sale of shares, or changing strategy is weight 3 or more, and usually -1 even when it sounds responsible, because it lowers growth expectations. Routine promotional remarks are weight 1.
 - For private or pre-IPO companies dir describes the effect on the company's value and IPO prospects.
 - "effects" is required only for company "macro": the likely direction for each sector. Example: an interest-rate cut is -1 for banks (narrower margins) and 1 for ai, tech and chips; a security escalation in Israel is 1 for defense and -1 for aviation and banks.
+- "why" and "effect" must be specific to this company and this news, in plain Hebrew a non-expert understands. Name company names in their usual form.
 - Never invent facts beyond the headline."""
 
 THESIS_SYSTEM = """You write a reasoned investment thesis for one company, for a private investor's personal tracker. Write in Hebrew. This is analysis, not advice: never tell the reader to buy or sell.
@@ -408,7 +519,7 @@ def refine_with_model(candidates, stocks_by_id):
                             "sector": st.get("category", "macro"), "status": st.get("status", ""),
                             "headline": e["title"], "source": e["source"]})
         calls += 1
-        got = ask_model(CLASSIFY_MODELS, CLASSIFY_SYSTEM, json.dumps(payload, ensure_ascii=False))
+        got = ask_model(CLASSIFY_MODELS, CLASSIFY_SYSTEM, json.dumps(payload, ensure_ascii=False), max_tokens=6000)
         if not got:
             break   # model unavailable: the remaining headlines keep their keyword classification
         for item in got.get("items", []):
@@ -422,9 +533,20 @@ def refine_with_model(candidates, stocks_by_id):
             is_macro = e["stockId"] == "macro"
             e.update(classifiedBy="model", norule=False, relevant=bool(item.get("relevant", True)), rule=kind,
                      label=TYPE_LABELS[kind], weight=w, dir=0 if is_macro else d,
-                     impact=impact_word(0 if is_macro else d), summary=str(item.get("reason", ""))[:300],
+                     impact=impact_word(0 if is_macro else d), summary=str(item.get("why") or item.get("reason") or "")[:400],
                      type="macro" if is_macro else (kind if kind in ("analyst", "statement") else "news"))
             e["important"] = e["relevant"] and e["quality"] >= 0.6 and (w >= 4 or (kind == "statement" and w >= 3))
+            he = str(item.get("he") or "").strip()
+            if he and HEB_RE.search(he):
+                e["titleHe"] = he[:300]
+            if item.get("effect"):
+                e["effect"] = str(item["effect"])[:300]
+            try:
+                e["size"] = max(0, min(3, int(item.get("size", 0))))
+            except (TypeError, ValueError):
+                pass
+            if item.get("horizon") in HORIZON_HE:
+                e["horizon"] = item["horizon"]
             if is_macro:
                 fx = item.get("effects") or {}
                 e["effects"] = {c: max(-1, min(1, int(fx.get(c, 0) or 0))) for c in CATEGORIES}
@@ -555,7 +677,7 @@ def collect_events(stock, known_ids, now, full=True, extra=()):
                 "q": q,
                 "rule": rule["type"] if rule else "other", "label": label, "classifiedBy": "rules",
                 "norule": rule is None,
-                "title": title, "summary": ("סווג לפי מילות מפתח: " + label + ".") if rule else "",
+                "title": title, "summary": WHY_HE.get(rule["type"], "") if rule else "",
                 "impact": impact_word(direction), "dir": direction, "weight": weight, "quality": quality,
                 "important": bool(rule) and weight >= 4 and quality >= 0.6 and not (rule["type"] == "statement" and direction == 0),
                 "source": item["source"], "url": item["url"] if item["url"].startswith("https://") else "",
@@ -593,8 +715,10 @@ def score_stock(stock, events, change_pct, momentum_pct, sentiment, now, weights
         if age > 10 or age < 0:
             continue
         kind = e.get("rule") or "other"
-        val = (d * e.get("weight", 1) * e.get("quality", DEFAULT_QUALITY) * 0.5 ** (age / P["half_life"])
-               * learned_mult(weights, kind))
+        learned = learned_mult(weights, kind)
+        if e["stockId"] != "macro":     # blend the forecast record with how prices really reacted to such news
+            learned = (learned + reaction_mult(e["stockId"], kind)) / 2 * source_mult(e.get("source"))
+        val = (d * e.get("weight", 1) * e.get("quality", DEFAULT_QUALITY) * 0.5 ** (age / P["half_life"]) * learned)
         parts.append((val, e.get("label") or e["title"][:40], kind))
     parts.sort(key=lambda p: -abs(p[0]))
     # Ten outlets reporting one story are one signal, not ten: within each signal type and direction
@@ -628,6 +752,145 @@ def score_stock(stock, events, change_pct, momentum_pct, sentiment, now, weights
     return score, reasons, dominant
 
 
+REACT = {}        # learned price reactions, set at the start of each run (see update_reactions)
+BENCH = {".TA": "^TA125.TA", "": "^GSPC"}   # market index each stock's moves are measured against
+CLOSE_UTC_HOUR = {".TA": 15, "": 21}         # roughly when each market's session has ended (UTC)
+REACT_MIN = 6            # cases of one kind before its learned reaction is used
+
+
+def _close_time(t, suffix):
+    return datetime(t.year, t.month, t.day, CLOSE_UTC_HOUR[suffix], tzinfo=timezone.utc)
+
+
+def _stat_add(bucket, key, signed, move):
+    b = bucket.setdefault(key, {"n": 0, "hit": 0, "sum": 0.0, "abs": 0.0})
+    b["n"] += 1
+    b["abs"] = round(b["abs"] + abs(move), 3)
+    if signed is not None:
+        b["hit"] += int(signed > 0.15)
+        b["sum"] = round(b["sum"] + signed, 3)
+
+
+def update_reactions(events, hist_by_id, bench, react, now):
+    """Measure how each stock actually moved after each piece of news, against the market index.
+    One story counts once per stock, kind, direction and day, however many outlets reported it.
+    The totals are kept forever; the per-event numbers are shown next to the headline."""
+    counted = set(react.setdefault("counted", []))
+    added = 0
+    for e in events:
+        sid = e["stockId"]
+        if sid == "macro" or sid not in hist_by_id or (e.get("react") or {}).get("final"):
+            continue
+        ticker, closes = hist_by_id[sid]
+        suffix = ".TA" if ticker.endswith(".TA") else ""
+        at = parse_iso(e["at"])
+        before = [(t, c) for t, c in closes if _close_time(t, suffix) <= at]
+        after = [(t, c) for t, c in closes if _close_time(t, suffix) > at and _close_time(t, suffix) <= now]
+        if not before or not after:
+            continue
+        b_t, base = before[-1]
+        mk = bench.get(BENCH[suffix]) or {}
+
+        def ret(t2, c2):
+            r = (c2 / base - 1) * 100
+            m0, m1 = mk.get(b_t.date().isoformat()), mk.get(t2.date().isoformat())
+            return (r - (m1 / m0 - 1) * 100, True) if m0 and m1 else (r, False)
+
+        d1, adj = ret(*after[0])
+        rec = {"d1": round(d1, 2), "adj": adj}
+        if len(after) >= 3:
+            rec["d3"] = round(ret(*after[2])[0], 2)
+            rec["final"] = True
+        e["react"] = rec
+        kind, d = e.get("rule") or "other", e.get("dir", 0)
+        story = f"{sid}|{kind}|{d}|{after[0][0].date().isoformat()}"
+        for horizon, val in (("d1", rec["d1"]), ("d3", rec.get("d3"))):
+            if val is None or f"{story}|{horizon}" in counted:
+                continue
+            counted.add(f"{story}|{horizon}")
+            signed = d * val if d else None
+            tag = "" if horizon == "d1" else "3"
+            _stat_add(react.setdefault("byType" + tag, {}), kind, signed, val)
+            _stat_add(react.setdefault("byStock" + tag, {}).setdefault(sid, {}), kind, signed, val)
+            if horizon == "d1":
+                _stat_add(react.setdefault("bySource", {}), e.get("source") or "?", signed, val)
+                if e.get("classifiedBy"):
+                    _stat_add(react.setdefault("byReader", {}), e["classifiedBy"], signed, val)
+                added += 1
+    react["counted"] = sorted(counted)[-6000:]
+    return added
+
+
+def reaction_for(sid, kind, horizon=""):
+    """The learned reaction to one kind of news: for this stock when it has enough cases, otherwise for all."""
+    own = ((REACT.get("byStock" + horizon) or {}).get(sid) or {}).get(kind)
+    if own and own.get("n", 0) >= REACT_MIN:
+        return own, "stock"
+    every = (REACT.get("byType" + horizon) or {}).get(kind)
+    if every and every.get("n", 0) >= REACT_MIN:
+        return every, "all"
+    return None, None
+
+
+def reaction_mult(sid, kind):
+    """How much a kind of news should count, from how often the price really moved its way."""
+    st, _ = reaction_for(sid, kind)
+    if not st or not st.get("n"):
+        return 1.0
+    directional = st["n"] if st.get("sum") or st.get("hit") else 0
+    if not directional:
+        return 1.0
+    hit = st["hit"] / st["n"]
+    trust = min(1.0, st["n"] / 25)               # move toward the record as the cases add up
+    return max(0.4, min(1.6, 1 + (hit - 0.5) * 2 * trust))
+
+
+def source_mult(source):
+    st = (REACT.get("bySource") or {}).get(source or "?")
+    if not st or st.get("n", 0) < 12:
+        return 1.0
+    hit = st["hit"] / st["n"]
+    return max(0.6, min(1.3, 1 + (hit - 0.5) * min(1.0, st["n"] / 40)))
+
+
+def expectation(e):
+    """What this piece of news is likely to do to the price, from the learned record when there is
+    one, otherwise from the language model's estimate."""
+    kind, d = e.get("rule") or "other", e.get("dir", 0)
+    st, scope = reaction_for(e["stockId"], kind)
+    st3, _ = reaction_for(e["stockId"], kind, "3")
+    if st and d:
+        out = {"src": "learned", "scope": scope, "n": st["n"], "hit": round(100 * st["hit"] / st["n"]),
+               "avg": round(d * st["sum"] / st["n"], 2), "absAvg": round(st["abs"] / st["n"], 2)}
+        if st3 and st3.get("n"):
+            out["avg3"] = round(d * st3["sum"] / st3["n"], 2)
+        return out
+    if st:
+        return {"src": "learned", "scope": scope, "n": st["n"], "absAvg": round(st["abs"] / st["n"], 2)}
+    if e.get("size") is not None:
+        return {"src": "model", "size": e["size"], "horizon": e.get("horizon")}
+    return None
+
+
+def reaction_lessons(lessons, now):
+    """A lesson whenever a kind of news turns out to move prices much less, or much more, than assumed."""
+    for kind, st in (REACT.get("byType") or {}).items():
+        if st.get("n", 0) < 15 or not (st.get("sum") or st.get("hit")):
+            continue
+        hit = st["hit"] / st["n"]
+        band = "weak" if hit < 0.42 else "strong" if hit > 0.62 else "mid"
+        bands = REACT.setdefault("bands", {})
+        if band != bands.get(kind):
+            if band != "mid":
+                label = TYPE_LABELS.get(kind, kind)
+                add_lesson(lessons, f"l-react-{kind}-{band}-{st['n']}", now,
+                           f"ידיעות מסוג \"{label}\" {'הזיזו את המחיר פחות מהצפוי' if band == 'weak' else 'הזיזו את המחיר בעקביות'}",
+                           f"מתוך {st['n']} ידיעות כאלה, המניה זזה בכיוון הצפוי (מעבר לתנועת השוק) ב-{round(hit * 100)}% מהמקרים, "
+                           f"ובממוצע {st['sum'] / st['n']:+.2f}% ביום המסחר שאחרי.",
+                           "המשקל של הסוג הזה בתחזית עודכן לפי הרקורד, וההערכה ליד כל ידיעה כזאת מוצגת לפי התגובות שנמדדו.")
+            bands[kind] = band
+
+
 def make_forecast(score, reasons, accuracy, now, cap=None):
     thr = PARAMS["threshold"]
     direction = "up" if score > thr else "down" if score < -thr else "flat"
@@ -649,12 +912,13 @@ def resolve_forecasts(forecasts, prices, now, weights, bars=None):
         if f.get("outcome") or f["stockId"] not in prices:
             continue
         closes = (bars or {}).get(f["stockId"])
+        h = int(f.get("horizonDays") or 1)
         if closes and f.get("barDate"):
             later = [(t, c) for t, c in closes if t.date().isoformat() > f["barDate"]]
-            if not later:
+            if len(later) < h:
                 continue
-            start, price = later[0]
-            if len(later) == 1 and (now - start) < timedelta(hours=20):
+            start, price = later[h - 1]
+            if len(later) == h and (now - start) < timedelta(hours=20):
                 continue                     # that session is still trading: its price is not a close yet
         else:                                # records made before barDate existed
             price, last_bar = prices[f["stockId"]]
@@ -662,16 +926,18 @@ def resolve_forecasts(forecasts, prices, now, weights, bars=None):
             if (now - made) < timedelta(hours=20) or last_bar.date() <= made.date():
                 continue
         chg = (price / f["priceAt"] - 1) * 100
-        ok = chg > 0.5 if f["dir"] == "up" else chg < -0.5 if f["dir"] == "down" else abs(chg) <= 1.5
+        band = 0.5 if h == 1 else 1.0
+        ok = chg > band if f["dir"] == "up" else chg < -band if f["dir"] == "down" else abs(chg) <= 1.5 * h ** 0.5
         f.update(outcome="correct" if ok else "wrong", priceAfter=round(price, 2), resolvedAt=iso(now))
-        if f["dir"] != "flat":   # a "no clear direction" call teaches nothing about a signal
+        if f["dir"] != "flat" and h == 1:   # a "no clear direction" call teaches nothing about a signal
             w = weights.setdefault(f.get("signal") or "other", {"n": 0, "ok": 0})
             w["n"] += 1
             w["ok"] += int(ok)
 
 
 def accuracy_for(forecasts, stock_id):
-    done = [f for f in forecasts if f["stockId"] == stock_id and f.get("outcome") and f["dir"] != "flat"]
+    done = [f for f in forecasts if f["stockId"] == stock_id and f.get("outcome") and f["dir"] != "flat"
+            and int(f.get("horizonDays") or 1) == 1]
     return sum(f["outcome"] == "correct" for f in done) / len(done) if len(done) >= 10 else None
 
 
@@ -758,7 +1024,7 @@ def weight_lessons(weights, lessons, now):
 
 def calibrate(forecasts, model, lessons, now):
     """If confident calls are right less often than hesitant ones, stop sounding confident."""
-    done = [f for f in forecasts if f.get("outcome") and f["dir"] != "flat"]
+    done = [f for f in forecasts if f.get("outcome") and f["dir"] != "flat" and int(f.get("horizonDays") or 1) == 1]
     hi = [f for f in done if f.get("confidence", 0) >= 55]
     lo = [f for f in done if f.get("confidence", 0) < 55]
     if len(hi) < 10 or len(lo) < 5:
@@ -872,8 +1138,21 @@ def run(now=None):
     BUDGET["used"] = (state.get("modelCalls") or {}).get(today_il, 0)
     LLM.clear()
     if (state.get("llm") or {}).get("day") == today_il:
-        LLM.update({k: v for k, v in state["llm"].items() if k != "day"})
-    full = (now.minute // 10) % 3 == 0          # the wider set of searches runs every third scan
+        LLM.update({k: v for k, v in state["llm"].items() if k != "day" and v not in ([], None)})
+    REACT.clear()
+    REACT.update(state.get("reactions") or {})
+    scan_n = int(state.get("scanN", 0)) + 1
+    full = scan_n % 3 == 1                       # the wider set of searches runs every third scan
+    NEWS.update(fail=0, ok=0, paused=bool(state.get("newsPauseUntil")) and now < parse_iso(state["newsPauseUntil"]))
+    bench = state.get("bench") or {}
+    if full or not bench:                        # market indexes, to tell a stock's own move from the market's
+        for sym in set(BENCH.values()):
+            got = safe(fetch_prices, sym)
+            if got and got[0]:
+                bench[sym] = {aware(t).date().isoformat(): round(c, 4) for t, c in got[0]}
+    fund = state.get("fund") or {}
+    fund_budget = 4                              # company facts are refreshed once a day, a few per scan
+    hist_by_id = {}
     alerts, new_events, stocks_out, prices = [], [], [], {}
     first_run = not state.get("seen")
 
@@ -917,6 +1196,7 @@ def run(now=None):
             if got and len(got[0]) >= 2:
                 closes, cur = got[0], got[1]
                 intraday = got[2] if len(got) > 2 else []
+                volumes = got[3] if len(got) > 3 else []
                 div = 100.0 if (cur in ("ILA", "ILa") or (cur is None and st["ticker"].endswith(".TA"))) else 1.0
                 closes = [(aware(t), c / div) for t, c in closes]
                 intraday = [(aware(t), c) for t, c in intraday]
@@ -931,6 +1211,23 @@ def run(now=None):
                     out["priceAt"] = iso(intraday[-1][0])
                 prices[st["id"]] = (price, closes[-1][0])
                 hist.append((st, closes))
+                hist_by_id[st["id"]] = (st["ticker"], closes)
+                if len(volumes) >= 10 and volumes[-1] > 0:
+                    avg = sum(volumes[-21:-1]) / len(volumes[-21:-1])
+                    if avg > 0:
+                        out["volume"] = {"today": int(volumes[-1]), "avg20": int(avg), "ratio": round(volumes[-1] / avg, 2)}
+                f0 = fund.get(st["id"]) or {}
+                if f0.get("day") != today_il and full and fund_budget > 0:
+                    fund_budget -= 1
+                    got_f = safe(fetch_fundamentals, st["ticker"])
+                    if got_f:
+                        for k in ("hi52", "lo52", "target", "targetHi", "targetLo"):
+                            if isinstance(got_f.get(k), (int, float)):
+                                got_f[k] = round(got_f[k] / div, 2)
+                        f0 = dict(got_f, day=today_il)
+                        fund[st["id"]] = f0
+                if f0:
+                    out["fund"] = {k: v for k, v in f0.items() if k != "day"}
             elif st["id"] in prev:   # price source failed: keep the last known numbers
                 for k in ("price", "changePct", "history", "intraday", "priceAt"):
                     if k in prev[st["id"]]:
@@ -957,10 +1254,11 @@ def run(now=None):
             weekday = now.astimezone(IL).weekday() < 5
             if (st["id"] in prices and weekday and hour_il >= FORECAST_HOUR
                     and not any(f["id"] == fid for f in forecasts)):
-                forecasts.append({"id": fid, "stockId": st["id"], "at": iso(now), "dir": fc["dir"],
-                                  "confidence": fc["confidence"], "priceAt": round(prices[st["id"]][0], 2),
-                                  "horizonDays": 1, "outcome": None, "signal": dominant,
-                                  "barDate": prices[st["id"]][1].date().isoformat()})
+                for h in (1, 5):     # tomorrow, and a week ahead: does the signal last or fade?
+                    forecasts.append({"id": fid if h == 1 else f"{fid}-w", "stockId": st["id"], "at": iso(now),
+                                      "dir": fc["dir"], "confidence": fc["confidence"],
+                                      "priceAt": round(prices[st["id"]][0], 2), "horizonDays": h, "outcome": None,
+                                      "signal": dominant, "barDate": prices[st["id"]][1].date().isoformat()})
             if change is not None and abs(change) >= BIG_MOVE_PCT and alerted.get(st["id"]) != today_il:
                 alerted[st["id"]] = today_il
                 alerts.append(f"{st['name']}: תנועה חריגה היום, {change:+.1f}%.")
@@ -974,6 +1272,8 @@ def run(now=None):
                     alerts.append(f"{st['name']}: זזה {change:+.1f}% ולא נמצאה סיבה בחדשות. ממשיך לחפש בסריקות הבאות.")
         stocks_out.append(out)
 
+    update_reactions(events, hist_by_id, bench, REACT, now)
+    reaction_lessons(lessons, now)
     resolve_forecasts(forecasts, prices, now, weights, {st["id"]: closes for st, closes in hist})
     weight_lessons(weights, lessons, now)
     model["confCap"] = calibrate(forecasts, model, lessons, now)
@@ -990,12 +1290,42 @@ def run(now=None):
         if out["id"] in analysis:
             out["thesis"] = analysis[out["id"]]
 
+    for e in events:    # older keyword-sorted headlines carried a bare label instead of an explanation
+        if e.get("classifiedBy") == "rules" and str(e.get("summary", "")).startswith("סווג לפי"):
+            e["summary"] = WHY_HE.get(e.get("rule") or "other", "")
+    # every headline gets a Hebrew version: the model's, or the free translation service's
+    todo = [e for e in events if not e.get("titleHe")]
+    for e in todo:
+        if HEB_RE.search(e["title"]):
+            e["titleHe"] = e["title"]
+    for e in [e for e in todo if not e.get("titleHe")][:TRANSLATE_PER_RUN]:
+        he = safe(translate_he, e["title"])
+        if he:
+            e["titleHe"], e["heBy"] = he, "machine"
+    for e in events:
+        ex = expectation(e)
+        if ex:
+            e["expect"] = ex
+        else:
+            e.pop("expect", None)
+
     for e in new_events:
         if e["important"]:
             who = names.get(e["stockId"], "מאקרו")
             lean = {"up": "נוטה לעלייה", "down": "נוטה לירידה", "flat": "כיוון לא ברור"}[e["impact"]]
-            why = f"\n{e['summary']}" if e.get("classifiedBy") == "model" and e.get("summary") else ""
-            alerts.append(f"{who}: {e['title']} ({e['label']}, {lean}){why}\n{e['url']}")
+            lines = [f"{who}: {e.get('titleHe') or e['title']}"]
+            if e.get("titleHe") and e["titleHe"] != e["title"]:
+                lines.append(e["title"])
+            lines.append(f"{e['label']}, {lean}")
+            if e.get("summary"):
+                lines.append("למה זה חשוב: " + e["summary"])
+            if e.get("effect"):
+                lines.append("השפעה צפויה: " + e["effect"])
+            ex = e.get("expect") or {}
+            if ex.get("src") == "learned" and "avg" in ex:
+                lines.append(f"בעבר: {ex['avg']:+.1f}% בממוצע ביום שאחרי ({ex['n']} מקרים, {ex['hit']}% בכיוון הצפוי)")
+            lines.append(e["url"])
+            alerts.append("\n".join(lines))
 
     digest_key = f"{today_il}-{hour_il}"
     message = None
@@ -1015,14 +1345,26 @@ def run(now=None):
 
     prov = llm_provider()
     model["reader"] = {"name": prov["name"] if prov else None, "callsToday": BUDGET["used"],
-                       "byModel": sum(e.get("classifiedBy") == "model" for e in events)}
-    public = {"meta": {"lastRun": iso(now), "newEvents": len(new_events), "alertSent": sent},
+                       "byModel": sum(e.get("classifiedBy") == "model" for e in events),
+                       "model": LLM.get("model"), "ok": LLM.get("ok"), "error": LLM.get("error"),
+                       "exhausted": bool(LLM.get("exhausted"))}
+    if NEWS["fail"] >= 5 and NEWS["ok"] == 0:      # the news source is refusing us: give it a quarter of an hour
+        state["newsPauseUntil"] = iso(now + timedelta(minutes=15))
+    elif not NEWS["paused"]:
+        state.pop("newsPauseUntil", None)
+    top_sources = dict(sorted((REACT.get("bySource") or {}).items(), key=lambda kv: -kv[1]["n"])[:15])
+    reactions = {k: REACT.get(k) or {} for k in ("byType", "byType3", "byStock", "byReader")}
+    reactions["bySource"] = top_sources
+    public = {"meta": {"lastRun": iso(now), "newEvents": len(new_events), "alertSent": sent,
+                       "telegram": telegram_state(), "newsPaused": NEWS["paused"]},
               "stocks": stocks_out, "updates": events, "forecasts": forecasts, "weights": weights, "model": model,
-              "lessons": lessons[:40]}
+              "reactions": reactions, "lessons": lessons[:40]}
     private = {"unexplained": unexplained[-60:], "learnedQueries": learned, "alerted": alerted,
                "lastDigest": state.get("lastDigest"), "seen": seen, "tgOffset": state.get("tgOffset", 0),
                "tgChat": TG["chat"],
-               "modelCalls": {today_il: BUDGET["used"]}, "llm": dict(LLM, day=today_il)}
+               "modelCalls": {today_il: BUDGET["used"]}, "llm": dict(LLM, day=today_il),
+               "reactions": REACT, "scanN": scan_n, "bench": bench, "fund": fund,
+               "newsPauseUntil": state.get("newsPauseUntil")}
     DATA.parent.mkdir(parents=True, exist_ok=True)
     DATA.write_text(json.dumps(public, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     STATE.write_text(json.dumps(private, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")

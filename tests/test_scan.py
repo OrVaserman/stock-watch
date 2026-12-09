@@ -18,6 +18,13 @@ scan.ANALYSIS = tmp / "analysis.json"
 scan.STATE = tmp / "state.json"
 sent = []
 scan.send_telegram = lambda text: sent.append(text) or True
+scan.translate_he = lambda text: "תרגום: " + text[:20]          # the free translation service, faked
+scan.fetch_fundamentals = lambda ticker: {"marketCap": 5e9, "pe": 20.5, "hi52": 9000 if ticker.endswith(".TA") else 150,
+                                          "lo52": 5000 if ticker.endswith(".TA") else 80, "earnings": "2027-02-10"}
+
+
+def n1(res):
+    return len([f for f in res["forecasts"] if f.get("horizonDays", 1) == 1])
 
 n_traded = sum(s.get("status") == "traded" for s in json.loads(scan.WATCH.read_text(encoding="utf-8"))["stocks"])
 day1 = datetime(2026, 12, 7, 11, 0, tzinfo=timezone.utc)   # Monday, 13:00 in Israel
@@ -69,12 +76,12 @@ assert "price" not in st["rafael"] and "forecast" not in st["rafael"]
 titles = [e["title"] for e in res["updates"]]
 assert "Unrelated headline about cooking" not in titles
 assert any(e["important"] for e in res["updates"])
-assert len(res["forecasts"]) == n_traded and "הופעל" in msg and len(sent) == 1, "the first run sends one hello, not a flood"
+assert n1(res) == n_traded and len(res["forecasts"]) == 2 * n_traded and "הופעל" in msg and len(sent) == 1, "the first run sends one hello, not a flood"
 n_events = len(res["updates"])
 
 # same hour again: nothing new, no duplicate events or forecasts
 res, msg = scan.run(day1 + timedelta(minutes=30))
-assert len(res["updates"]) == n_events and len(res["forecasts"]) == n_traded
+assert len(res["updates"]) == n_events and n1(res) == n_traded
 
 # day 2: ANT rose 2%, so yesterday's "up" forecast is correct
 scan.fetch_prices = fake_prices(105.9, 108.2, day2)
@@ -82,7 +89,7 @@ scan.fetch_news = lambda q, lang: []
 res, msg = scan.run(day2)
 f1 = [f for f in res["forecasts"] if f["id"] == "ant-2026-12-07"][0]
 assert f1["outcome"] is None, "a forecast is not judged while the next session is still trading"
-assert len(res["forecasts"]) == 2 * n_traded
+assert n1(res) == 2 * n_traded
 res, msg = scan.run(day2 + timedelta(hours=12))             # after that session closed
 f1 = [f for f in res["forecasts"] if f["id"] == "ant-2026-12-07"][0]
 assert f1["outcome"] == "correct" and f1["priceAfter"] == 108.2, f1
@@ -90,6 +97,12 @@ pub = json.loads(scan.DATA.read_text(encoding="utf-8"))
 assert "seen" not in pub and "tgOffset" not in pub, "bookkeeping must stay out of the file the site downloads"
 assert "seen" in json.loads(scan.STATE.read_text(encoding="utf-8"))
 json.loads(scan.DATA.read_text(encoding="utf-8"))
+# every headline has a Hebrew version and an explanation; company facts arrive in shekels
+assert all(e.get("titleHe") for e in pub["updates"]), [e["title"] for e in pub["updates"] if not e.get("titleHe")]
+assert all(e.get("summary") for e in pub["updates"] if e["stockId"] != "macro")
+poli = next(s for s in pub["stocks"] if s["id"] == "poli")
+assert poli["fund"]["hi52"] == 90 and poli["fund"]["earnings"] == "2027-02-10", poli.get("fund")
+assert pub["meta"]["telegram"] in ("no-token", "waiting-start", "connected")
 print("rules-only checks passed")
 print("ANT forecast:", st["ant"]["forecast"])
 print("POLI forecast:", st["poli"]["forecast"])
@@ -112,7 +125,9 @@ def fake_model(models, system, user, max_tokens=0):
     for it in json.loads(user):
         h = it["headline"]
         if "denies" in h:        # keyword rules would call this a positive deal
-            items.append({"i": it["i"], "relevant": True, "type": "deal", "dir": -1, "weight": 3, "reason": "העסקה הוכחשה."})
+            items.append({"i": it["i"], "relevant": True, "type": "deal", "dir": -1, "weight": 3, "why": "העסקה הוכחשה.",
+                          "he": "אנתרופיק מכחישה דיווח על שיחות רכישה", "effect": "ירידה קלה אם השוק ציפה לעסקה.",
+                          "size": 1, "horizon": "days"})
         elif "Rafael Nadal" in h:  # same name, different subject
             items.append({"i": it["i"], "relevant": False, "type": "other", "dir": 0, "weight": 1, "reason": ""})
         elif it["company"] == "macro":
@@ -141,6 +156,9 @@ res, msg = scan.run(day1)
 ev = {e["title"]: e for e in res["updates"]}
 assert ev["Anthropic denies report of acquisition talks"]["dir"] == -1
 assert ev["Anthropic denies report of acquisition talks"]["classifiedBy"] == "model"
+den = ev["Anthropic denies report of acquisition talks"]
+assert den["titleHe"].startswith("אנתרופיק") and den["effect"] and den["summary"] == "העסקה הוכחשה." and den["size"] == 1
+assert den["expect"] == {"src": "model", "size": 1, "horizon": "days"}, den.get("expect")
 assert not any("Nadal" in t for t in ev), "irrelevant headline must be dropped"
 macro = ev["הנגיד: התנאים מבשילים להקלה מוניטרית"]
 assert macro["effects"]["banks"] == -1 and macro["important"]
@@ -290,3 +308,41 @@ s1 = scan.score_stock(st, one, None, None, None, t0)[0]
 s8 = scan.score_stock(st, many, None, None, None, t0)[0]
 assert s1 < s8 < 1.5 * s1, (s1, s8)
 print("self-improvement checks passed")
+
+
+# ---- part 5: the scanner measures how prices really reacted to each kind of news -------------
+scan.REACT.clear()
+react = {}
+mon = datetime(2026, 11, 2, tzinfo=timezone.utc)
+days_ = [mon + timedelta(days=i) for i in range(40) if (mon + timedelta(days=i)).weekday() < 5]
+closes = []
+price = 100.0
+evs = []
+for i, d in enumerate(days_):
+    if i % 3 == 1:   # a contract story in the morning, and the stock beats the market by 2% that day
+        evs.append({"id": f"c{i}", "stockId": "x", "at": scan.iso(d + timedelta(hours=13)), "rule": "contract",
+                    "dir": 1, "source": "Reuters", "classifiedBy": "model", "title": "t"})
+        price *= 1.02
+    closes.append((d, price))
+bench = {"^GSPC": {d.date().isoformat(): 100.0 for d in days_}}
+now5 = days_[-1] + timedelta(hours=23)
+scan.update_reactions(evs, {"x": ("X", closes)}, bench, react, now5)
+st = react["byType"]["contract"]
+assert st["n"] == len(evs) and st["hit"] == st["n"] and abs(st["sum"] / st["n"] - 2.0) < 0.05, st
+n_before = st["n"]
+scan.update_reactions(evs, {"x": ("X", closes)}, bench, react, now5)
+assert react["byType"]["contract"]["n"] == n_before, "a reaction is counted once"
+scan.REACT.update(react)
+assert scan.reaction_mult("x", "contract") > 1.2
+ex = scan.expectation({"stockId": "x", "rule": "contract", "dir": 1})
+assert ex["src"] == "learned" and ex["hit"] == 100 and abs(ex["avg"] - 2.0) < 0.05, ex
+# a kind of news that keeps being followed by the opposite move loses weight
+bad = {"byType": {"deal": {"n": 30, "hit": 6, "sum": -21.0, "abs": 40.0}}}
+scan.REACT.clear()
+scan.REACT.update(bad)
+assert scan.reaction_mult("y", "deal") < 0.7
+lessons = []
+scan.reaction_lessons(lessons, now5)
+assert lessons and "פחות מהצפוי" in lessons[0]["title"], lessons
+scan.REACT.clear()
+print("reaction checks passed")

@@ -20,8 +20,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # The site and its data live on the gh-pages branch as a single commit that is replaced
-      # on every publish, so scans every 10 minutes do not pile up history in the repository.
+      # The data lives on the "data" branch and the page on gh-pages, each a single commit that is
+      # replaced on every publish, so scans every 5 minutes do not pile up history in the repository.
       - name: Restore previous data
         run: sh scanner/pages.sh restore
 

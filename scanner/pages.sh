@@ -1,19 +1,37 @@
 #!/bin/sh
-# Helper for the workflow. "restore" brings back the data of the previous run from the gh-pages
-# branch; "publish" saves watchlist changes to main and replaces gh-pages with the fresh site.
+# Helper for the workflow.
+#   restore: brings back the previous scan's data (from the "data" branch; older runs kept it on gh-pages)
+#   publish: saves watchlist changes to main, replaces the "data" branch with the fresh data, and rebuilds
+#            the site on gh-pages only when the page itself changed or once an hour. GitHub Pages allows
+#            about 10 builds an hour, while the data changes every 5 minutes; the page reads the data
+#            straight from the "data" branch, so it stays fresh without a Pages build.
 set -e
+DATA_FILES="data.json state.json analysis.json"
+SITE_FILES="index.html manifest.json icon-192.png icon-512.png"
+STAMP=${PAGES_STAMP:-/tmp/stock-watch-pages}
+
+push_dir() {   # push_dir <dir> <branch> <message>
+  (cd "$1" && git init -q -b "$2" && git config user.name "stock-watch-bot" \
+    && git config user.email "actions@users.noreply.github.com" && git add -A \
+    && git commit -q -m "$3" && git push -q -f "${PUSH_URL:?PUSH_URL is not set}" "$2")
+}
 
 case "$1" in
   restore)
-    if git fetch --depth=1 origin gh-pages 2>/dev/null; then
-      for f in data.json state.json analysis.json; do
-        if git cat-file -e "FETCH_HEAD:$f" 2>/dev/null; then
-          git show "FETCH_HEAD:$f" > "docs/$f"
-        fi
+    src=""
+    if git fetch -q --depth=1 origin data 2>/dev/null; then src=FETCH_HEAD
+    elif git fetch -q --depth=1 origin gh-pages 2>/dev/null; then src=FETCH_HEAD; fi
+    if [ -n "$src" ]; then
+      for f in $DATA_FILES; do
+        if git cat-file -e "$src:$f" 2>/dev/null; then git show "$src:$f" > "docs/$f"; fi
       done
       echo "restored previous data"
     else
-      echo "no gh-pages branch yet: first run"
+      echo "no data yet: first run"
+    fi
+    # what the live site was built from, so an unchanged page is not rebuilt
+    if git fetch -q --depth=1 origin gh-pages 2>/dev/null && git cat-file -e "FETCH_HEAD:.site-hash" 2>/dev/null; then
+      git show "FETCH_HEAD:.site-hash" > "$STAMP.hash"
     fi
     ;;
   publish)
@@ -24,17 +42,27 @@ case "$1" in
       git commit -q -m "watchlist updated from Telegram"
       git push -q "${PUSH_URL:-origin}" HEAD:main || echo "[warn] could not save the watchlist to main"
     fi
-    site=$(mktemp -d)
-    cp -r docs/. "$site"
-    touch "$site/.nojekyll"
-    cd "$site"
-    git init -q -b gh-pages
-    git config user.name "stock-watch-bot"
-    git config user.email "actions@users.noreply.github.com"
-    git add -A
-    git commit -q -m "site $(date -u +%Y-%m-%dT%H:%MZ)"
-    git push -q -f "${PUSH_URL:?PUSH_URL is not set}" gh-pages
-    echo "published"
+    d=$(mktemp -d)
+    for f in $DATA_FILES; do [ -f "docs/$f" ] && cp "docs/$f" "$d/"; done
+    push_dir "$d" data "data $(date -u +%Y-%m-%dT%H:%MZ)"
+    rm -rf "$d"
+    echo "data published"
+
+    hash=$(cd docs && cat $SITE_FILES | sha1sum | cut -c1-40)
+    now=$(date +%s)
+    last=$(cat "$STAMP.time" 2>/dev/null || echo 0)
+    if [ "$hash" != "$(cat "$STAMP.hash" 2>/dev/null)" ] || [ $((now - last)) -ge 3600 ]; then
+      site=$(mktemp -d)
+      cp -r docs/. "$site"
+      rm -f "$site/state.json"
+      echo "$hash" > "$site/.site-hash"
+      touch "$site/.nojekyll"
+      push_dir "$site" gh-pages "site $(date -u +%Y-%m-%dT%H:%MZ)"
+      rm -rf "$site"
+      echo "$hash" > "$STAMP.hash"
+      echo "$now" > "$STAMP.time"
+      echo "site published"
+    fi
     ;;
   *)
     echo "usage: pages.sh restore|publish" >&2

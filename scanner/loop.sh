@@ -1,7 +1,7 @@
 #!/bin/sh
 # Keeps scanning inside one workflow run, because GitHub's own schedule often skips runs for hours.
-# Every 10 minutes on trading days (Mon-Fri, 09:00-23:59 Israel time, covering Tel Aviv and New York),
-# every 30 minutes otherwise. After LOOP_MINUTES the run asks GitHub to start the next one, so the
+# Every 5 minutes on trading days (Mon-Fri, 09:00-23:59 Israel time, covering Tel Aviv and New York),
+# every 15 minutes otherwise. After LOOP_MINUTES the run asks GitHub to start the next one, so the
 # chain continues; the hourly schedule in scan.yml restarts it if a run ever dies.
 set -u
 LOOP_MINUTES=${LOOP_MINUTES:-330}
@@ -19,10 +19,10 @@ while :; do
 
   day=$(TZ=Asia/Jerusalem date +%u)    # 1 = Monday ... 7 = Sunday
   hour=$(TZ=Asia/Jerusalem date +%H | sed 's/^0//')
-  if [ "$day" -le 5 ] && [ "${hour:-0}" -ge 9 ]; then gap=600; else gap=1800; fi
+  if [ "$day" -le 5 ] && [ "${hour:-0}" -ge 9 ]; then gap=300; else gap=900; fi
   now=$(date +%s)
-  wait=$(( gap - now % gap ))           # line up with :00/:10/:20... (or :00/:30)
-  [ "$wait" -lt 60 ] && wait=$(( wait + gap ))
+  wait=$(( gap - now % gap ))           # line up with :00/:05/:10... (or :00/:15/:30/:45)
+  [ "$wait" -lt 45 ] && wait=$(( wait + gap ))
   if [ $(( now + wait )) -ge "$end" ]; then break; fi
   sleep "$wait"
 done
