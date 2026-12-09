@@ -282,6 +282,18 @@ def fetch_symbol(name):
 TG = {"chat": None, "claimed": False, "status": ""}   # chat found automatically when TELEGRAM_CHAT_ID is not set
 
 
+def secret(name):
+    """A key as pasted into GitHub secrets, cleaned: spaces, line breaks and quotes around it are dropped,
+    and when a whole message was pasted (BotFather's, say) the key itself is picked out of it."""
+    raw = (os.environ.get(name) or "").strip().strip('"\'').strip()
+    if not raw:
+        return ""
+    pattern = {"TELEGRAM_TOKEN": r"\d{6,12}:[A-Za-z0-9_-]{30,}", "GEMINI_API_KEY": r"AIza[0-9A-Za-z_-]{30,}",
+               "GROQ_API_KEY": r"gsk_[0-9A-Za-z]{20,}"}.get(name)
+    found = re.search(pattern, raw) if pattern else None
+    return found.group(0) if found else re.sub(r"\s+", "", raw)
+
+
 def tg_chat():
     return os.environ.get("TELEGRAM_CHAT_ID") or TG["chat"]
 
@@ -289,7 +301,7 @@ def tg_chat():
 def fetch_commands(offset):
     """New Telegram messages from the owner: list of (update_id, text).
     Without TELEGRAM_CHAT_ID, the first private chat that writes to the bot becomes the owner's chat."""
-    token = os.environ.get("TELEGRAM_TOKEN")
+    token = secret("TELEGRAM_TOKEN")
     if not token:
         TG["status"] = "no-token"
         return []
@@ -356,7 +368,7 @@ def fetch_sentiment(symbol):
 
 
 def send_telegram(text):
-    token, chat = os.environ.get("TELEGRAM_TOKEN"), tg_chat()
+    token, chat = secret("TELEGRAM_TOKEN"), tg_chat()
     if not token or not chat:
         return False
     r = requests.post(f"https://api.telegram.org/bot{token}/sendMessage",
@@ -368,7 +380,7 @@ def send_telegram(text):
 
 def telegram_state():
     """One word for the site: is the bot working, and if not, what is missing."""
-    if not os.environ.get("TELEGRAM_TOKEN"):
+    if not secret("TELEGRAM_TOKEN"):
         return "no-token"
     if TG["status"].startswith(("error", "send-error")):
         return TG["status"]
@@ -391,7 +403,7 @@ HEB_RE = re.compile(r"[\u0590-\u05ff]")
 
 def llm_provider():
     for p in LLM_PROVIDERS:
-        if os.environ.get(p["env"]) and p["base"]:
+        if secret(p["env"]) and p["base"]:
             return p
     return None
 
@@ -409,7 +421,7 @@ def choose_models(provider, kind):
     fallback = list(DEFAULT_MODELS.get(provider["name"], {}).get(kind, []))
     try:
         r = requests.get(provider["base"] + "/models", timeout=30,
-                         headers={"Authorization": "Bearer " + os.environ[provider["env"]]})
+                         headers={"Authorization": "Bearer " + secret(provider["env"])})
         data = r.json().get("data", []) if r.status_code == 200 else []
         if r.status_code != 200:
             LLM["error"] = f"רשימת המודלים: HTTP {r.status_code} {r.text[:120]}"
@@ -435,10 +447,21 @@ def choose_models(provider, kind):
     return out[:5]
 
 
+def ask_gemini_native(model, system, user, max_tokens):
+    """Gemini's own API, which accepts every kind of Gemini key in the x-goog-api-key header."""
+    r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent", timeout=90,
+                      headers={"x-goog-api-key": secret("GEMINI_API_KEY"), "Content-Type": "application/json"},
+                      json={"systemInstruction": {"parts": [{"text": system}]},
+                            "contents": [{"role": "user", "parts": [{"text": user}]}],
+                            "generationConfig": {"temperature": 0.1, "maxOutputTokens": max_tokens,
+                                                 "responseMimeType": "application/json"}})
+    return r
+
+
 def ask_model(kind, system, user, max_tokens=3000):
     """One chat request to the configured provider. Returns parsed JSON, or None when unavailable."""
     provider = llm_provider()
-    if not provider or LLM.get("exhausted"):
+    if not provider or LLM.get("exhausted") or LLM.get("badKey"):
         return None
     if LLM.get("provider") != provider["name"] or not LLM.get(kind):
         LLM["provider"] = provider["name"]
@@ -446,17 +469,25 @@ def ask_model(kind, system, user, max_tokens=3000):
         print(f"[info] {provider['name']} models for {kind}: {LLM[kind]}")
     if not LLM[kind]:
         return None
-    BUDGET["used"] += 1
     for model in list(LLM[kind]):
         for attempt in (1, 2):
             r = None
             try:
-                r = requests.post(provider["base"] + "/chat/completions", timeout=90,
-                                  headers={"Authorization": "Bearer " + os.environ[provider["env"]],
-                                           "Content-Type": "application/json"},
-                                  json={"model": model, "temperature": 0.1, "max_tokens": max_tokens,
-                                        "messages": [{"role": "system", "content": system},
-                                                     {"role": "user", "content": user}]})
+                native = provider["name"] == "Gemini" and LLM.get("native")
+                if native:
+                    r = ask_gemini_native(model, system, user, max_tokens)
+                else:
+                    r = requests.post(provider["base"] + "/chat/completions", timeout=90,
+                                      headers={"Authorization": "Bearer " + secret(provider["env"]),
+                                               "Content-Type": "application/json"},
+                                      json={"model": model, "temperature": 0.1, "max_tokens": max_tokens,
+                                            "messages": [{"role": "system", "content": system},
+                                                         {"role": "user", "content": user}]})
+                    if (r.status_code in (400, 401, 403) and provider["name"] == "Gemini"
+                            and "api key" in r.text.lower()):
+                        LLM["native"] = True       # this key works only through Gemini's own API: use that from now on
+                        native = True
+                        r = ask_gemini_native(model, system, user, max_tokens)
                 if r.status_code == 429 and ("per day" in r.text.lower() or "perday" in r.text.lower()):
                     LLM["exhausted"] = True    # the daily free allowance is used up: rules until tomorrow
                     LLM["error"] = "המכסה היומית החינמית של המודל נגמרה. עד מחר הסיווג לפי מילות מפתח."
@@ -466,12 +497,24 @@ def ask_model(kind, system, user, max_tokens=3000):
                     continue
                 if r.status_code != 200:
                     print(f"[warn] model {model}: HTTP {r.status_code} {r.text[:200]!r}")
-                    LLM["error"] = f"{model}: HTTP {r.status_code} {r.text[:120]}"
+                    try:
+                        msg = (r.json()[0] if isinstance(r.json(), list) else r.json()).get("error", {}).get("message", "")
+                    except Exception:
+                        msg = r.text[:120]
+                    LLM["error"] = f"{model}: HTTP {r.status_code} {msg}"[:200]
+                    if "api key" in r.text.lower():    # the key itself is refused: no other model will do better
+                        LLM["error"] = "המפתח נדחה: " + msg[:120]
+                        LLM["badKey"] = True
+                        return None
                     if r.status_code in (400, 404):    # this name does not exist (any more): drop it for today
                         LLM[kind] = [m for m in LLM[kind] if m != model]
                     break
-                text = r.json()["choices"][0]["message"]["content"]
+                if native:
+                    text = r.json()["candidates"][0]["content"]["parts"][0]["text"]
+                else:
+                    text = r.json()["choices"][0]["message"]["content"]
                 got = json.loads(text[text.index("{"): text.rindex("}") + 1])
+                BUDGET["used"] += 1              # only answered calls count against the day's allowance
                 LLM["ok"], LLM["model"] = datetime.now(timezone.utc).isoformat(timespec="seconds"), model
                 LLM.pop("error", None)
                 return got
@@ -1138,7 +1181,7 @@ def run(now=None):
     BUDGET["used"] = (state.get("modelCalls") or {}).get(today_il, 0)
     LLM.clear()
     if (state.get("llm") or {}).get("day") == today_il:
-        LLM.update({k: v for k, v in state["llm"].items() if k != "day" and v not in ([], None)})
+        LLM.update({k: v for k, v in state["llm"].items() if k not in ("day", "badKey") and v not in ([], None)})
     REACT.clear()
     REACT.update(state.get("reactions") or {})
     scan_n = int(state.get("scanN", 0)) + 1
@@ -1347,7 +1390,7 @@ def run(now=None):
     model["reader"] = {"name": prov["name"] if prov else None, "callsToday": BUDGET["used"],
                        "byModel": sum(e.get("classifiedBy") == "model" for e in events),
                        "model": LLM.get("model"), "ok": LLM.get("ok"), "error": LLM.get("error"),
-                       "exhausted": bool(LLM.get("exhausted"))}
+                       "exhausted": bool(LLM.get("exhausted")), "badKey": bool(LLM.get("badKey"))}
     if NEWS["fail"] >= 5 and NEWS["ok"] == 0:      # the news source is refusing us: give it a quarter of an hour
         state["newsPauseUntil"] = iso(now + timedelta(minutes=15))
     elif not NEWS["paused"]:
