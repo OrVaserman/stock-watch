@@ -7,6 +7,7 @@ with time decay, writes docs/data.json for the site, and sends Telegram alerts.
 """
 import hashlib
 import json
+import math
 import os
 import re
 import time
@@ -1393,10 +1394,35 @@ def weekly_report(stocks_out, forecasts, events, lessons, hist_by_id, now):
     return "\n".join(lines)
 
 
+CALIB = {}       # measured hit rate of directional calls by signal strength, set at the start of each run
+SCORE_BINS = (3, 6, 10)
+
+
+def score_bin(score):
+    a = abs(score)
+    return sum(a >= b for b in SCORE_BINS)
+
+
+def calibration(forecasts):
+    """How often next-day calls of each signal strength were right. Used as the confidence itself
+    once a strength band has enough judged calls, so 60% means "right about 6 times in 10"."""
+    bins = {}
+    for f in forecasts:
+        if f.get("outcome") and f["dir"] != "flat" and int(f.get("horizonDays") or 1) == 1 and "score" in f:
+            b = bins.setdefault(score_bin(f["score"]), [0, 0])
+            b[0] += 1
+            b[1] += f["outcome"] == "correct"
+    return {k: {"n": n, "hit": round(h / n, 3)} for k, (n, h) in bins.items()}
+
+
 def make_forecast(score, reasons, accuracy, now, cap=None, earnings_in=None):
     thr = PARAMS["threshold"]
     direction = "up" if score > thr else "down" if score < -thr else "flat"
-    conf = 35 + min(35, abs(score) * 7) if direction != "flat" else 40
+    # a smooth curve: strong signals approach 70%, never past it, until the record says otherwise
+    conf = 40 + 30 * (1 - math.exp(-abs(score) / 5)) if direction != "flat" else 40
+    measured = CALIB.get(score_bin(score))
+    if direction != "flat" and measured and measured["n"] >= 12:
+        conf = max(35, min(80, 100 * measured["hit"]))
     if earnings_in is not None and 0 <= earnings_in <= 2:
         conf = min(conf, 50)   # results can move the price either way, whatever the news said before
         reasons = list(reasons) + ["דוחות " + ("היום" if earnings_in == 0 else "מחר" if earnings_in == 1 else "בעוד יומיים")
@@ -1736,6 +1762,8 @@ def run(now=None):
     LLM["v"] = 2
     REACT.clear()
     REACT.update(state.get("reactions") or {})
+    CALIB.clear()
+    CALIB.update(calibration(state.get("forecasts", [])))
     scan_n = int(state.get("scanN", 0)) + 1
     full = scan_n % 3 == 1                       # the wider set of searches runs every third scan
     NEWS.update(fail=0, ok=0, paused=bool(state.get("newsPauseUntil")) and now < parse_iso(state["newsPauseUntil"]))
@@ -1972,7 +2000,7 @@ def run(now=None):
                     and not any(f["id"] == fid for f in forecasts)):
                 for h in (1, 5):     # tomorrow, and a week ahead: does the signal last or fade?
                     forecasts.append({"id": fid if h == 1 else f"{fid}-w", "stockId": st["id"], "at": iso(now),
-                                      "dir": fc["dir"], "confidence": fc["confidence"],
+                                      "dir": fc["dir"], "confidence": fc["confidence"], "score": fc["score"],
                                       "priceAt": round(prices[st["id"]][0], 2), "horizonDays": h, "outcome": None,
                                       "signal": dominant, "barDate": prices[st["id"]][1].date().isoformat()})
             if change is not None and abs(change) >= BIG_MOVE_PCT and alerted.get(st["id"]) != today_il and not st.get("muted"):
@@ -1993,6 +2021,7 @@ def run(now=None):
     resolve_forecasts(forecasts, prices, now, weights, {st["id"]: closes for st, closes in hist})
     weight_lessons(weights, lessons, now)
     model["confCap"] = calibrate(forecasts, model, lessons, now)
+    model["calibration"] = {str(k): v for k, v in calibration(forecasts).items()}
     if model.get("tunedOn") != today_il and hour_il >= 6 and hist:   # once a day, replay and adjust
         new_params, info = tune(dict(PARAMS), hist, events, weights, lessons, now)
         model.update(params=new_params, backtest=info, tunedOn=today_il, tunedAt=iso(now))

@@ -715,6 +715,9 @@ function renderLearn(){var R=resolved(),all=rate(R),p=clear($("accPanel"));
     Object.keys(PARAM_HE).forEach(function(k){if(!isNum(M.params[k]))return;var rw=el("div","fh");rw.style.borderTop="0";rw.style.paddingTop="0";add(rw,el("span",null,PARAM_HE[k]),el("span","num",String(M.params[k])));mp.appendChild(rw)});
     var bt=M.backtest;if(bt&&isNum(bt.days))mp.appendChild(el("p","note",bt.calls?"בבדיקה לאחור על "+bt.days+" ימי מסחר ההגדרות האלה פגעו ב-"+bt.acc+"% מתוך "+bt.calls+" תחזיות כיוון.":"בבדיקה לאחור על "+bt.days+" ימי מסחר עוד לא הצטברו מספיק תחזיות כיוון כדי לכוונן."));
     var R=M.reader;if(R&&typeof R==="object")mp.appendChild(el("p","note",R.name?"קורא הכותרות: "+R.name+" ("+(R.callsToday||0)+" קריאות היום, "+(R.byModel||0)+" עדכונים סווגו על ידי המודל).":"קורא הכותרות: כללי מילות מפתח. אין מפתח מודל, ולכן הביטחון מוגבל ל-55%."));
+    var CB=M.calibration||{},CL=["אותות חלשים","בינוניים","חזקים","חזקים מאוד"],cbk=Object.keys(CB).filter(function(k){return CB[k]&&CB[k].n>=3}).sort();
+    if(cbk.length){mp.appendChild(el("h3",null,"רמת הביטחון נמדדת מהרקורד"));mp.appendChild(el("p","note","אחרי 12 תחזיות בכל רמת עוצמה, רמת הביטחון שמוצגת היא אחוז הפגיעה שנמדד בפועל באותה רמה."));
+      cbk.forEach(function(k){var c=CB[k];mp.appendChild(krow(CL[+k]||k,{ok:Math.round(c.hit*c.n),n:c.n,p:Math.round(c.hit*100)}))})}
     if(M.confCap)mp.appendChild(el("p","note c-warn","רמת הביטחון מוגבלת כרגע ל-"+M.confCap+"%, כי תחזיות בביטחון גבוה לא פגעו יותר."))}
   var me=clear($("methodPanel")),RL=S.method&&Array.isArray(S.method.rules)?S.method.rules:[];me.hidden=!RL.length;
   if(RL.length){me.appendChild(el("h3",null,"כללים שהבוט גיבש לעצמו מתוך הרקורד"));
