@@ -22,7 +22,7 @@ case "$1" in
     if ! git diff --quiet -- watchlist.json; then
       git add watchlist.json
       git commit -q -m "watchlist updated from Telegram"
-      git push -q "${PUSH_URL:-origin}" HEAD:main
+      git push -q "${PUSH_URL:-origin}" HEAD:main || echo "[warn] could not save the watchlist to main"
     fi
     site=$(mktemp -d)
     cp -r docs/. "$site"

@@ -2,11 +2,12 @@ name: scan
 
 on:
   schedule:
-    - cron: "*/10 * * * *"   # every 10 minutes (GitHub may start a run a few minutes late)
-  workflow_dispatch:          # lets you press "Run workflow" by hand
+    - cron: "7 * * * *"      # backup only: restarts the chain if a run died (GitHub often skips these)
+  workflow_dispatch:          # lets you press "Run workflow" by hand; each run also starts the next one
 
 permissions:
   contents: write
+  actions: write              # lets a run start the next run
 
 concurrency:
   group: scan
@@ -15,12 +16,12 @@ concurrency:
 jobs:
   scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 9
+    timeout-minutes: 350        # one run scans in a loop for about 5.5 hours (scanner/loop.sh)
     steps:
       - uses: actions/checkout@v4
 
       # The site and its data live on the gh-pages branch as a single commit that is replaced
-      # on every run, so 144 runs a day do not pile up history in the repository.
+      # on every publish, so scans every 10 minutes do not pile up history in the repository.
       - name: Restore previous data
         run: sh scanner/pages.sh restore
 
@@ -31,15 +32,12 @@ jobs:
           cache-dependency-path: scanner/requirements.txt
       - run: pip install -r scanner/requirements.txt
 
-      - name: Scan
-        run: python scanner/scan.py
+      - name: Scan every 10 minutes, publish after each scan, then start the next run
+        run: sh scanner/loop.sh
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-
-      - name: Save list changes and publish the site
-        run: sh scanner/pages.sh publish
-        env:
           PUSH_URL: https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
