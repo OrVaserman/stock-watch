@@ -91,12 +91,28 @@ WHY_HE = {
     "geopolitics": "אירוע ביטחוני או מדיני משנה את הסיכון במשק. חברות ביטחוניות יכולות להרוויח, ותעופה ובנקים בדרך כלל נפגעים.",
     "other": "ידיעה כללית על החברה. בלי פרט מהותי ההשפעה על המחיר בדרך כלל קטנה.",
 }
+WHY_MACRO = {
+    "הורדת ריבית": "ריבית נמוכה מוזילה אשראי ומעלה את השווי של חברות צמיחה, אבל מצמצמת את מרווח הרווח של הבנקים.",
+    "העלאת ריבית": "ריבית גבוהה מייקרת אשראי ומורידה את השווי של חברות צמיחה, ובדרך כלל מרחיבה את מרווח הרווח של הבנקים.",
+    "הסלמה ביטחונית": "הסלמה מגדילה ביקוש למערכות ביטחוניות, ופוגעת בתעופה (ביטולי טיסות) ובבנקים (סיכון במשק).",
+    "רגיעה ביטחונית": "רגיעה מורידה את הסיכון במשק: טוב לתעופה ולבנקים, ולפעמים מוריד ציפיות מהחברות הביטחוניות.",
+    "מגבלות יצוא שבבים": "הגבלות על מכירת שבבים מתקדמים לסין פוגעות בהכנסות של יצרניות שבבים ושל חברות AI שתלויות בשוק הזה.",
+}
+NEGATED_HE = "הכותרת מנוסחת בשלילה (הכחשה, ביטול או \"לא\"), ולכן לא ברור לאיזה כיוון היא משפיעה."
 SIZE_HE = {1: "קטנה (פחות מ-1%)", 2: "בינונית (1%–3%)", 3: "גדולה (מעל 3%)"}
 HORIZON_HE = {"days": "בימים הקרובים", "weeks": "בשבועות הקרובים", "months": "בחודשים הקרובים"}
+WHY_HE["insider"] = ("מנהלים ובעלי מניות גדולים מדווחים על כל קנייה ומכירה. קנייה בכסף שלהם היא אות חיובי חזק; "
+                     "מכירה נפוצה יותר ופחות משמעותית, במיוחד כשהיא לפי תוכנית מכירות קבועה מראש.")
+WHY_HE["filing"] = "דיווח רשמי של החברה לרשות לניירות ערך או לבורסה. מקור ראשון ומדויק, לפני הכתבות."
+WHY_HE["delay"] = ("דחייה של מהלך מתוכנן (השקה, חזרה לקו טיסה, עסקה או פרויקט) מזיזה הכנסות צפויות קדימה "
+                   "ומעלה ספק לגבי לוח הזמנים של החברה.")
+WHY_HE["social"] = ("קפיצה פתאומית במספר הפוסטים על מניה ברשתות של משקיעים פרטיים מקדימה לפעמים תנודה חדה, "
+                    "לשני הכיוונים. זה אות לתשומת לב, פחות לכיוון.")
 TYPE_LABELS = {
     "earnings": "דוחות ותחזיות", "deal": "רכישה או מיזוג", "contract": "חוזה או הזמנה", "legal": "תביעה או רגולציה",
     "dilution": "גיוס הון או מכירת מניות", "analyst": "המלצת אנליסטים", "management": "שינוי בהנהלה",
-    "ipo": "הנפקה", "product": "מוצר או אבן דרך", "statement": "הצהרת הנהלה", "macro": "מאקרו", "geopolitics": "גיאופוליטיקה", "other": "חדשות",
+    "ipo": "הנפקה", "product": "מוצר או אבן דרך", "insider": "עסקאות מנהלים", "filing": "דיווח רשמי", "delay": "דחייה או עיכוב",
+    "social": "רשתות חברתיות", "statement": "הצהרת הנהלה", "macro": "מאקרו", "geopolitics": "גיאופוליטיקה", "other": "חדשות",
 }
 NEGATIONS = ["denies", "denied", "rejects", "no plans", "not ", "cancels", "cancelled", "canceled", "scraps",
              "calls off", "מכחיש", "הכחיש", "בוטל", "ביטלה", "מבטלת", "לא "]
@@ -114,10 +130,13 @@ COMPANY_RULES = [
     {"type": "earnings", "label": "תוצאות חלשות", "dir": -1, "weight": 4,
      "kw": ["misses estimates", "cuts guidance", "cuts forecast", "profit warning", "profit falls",
             "profit drops", "אזהרת רווח", "הורידה תחזית", "ירידה ברווח", "הרווח ירד", "עברה להפסד"]},
-    {"type": "deal", "label": "רכישה או מיזוג", "dir": 1, "weight": 3,
-     "kw": ["to acquire", "acquires", "acquisition", "merger", "takeover", "buys stake",
-            "רוכשת", "רכישת", "מיזוג", "תרכוש", "רכשה"]},
-    {"type": "contract", "label": "חוזה או הזמנה גדולה", "dir": 1, "weight": 3,
+    # "subject": the company must be named before the keyword ("AMD acquires X"), so a story where
+    # someone else buys or merges ("Ark buys Tesla after SpaceX merger talks... adds AMD") does not count
+    {"type": "deal", "label": "רכישה או מיזוג", "dir": 1, "weight": 3, "subject": True,
+     "kw": ["to acquire", "acquires", "acquisition of", "merger with", "takeover of", "agrees to buy",
+            "רוכשת את", "רכישת", "מיזוג עם", "תרכוש את", "רכשה את"],
+     "skip": ["buys shares", "buys stock", "adds shares", "stake in", "קנה מניות", "talks collapse"]},
+    {"type": "contract", "label": "חוזה או הזמנה גדולה", "dir": 1, "weight": 3, "subject": True,
      "kw": ["wins contract", "awarded", "contract worth", "order worth", "signs deal", "partnership",
             "זכתה בחוזה", "חוזה בהיקף", "הזמנה בהיקף", "עסקת ענק", "חתמה על הסכם", "שיתוף פעולה"]},
     {"type": "legal", "label": "תביעה, חקירה או רגולציה", "dir": -1, "weight": 3,
@@ -127,11 +146,15 @@ COMPANY_RULES = [
      "kw": ["secondary offering", "share sale", "lock-up", "lockup", "insider sells", "dilution",
             "הנפקת מניות", "הצעת מכר", "בעלי עניין מכרו", "דילול"]},
     {"type": "analyst", "label": "שדרוג אנליסטים", "dir": 1, "weight": 2,
-     "kw": ["upgrade", "raises price target", "raises target", "outperform", "overweight",
-            "העלאת המלצה", "העלה את מחיר היעד", "תשואת יתר"]},
+     "kw": ["upgraded", "upgrades to", "upgrade to buy", "upgrades shares", "raises price target", "raises target",
+            "price target raised", "boosts price target", "lifts price target", "initiated at buy", "initiates with buy",
+            "העלאת המלצה", "העלה את מחיר היעד", "העלה את המלצת", "המלצת קנייה"]},
+    {"type": "analyst", "label": "המלצה חיובית שנשמרה", "dir": 1, "weight": 1,
+     "kw": ["reiterates outperform", "reiterates buy", "maintains buy", "maintains overweight", "maintains outperform",
+            "reiterates overweight"]},
     {"type": "analyst", "label": "הורדת המלצה", "dir": -1, "weight": 2,
-     "kw": ["downgrade", "cuts price target", "lowers target", "underperform", "underweight",
-            "הורדת המלצה", "הוריד את מחיר היעד", "תשואת חסר"]},
+     "kw": ["downgraded", "downgrades to", "downgrade to", "cuts price target", "lowers price target", "lowers target",
+            "price target cut", "initiated at sell", "הורדת המלצה", "הוריד את מחיר היעד", "הוריד את המלצת"]},
     {"type": "management", "label": "שינוי בהנהלה", "dir": -1, "weight": 2,
      "kw": ["ceo resigns", "steps down", "ousted", "cfo leaves", "התפטר", "פורש מתפקידו", "מנכ\"ל חדש"]},
     {"type": "ipo", "label": "התקדמות להנפקה", "dir": 0, "weight": 4,
@@ -139,15 +162,19 @@ COMPANY_RULES = [
             "תשקיף", "מועד ההנפקה", "מחיר ההנפקה", "אישרה את ההנפקה", "הנפקה בבורסה"]},
     # What a CEO, founder or controlling shareholder says in public can move the stock by itself
     # (lesson of 7.12.2026: the Anthropic CEO's post backing a conditional global AI pause).
-    {"type": "statement", "label": "הצהרת הנהלה", "dir": 0, "weight": 3,
+    # "leader": counts only when a leader is named, or the words CEO / founder / chairman appear
+    {"type": "statement", "label": "הצהרת הנהלה", "dir": 0, "weight": 3, "leader": True,
      "kw": ["ceo says", "ceo said", "ceo warns", "ceo calls for", "founder says", "chairman says", "in a post on x",
             "posted on x", "wrote on x", "tweeted", "in an interview", "testif", "open letter", "essay",
             "מנכ\"ל", "היו\"ר", "המייסד", "בעל השליטה", "בראיון", "צייץ", "פוסט ב-x", "במכתב"]},
-    {"type": "statement", "label": "הצהרה על עצירה או האטה", "dir": -1, "weight": 4,
+    {"type": "statement", "label": "הצהרה על עצירה או האטה", "dir": -1, "weight": 4, "leader": True,
      "kw": ["calls for a pause", "backs a pause", "backs pause", "supports a pause", "global pause", "moratorium",
             "calls to halt", "urges slowdown", "קורא להשהות", "תומך בהשהיה", "הפסקה עולמית", "השהיה עולמית"]},
-    {"type": "product", "label": "מוצר או אבן דרך", "dir": 1, "weight": 2,
-     "kw": ["launches", "unveils", "releases new", "breakthrough", "השיקה", "חשפה", "פריצת דרך"]},
+    {"type": "product", "label": "מוצר או אבן דרך", "dir": 1, "weight": 2, "subject": True,
+     "kw": ["launches", "unveils", "releases new", "debuts", "השיקה", "חשפה", "משיקה"],
+     "skip": ["despite", "למרות", "delays", "postpones", "דוחה"]},
+    {"type": "delay", "label": "דחייה או עיכוב", "dir": -1, "weight": 2, "subject": True,
+     "kw": ["delays", "postpones", "pushes back", "דוחה את", "נדחה", "עיכוב ב"]},
 ]
 # Macro headlines are stored once; "effect" says which way each category leans.
 MACRO_RULES = [
@@ -210,13 +237,38 @@ def source_quality(source):
     return DEFAULT_QUALITY
 
 
-def match_rule(text, rules):
+LEADER_WORDS = ["ceo", "founder", "chairman", "chairwoman", "chief executive", "מנכ\"ל", "מנכ״ל", "מייסד", "יו\"ר",
+                "יו״ר", "בעל השליטה"]
+
+
+def match_rule(text, rules, names=(), leaders=()):
+    """The strongest rule whose keywords appear in the headline. names: how the company is written
+    (for rules that need it named first); leaders: its leaders (for rules about what a leader said)."""
     t = text.lower()
+    bare = t
+    for n in names:
+        if n:
+            bare = bare.replace(n, " ")
+    bare = re.sub(r"\s+", " ", bare)
     best = None
     for r in rules:
         if "need" in r and not any(k in t for k in r["need"]):
             continue
-        if any(k in t for k in r["kw"]) and (best is None or r["weight"] > best["weight"]):
+        if any(k in t for k in r.get("skip", [])):
+            continue
+        hits = [t.find(k) for k in r["kw"] if k in t]
+        if not hits and not r.get("subject"):     # "raises Palantir price target" reads as "raises price target"
+            hits = [0 for k in r["kw"] if k in bare]
+        if not hits:
+            continue
+        if r.get("subject") and names:
+            first = min((t.find(n) for n in names if n and n in t), default=-1)
+            if first < 0 or first > min(hits):
+                continue
+        named = [x.lower() for x in leaders] + [x.split()[-1].lower() for x in leaders if len(x.split()[-1]) >= 4]
+        if r.get("leader") and not any(w in t for w in LEADER_WORDS + named):
+            continue
+        if best is None or r["weight"] > best["weight"]:
             best = r
     return best
 
@@ -263,6 +315,10 @@ def fetch_fundamentals(ticker):
         dates = cal.get("Earnings Date") if isinstance(cal, dict) else None
         if dates:
             out["earnings"] = str(dates[0])[:10]
+        if isinstance(cal, dict):
+            for k, v in (("Earnings Average", "epsEst"), ("Revenue Average", "revEst")):
+                if isinstance(cal.get(k), (int, float)):
+                    out[v] = cal[k]
     except Exception:
         pass
     return out
@@ -280,6 +336,58 @@ def fetch_symbol(name):
 
 
 TG = {"chat": None, "claimed": False, "status": ""}   # chat found automatically when TELEGRAM_CHAT_ID is not set
+
+
+def why_for(rule):
+    if not rule:
+        return ""
+    return WHY_MACRO.get(rule["label"]) or WHY_HE.get(rule["type"], "")
+
+
+# How names are written in Hebrew, so the free translator keeps them instead of translating the words
+# ("Anthropic bars Claude..." came back as "ברים אנתרופיים...").
+NAMES_HE = {"Anthropic": "אנתרופיק", "Palantir": "פלנטיר", "Kratos": "קרטוס", "Karman": "קרמן", "Nvidia": "אנבידיה",
+            "NVIDIA": "אנבידיה", "Claude": "Claude", "OpenAI": "OpenAI", "Elbit Systems": "אלביט מערכות",
+            "Elbit": "אלביט", "Rafael": "רפאל", "El Al": "אל על", "Bank Hapoalim": "בנק הפועלים", "Hapoalim": "הפועלים",
+            "Israel Aerospace Industries": "התעשייה האווירית", "Anduril": "אנדוריל", "AeroVironment": "AeroVironment",
+            "Next Vision": "נקסט ויז'ן", "Aryt": "ארית", "Bet Shemesh Engines": "מנועי בית שמש"}
+
+
+STOP = set("the a an and or of to in on for with by as at from its after over into is are was be will new says said "
+           "stock stocks shares share inc corp company co ltd".split())
+
+
+def words(title, drop=()):
+    """The meaningful words of a headline, cut to their first 5 letters so "break" and "breaking" match."""
+    out = set()
+    for w in re.findall(r"[a-z0-9\u0590-\u05ff]{3,}", title.lower()):
+        if w in STOP or w in drop:
+            continue
+        out.add(w[:5])
+    return out
+
+
+def group_stories(events, names=None, hours=48):
+    """Several outlets reporting the same thing become one story: same stock, close in time, and enough
+    meaningful words shared (the company's own name does not count). Each event gets the id of its
+    story's first report."""
+    by_stock = {}
+    for e in sorted(events, key=lambda x: x["at"]):
+        mine = by_stock.setdefault(e["stockId"], [])
+        drop = set()
+        for n in (names or {}).get(e["stockId"], []):
+            drop |= set(n.lower().split())
+        w, at = words(e["title"], drop), parse_iso(e["at"])
+        story = None
+        for other_at, other_w, sid in reversed(mine):
+            if (at - other_at) > timedelta(hours=hours):
+                break
+            common = len(w & other_w)
+            if common >= 2 and common / len(w | other_w) >= 0.2:
+                story = sid
+                break
+        e["story"] = story or e["id"]
+        mine.append((at, w, e["story"]))
 
 
 def secret(name):
@@ -350,6 +458,240 @@ def fetch_news(query, lang):
 
 
 NEWS = {"fail": 0, "ok": 0, "paused": False}
+SOURCES = {}     # how each outside source answered in this run, shown on the site
+SEC_UA = {"User-Agent": "stock-watch personal tracker (github.com/OrVaserman/stock-watch) actions@users.noreply.github.com"}
+REDDIT_UA = {"User-Agent": "linux:stock-watch:1.0 (personal stock tracker)"}
+FORM8K = {   # 8-K item: (kind, Hebrew label, direction, weight)
+    "1.01": ("contract", "הסכם מהותי חדש", 1, 3), "1.02": ("contract", "סיום הסכם מהותי", -1, 3),
+    "2.01": ("deal", "השלמת רכישה או מכירה", 0, 3), "2.02": ("earnings", "פרסום תוצאות", 0, 3),
+    "2.05": ("other", "התייעלות או קיצוצים", 0, 2), "2.06": ("other", "מחיקת נכסים", -1, 3),
+    "3.01": ("legal", "אזהרה על הוצאה מהמסחר", -1, 4), "4.02": ("legal", "הדוחות הקודמים לא אמינים", -1, 4),
+    "5.02": ("management", "שינוי בהנהלה או בדירקטוריון", 0, 2), "8.01": ("filing", "אירוע אחר שדווח", 0, 1),
+}
+
+
+def make_event(stock_id, eid, at, kind, label, d, weight, title, title_he, url, source, summary=None,
+               etype="filing", important=None):
+    """An event that did not come from a news search (an official filing, a social-media spike)."""
+    return {"id": eid, "stockId": stock_id, "at": at, "type": etype, "rule": kind, "label": label,
+            "classifiedBy": etype, "title": title, "titleHe": title_he, "summary": summary or WHY_HE.get(kind, ""),
+            "impact": impact_word(d), "dir": d, "weight": weight, "quality": 1.0 if etype == "filing" else 0.6,
+            "important": weight >= 4 if important is None else important, "source": source, "url": url}
+
+
+def sec_ciks():
+    r = requests.get("https://www.sec.gov/files/company_tickers.json", headers=SEC_UA, timeout=30)
+    r.raise_for_status()
+    return {str(v["ticker"]).upper(): int(v["cik_str"]) for v in r.json().values()}
+
+
+def fetch_sec_filings(cik):
+    r = requests.get(f"https://data.sec.gov/submissions/CIK{int(cik):010d}.json", headers=SEC_UA, timeout=30)
+    r.raise_for_status()
+    rec = r.json()["filings"]["recent"]
+    keys = [k for k in ("accessionNumber", "filingDate", "acceptanceDateTime", "form", "primaryDocument", "items") if k in rec]
+    return [{k: rec[k][i] for k in keys} for i in range(min(len(rec.get("form", [])), 40))]
+
+
+def parse_form4(xml):
+    """Who traded, and how much they bought and sold on the open market (codes P and S)."""
+    import xml.etree.ElementTree as ET
+    root = ET.fromstring(xml)
+
+    def tx(node, path):
+        el = node.find(path) if node is not None else None
+        return (el.text or "").strip() if el is not None and el.text else ""
+    rel = root.find("reportingOwner/reportingOwnerRelationship")
+    role = tx(rel, "officerTitle") or ("Director" if tx(rel, "isDirector") in ("1", "true") else "") \
+        or ("10% owner" if tx(rel, "isTenPercentOwner") in ("1", "true") else "")
+    out = {"owner": tx(root, "reportingOwner/reportingOwnerId/rptOwnerName").title(), "role": role,
+           "buy": 0.0, "sell": 0.0, "plan": tx(root, "aff10b5One") in ("1", "true") or "10b5-1" in xml}
+    for t in root.findall("nonDerivativeTable/nonDerivativeTransaction"):
+        code = tx(t, "transactionCoding/transactionCode")
+        try:
+            value = float(tx(t, "transactionAmounts/transactionShares/value") or 0) * \
+                float(tx(t, "transactionAmounts/transactionPricePerShare/value") or 0)
+        except ValueError:
+            continue
+        if code == "P":
+            out["buy"] += value
+        elif code == "S":
+            out["sell"] += value
+    return out
+
+
+def fetch_form4(cik, f):
+    acc = f["accessionNumber"].replace("-", "")
+    doc = re.sub(r"^xslF345X\d+/", "", f.get("primaryDocument") or "")
+    r = requests.get(f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/{acc}/{doc}", headers=SEC_UA, timeout=30)
+    r.raise_for_status()
+    return parse_form4(r.text)
+
+
+def money(v):
+    return f"${v / 1e6:,.1f}M" if v >= 1e6 else f"${v / 1e3:,.0f}K"
+
+
+def money_he(v):
+    return f"{v / 1e6:,.1f} מיליון דולר" if v >= 1e6 else f"{v / 1e3:,.0f} אלף דולר"
+
+
+def sec_events(stock, cik, known, now):
+    """Official US filings of the last 3 days: material events (8-K), insider trades (Form 4),
+    share offerings and activist stakes."""
+    out = []
+    for f in fetch_sec_filings(cik):
+        try:
+            at = datetime.fromisoformat(str(f.get("acceptanceDateTime", "")).replace("Z", "+00:00"))
+        except ValueError:
+            at = datetime.fromisoformat(f["filingDate"] + "T12:00:00+00:00")
+        at = aware(at)
+        if (now - at) > timedelta(days=3):
+            continue
+        acc, form, sid = f["accessionNumber"], f.get("form", ""), stock["id"]
+        eid = hashlib.sha1(f"{sid}{acc}".encode()).hexdigest()[:16]
+        if eid in known:
+            continue
+        known.add(eid)
+        url = f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/{acc.replace('-', '')}/{acc}-index.htm"
+        name = stock.get("nameEn") or stock["name"]
+        if form == "8-K":
+            items = [i.strip() for i in str(f.get("items", "")).split(",") if i.strip() in FORM8K]
+            if not items:
+                continue
+            kind, label, d, w = max((FORM8K[i] for i in items), key=lambda x: x[3])
+            labels = "; ".join(FORM8K[i][1] for i in items)
+            out.append(make_event(sid, eid, iso(at), kind, label, d, w, f"{name} 8-K: items {', '.join(items)}",
+                                  f"{stock['name']} דיווחה לרשות ני\"ע האמריקאית: {labels}", url, "SEC 8-K",
+                                  WHY_HE["filing"] + " " + WHY_HE.get(kind, "")))
+        elif form == "4":
+            t = safe(fetch_form4, cik, f)
+            if not t or (t["buy"] < 50_000 and t["sell"] < 1_000_000):
+                continue      # grants, option exercises and small sales say little
+            who = f"{t['owner']}" + (f" ({t['role']})" if t["role"] else "")
+            if t["buy"] >= t["sell"]:
+                w = 4 if t["buy"] >= 1_000_000 else 3
+                out.append(make_event(sid, eid, iso(at), "insider", "קנייה של בעל עניין", 1, w,
+                                      f"{who} bought {money(t['buy'])} of {name} stock",
+                                      f"קנייה של בעל עניין ב{stock['name']}: {who} קנה מניות בשווי {money_he(t['buy'])}", url, "SEC Form 4",
+                                      important=w >= 3))
+            else:
+                w = 1 if t["plan"] else (3 if t["sell"] >= 10_000_000 else 2)
+                note = " לפי תוכנית מכירות קבועה מראש" if t["plan"] else ""
+                out.append(make_event(sid, eid, iso(at), "insider", "מכירה של בעל עניין", -1 if not t["plan"] else 0, w,
+                                      f"{who} sold {money(t['sell'])} of {name} stock",
+                                      f"מכירה של בעל עניין ב{stock['name']}: {who} מכר מניות בשווי {money_he(t['sell'])}{note}", url, "SEC Form 4"))
+        elif form in ("S-1", "S-3", "S-3ASR", "424B5", "F-1", "F-3"):
+            out.append(make_event(sid, eid, iso(at), "dilution", "תשקיף להנפקת ניירות ערך", -1, 2,
+                                  f"{name} files {form} for a securities offering",
+                                  f"{stock['name']} הגישה תשקיף ({form}) להנפקת ניירות ערך", url, "SEC " + form))
+        elif form in ("SC 13D", "SCHEDULE 13D", "SC 13D/A", "SCHEDULE 13D/A"):
+            out.append(make_event(sid, eid, iso(at), "insider", "משקיע פעיל מחזיק מעל 5%", 1, 3,
+                                  f"Activist stake disclosed in {name} ({form})",
+                                  f"משקיע דיווח על החזקה של מעל 5% ב-{stock['name']} בכוונה להשפיע ({form})", url, "SEC " + form))
+    return out
+
+
+def fetch_maya(now):
+    """Immediate reports of Tel Aviv companies from the exchange's Maya system. Maya may refuse
+    servers outside Israel; the site shows the source's state."""
+    h = {"X-Maya-With": "allow", "Referer": "https://maya.tase.co.il/", "Origin": "https://maya.tase.co.il",
+         "User-Agent": "Mozilla/5.0", "Accept": "application/json", "Content-Type": "application/json"}
+    body = {"Page": 1, "GroupData": [], "DateFrom": (now - timedelta(days=2)).strftime("%Y-%m-%dT00:00:00.000Z"),
+            "DateTo": now.strftime("%Y-%m-%dT23:59:59.000Z"), "IsBreakingAnnouncement": False,
+            "IsForTaseMember": False, "Form": None, "CompanyId": None}
+    r = requests.post("https://mayaapi.tase.co.il/api/report/filter", json=body, headers=h, timeout=30)
+    if r.status_code != 200:
+        SOURCES["maya"] = f"blocked-{r.status_code}"
+        return []
+    data = r.json()
+    items = data if isinstance(data, list) else (data.get("Reports") or data.get("reports") or [])
+    out = []
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        comps = it.get("Companies") or []
+        comp = it.get("CompanyName") or " ".join(str(c.get("Name", "")) for c in comps if isinstance(c, dict))
+        subject = str(it.get("Subject") or it.get("Title") or it.get("FormDesc") or "")
+        code = it.get("RptCode") or it.get("Id")
+        pub = str(it.get("PubDate") or it.get("PublishDate") or "")
+        if subject and code:
+            out.append({"company": comp, "subject": subject, "code": code, "at": pub})
+    SOURCES["maya"] = "ok" if out else "empty"
+    return out
+
+
+def maya_events(reports, stocks, known, now):
+    out = []
+    for rep_ in reports:
+        text = f"{rep_['company']} {rep_['subject']}"
+        for st in stocks:
+            if not st.get("ticker", "").endswith(".TA"):
+                continue
+            if not any(m in text.lower() for m in [x.lower() for x in st.get("match", [])] + [st["name"].lower()]):
+                continue
+            eid = hashlib.sha1(f"{st['id']}maya{rep_['code']}".encode()).hexdigest()[:16]
+            if eid in known:
+                continue
+            known.add(eid)
+            try:
+                at = aware(datetime.fromisoformat(rep_["at"].replace("Z", "+00:00")))
+                if not re.search(r"(Z|[+-]\d\d:?\d\d)$", rep_["at"]):
+                    at = at.replace(tzinfo=IL)
+            except ValueError:
+                at = now
+            r = match_rule(rep_["subject"], COMPANY_RULES, [x.lower() for x in st.get("match", [])])
+            kind, label, d, w = (r["type"], r["label"], r["dir"], r["weight"]) if r else ("filing", "דיווח מיידי", 0, 2)
+            out.append(make_event(st["id"], eid, iso(at), kind, label, d, w, rep_["subject"], rep_["subject"],
+                                  f"https://maya.tase.co.il/reports/details/{rep_['code']}", "מאי\"ה",
+                                  WHY_HE["filing"] + " " + (why_for(r) if r else "")))
+    return out
+
+
+BULL_WORDS = ("calls", "moon", "buy", "bull", "long", "undervalued", "breakout", "rocket", "yolo", "squeeze", "🚀")
+BEAR_WORDS = ("puts", "short", "sell", "bear", "overvalued", "dump", "crash", "bagholder", "bubble")
+
+
+def reddit_posts(terms):
+    """Posts of the last day in the main investing communities that mention any of the terms.
+    Needs a free Reddit app (REDDIT_CLIENT_ID and REDDIT_CLIENT_SECRET); Reddit refuses anonymous servers."""
+    cid, sec_ = secret("REDDIT_CLIENT_ID"), secret("REDDIT_CLIENT_SECRET")
+    if not cid or not sec_:
+        SOURCES["reddit"] = "no-key"
+        return None
+    t = requests.post("https://www.reddit.com/api/v1/access_token", auth=(cid, sec_), headers=REDDIT_UA,
+                      data={"grant_type": "client_credentials"}, timeout=20)
+    if t.status_code != 200 or "access_token" not in t.json():
+        SOURCES["reddit"] = f"error-{t.status_code}"
+        return None
+    r = requests.get("https://oauth.reddit.com/r/wallstreetbets+stocks+investing+StockMarket+options/search",
+                     headers=dict(REDDIT_UA, Authorization="Bearer " + t.json()["access_token"]), timeout=30,
+                     params={"q": " OR ".join(terms), "restrict_sr": 1, "sort": "new", "t": "day", "limit": 100,
+                             "type": "link"})
+    if r.status_code != 200:
+        SOURCES["reddit"] = f"error-{r.status_code}"
+        return None
+    SOURCES["reddit"] = "ok"
+    return [c.get("data", {}) for c in r.json().get("data", {}).get("children", [])]
+
+
+def reddit_counts(posts, stocks):
+    """Mentions per stock in the posts, and how many lean bullish or bearish."""
+    out = {}
+    for st in stocks:
+        tick = st.get("display") or ""
+        names = [n for n in [(st.get("nameEn") or "").split()[0] if st.get("nameEn") else ""] if len(n) >= 4]
+        pat = re.compile(r"(?<![A-Za-z])\$?" + re.escape(tick) + r"(?![A-Za-z])") if len(tick) >= 2 else None
+        c = bull = bear = 0
+        for p in posts:
+            text = f"{p.get('title', '')} {p.get('selftext', '')[:600]}"
+            if (pat and pat.search(text)) or any(n.lower() in text.lower() for n in names):
+                c += 1
+                low = text.lower()
+                bull += any(w in low for w in BULL_WORDS)
+                bear += any(w in low for w in BEAR_WORDS)
+        out[st["id"]] = {"count": c, "bull": bull, "bear": bear}
+    return out
 
 
 def fetch_sentiment(symbol):
@@ -358,13 +700,25 @@ def fetch_sentiment(symbol):
     if r.status_code != 200:
         return None
     bull = bear = 0
-    for m in r.json().get("messages", []):
+    msgs = r.json().get("messages", [])
+    times = []
+    for m in msgs:
         s = ((m.get("entities") or {}).get("sentiment") or {}).get("basic")
         bull += s == "Bullish"
         bear += s == "Bearish"
-    if bull + bear < 5:
+        try:
+            times.append(datetime.fromisoformat(str(m.get("created_at", "")).replace("Z", "+00:00")))
+        except ValueError:
+            pass
+    # how busy the stream is: messages per hour over the span of the latest messages
+    rate = None
+    if len(times) >= 10:
+        span = (max(times) - min(times)).total_seconds() / 3600
+        rate = round(len(times) / max(span, 0.25), 1)
+    score = round(100 * (bull - bear) / (bull + bear)) if bull + bear >= 5 else None
+    if score is None and rate is None:
         return None
-    return round(100 * (bull - bear) / (bull + bear)), bull + bear
+    return score, bull + bear, rate, bull, bear
 
 
 def send_telegram(text):
@@ -389,8 +743,10 @@ def telegram_state():
 
 def translate_he(text):
     """Free machine translation into Hebrew, used when no language model translated a headline."""
+    for en in sorted(NAMES_HE, key=len, reverse=True):
+        text = re.sub(r"\b" + re.escape(en) + r"(?:'s)?\b", NAMES_HE[en], text)
     r = requests.get("https://translate.googleapis.com/translate_a/single", timeout=15, headers=UA,
-                     params={"client": "gtx", "sl": "auto", "tl": "iw", "dt": "t", "q": text})
+                     params={"client": "gtx", "sl": "en", "tl": "iw", "dt": "t", "q": text})
     if r.status_code != 200:
         return None
     parts = r.json()[0] or []
@@ -699,7 +1055,7 @@ def collect_events(stock, known_ids, now, full=True, extra=()):
                 continue
             if match and not any(m in title.lower() for m in match):
                 continue
-            rule = match_rule(title, rules)
+            rule = match_rule(title, rules, match, stock.get("leaders", []))
             eid = hashlib.sha1((stock["id"] + re.sub(r"\W+", "", title.lower())[:60]).encode()).hexdigest()[:16]
             if eid in known_ids:
                 continue
@@ -711,16 +1067,17 @@ def collect_events(stock, known_ids, now, full=True, extra=()):
             low = title.lower()
             if rule and AMOUNT_RE.search(title):          # a deal measured in billions is more material
                 weight = min(5, weight + 1)
-            if rule and not is_macro and any(n in low for n in NEGATIONS):
+            negated = bool(rule) and not is_macro and any(n in low for n in NEGATIONS) and rule["type"] not in ("management", "delay")
+            if negated:
                 direction, weight = 0, max(1, weight - 1)  # "denies / cancels / not": direction unclear
-                label += " (ניסוח שלילי, כיוון לא ברור)"
             new.append({
                 "id": eid, "stockId": stock["id"], "at": iso(item["at"]),
                 "type": "macro" if is_macro else (rule["type"] if rule and rule["type"] in ("analyst", "statement") else "news"),
                 "q": q,
                 "rule": rule["type"] if rule else "other", "label": label, "classifiedBy": "rules",
                 "norule": rule is None,
-                "title": title, "summary": WHY_HE.get(rule["type"], "") if rule else "",
+                "title": title,
+                "summary": (NEGATED_HE if negated else why_for(rule)) if rule else "",
                 "impact": impact_word(direction), "dir": direction, "weight": weight, "quality": quality,
                 "important": bool(rule) and weight >= 4 and quality >= 0.6 and not (rule["type"] == "statement" and direction == 0),
                 "source": item["source"], "url": item["url"] if item["url"].startswith("https://") else "",
@@ -932,6 +1289,41 @@ def reaction_lessons(lessons, now):
                            f"ובממוצע {st['sum'] / st['n']:+.2f}% ביום המסחר שאחרי.",
                            "המשקל של הסוג הזה בתחזית עודכן לפי הרקורד, וההערכה ליד כל ידיעה כזאת מוצגת לפי התגובות שנמדדו.")
             bands[kind] = band
+
+
+def weekly_report(stocks_out, forecasts, events, lessons, hist_by_id, now):
+    """Saturday evening: what happened this week and what the bot learned from it."""
+    week = now - timedelta(days=7)
+    lines = ["סיכום שבועי של מעקב המניות"]
+    for h, name in ((1, "ליום"), (5, "לשבוע")):
+        done = [f for f in forecasts if int(f.get("horizonDays") or 1) == h and f.get("resolvedAt")
+                and parse_iso(f["resolvedAt"]) >= week and f["dir"] != "flat"]
+        if done:
+            ok = sum(f["outcome"] == "correct" for f in done)
+            lines.append(f"תחזיות כיוון {name}: {ok} מתוך {len(done)} פגעו ({round(100 * ok / len(done))}%).")
+    moves = []
+    for o in stocks_out:
+        closes = (hist_by_id.get(o["id"]) or (None, []))[1]
+        if len(closes) >= 6:
+            moves.append(((closes[-1][1] / closes[-6][1] - 1) * 100, o["name"]))
+    if moves:
+        moves.sort()
+        lines.append("עלו הכי הרבה השבוע: " + ", ".join(f"{n} {m:+.1f}%" for m, n in moves[::-1][:3]))
+        lines.append("ירדו הכי הרבה: " + ", ".join(f"{n} {m:+.1f}%" for m, n in moves[:3]))
+    imp = [e for e in events if e.get("important") and parse_iso(e["at"]) >= week]
+    lines.append(f"עדכונים חשובים השבוע: {len(imp)}.")
+    good = [(st["hit"] / st["n"], k, st["n"]) for k, st in (REACT.get("byType") or {}).items()
+            if st.get("n", 0) >= REACT_MIN and (st.get("sum") or st.get("hit"))]
+    if good:
+        good.sort()
+        best, worst = good[-1], good[0]
+        lines.append(f"סוג הידיעות שהכי עבד: {TYPE_LABELS.get(best[1], best[1])} ({round(best[0] * 100)}% בכיוון, {best[2]} ידיעות).")
+        if worst[1] != best[1]:
+            lines.append(f"הכי פחות: {TYPE_LABELS.get(worst[1], worst[1])} ({round(worst[0] * 100)}%).")
+    new = [x for x in lessons if x.get("at") and parse_iso(x["at"]) >= week]
+    if new:
+        lines.append("לקחים חדשים: " + "; ".join(x["title"] for x in new[:4]))
+    return "\n".join(lines)
 
 
 def make_forecast(score, reasons, accuracy, now, cap=None):
@@ -1161,6 +1553,23 @@ def run(now=None):
     events = [e for e in events if e.get("classifiedBy") != "rules"
               or (e["stockId"] == "macro" and match_rule(e["title"], MACRO_RULES))
               or (e["stockId"] != "macro" and (e.get("rule") != "other" or e.get("quality", 0) >= 0.9))]
+    by_id = {s["id"]: s for s in watch["stocks"]}
+    for e in events:          # keyword-sorted headlines are re-read with today's (stricter) rules
+        st = by_id.get(e["stockId"])
+        if e.get("classifiedBy") != "rules" or not st:
+            continue
+        m = [x.lower() for x in st.get("match", []) + st.get("leaders", [])]
+        r = match_rule(e["title"], COMPANY_RULES, m, st.get("leaders", []))
+        neg = bool(r) and any(n in e["title"].lower() for n in NEGATIONS) and r["type"] not in ("management", "delay")
+        d = 0 if (not r or neg) else r["dir"]
+        e.update(rule=r["type"] if r else "other", label=r["label"] if r else "", dir=d, impact=impact_word(d),
+                 summary=(NEGATED_HE if neg else why_for(r)) if r else "",
+                 type=r["type"] if r and r["type"] in ("analyst", "statement") else "news")
+        if not r:
+            e["important"] = False
+    for e in events:
+        if e["stockId"] == "macro" and e.get("classifiedBy") == "rules":
+            e["summary"] = why_for(match_rule(e["title"], MACRO_RULES))
     forecasts = state.get("forecasts", [])
     weights = state.get("weights", {})
     lessons = state.get("lessons") or [dict(x) for x in SEED_LESSONS]
@@ -1212,6 +1621,63 @@ def run(now=None):
     seen = (seen + [e["id"] for e in new_events])[-4000:]   # remember rejected headlines too
     stocks_by_id = {s["id"]: s for s in watch["stocks"]}
     new_events = refine_with_model(new_events, stocks_by_id)
+    SOURCES.clear()
+    traded = [st for st in watch["stocks"] if st.get("status") == "traded" and st.get("ticker")]
+    us = [st for st in traded if "." not in st["ticker"]]
+    sources_state = state.get("sources") or {}
+    if full:
+        cik = state.get("cik") or {}
+        if cik.get("_day") != today_il:
+            got = safe(sec_ciks)
+            if got:
+                cik = {st["ticker"]: got.get(st["ticker"].upper()) for st in us}
+                cik["_day"] = today_il
+        ok = 0
+        for st in us:
+            if cik.get(st["ticker"]):
+                found = safe(sec_events, st, cik[st["ticker"]], known, now)
+                if found is not None:
+                    ok += 1
+                    new_events += found
+        SOURCES["sec"] = "ok" if ok else "error"
+        state["cik"] = cik
+        maya = safe(fetch_maya, now)
+        if maya is None:
+            SOURCES.setdefault("maya", "error")
+        else:
+            new_events += maya_events(maya, traded, known, now)
+        terms = []
+        for st in us:
+            terms += [st.get("display") or ""] + [(st.get("nameEn") or "").split()[0]]
+        posts = safe(reddit_posts, [t for t in dict.fromkeys(terms) if len(t) >= 2][:20])
+        if posts is not None:
+            counts = reddit_counts(posts, us)
+            rd = state.get("reddit") or {}
+            for sid, c in counts.items():
+                h = rd.setdefault(sid, {})
+                days = h.setdefault("days", {})
+                days[today_il] = max(days.get(today_il, 0), c["count"])
+                for d0 in sorted(days)[:-14]:
+                    days.pop(d0)
+                past = [v for d0, v in days.items() if d0 != today_il]
+                base = sum(past) / len(past) if len(past) >= 3 else None
+                h.update(now=c, base=round(base, 1) if base is not None else None)
+                eid = hashlib.sha1(f"{sid}reddit{today_il}".encode()).hexdigest()[:16]
+                if base is not None and c["count"] >= max(8, 3 * base) and eid not in known:
+                    known.add(eid)
+                    lean = (c["bull"] - c["bear"]) / max(1, c["bull"] + c["bear"])
+                    d = 1 if lean >= 0.3 else -1 if lean <= -0.3 else 0
+                    st = stocks_by_id[sid]
+                    w = 3 if c["count"] >= 6 * max(1, base) else 2
+                    word = {1: "רוב הפוסטים אופטימיים", -1: "רוב הפוסטים פסימיים", 0: "הטון מעורב"}[d]
+                    new_events.append(make_event(sid, eid, iso(now), "social", "קפיצה באזכורים ברדיט", d, w,
+                                                 f"Reddit mentions of {st.get('display')} jump to {c['count']} a day (usual {base:.0f})",
+                                                 f"קפיצה באזכורים של {st['name']} ברדיט: {c['count']} פוסטים ביממה, בדרך כלל {base:.0f}. {word}.",
+                                                 "https://www.reddit.com/search/?q=" + quote_plus(st.get("display") or st["name"]),
+                                                 "Reddit", etype="social", important=w >= 3))
+            state["reddit"] = rd
+        sources_state = dict(SOURCES, at=iso(now))
+    reddit_now = {sid: dict(h.get("now") or {}, base=h.get("base")) for sid, h in (state.get("reddit") or {}).items()}
     events = sorted(events + new_events, key=lambda e: e["at"], reverse=True)[:MAX_EVENTS]
     names = {s["id"]: s["name"] for s in watch["stocks"]}
 
@@ -1271,15 +1737,42 @@ def run(now=None):
                         fund[st["id"]] = f0
                 if f0:
                     out["fund"] = {k: v for k, v in f0.items() if k != "day"}
+                if st["id"] in reddit_now and reddit_now[st["id"]].get("count") is not None:
+                    out["reddit"] = reddit_now[st["id"]]
             elif st["id"] in prev:   # price source failed: keep the last known numbers
                 for k in ("price", "changePct", "history", "intraday", "priceAt"):
                     if k in prev[st["id"]]:
                         out[k] = prev[st["id"]][k]
             if st.get("stocktwits") and full:
-                sentiment = safe(fetch_sentiment, st["stocktwits"])
+                got_s = safe(fetch_sentiment, st["stocktwits"])
+                sentiment = got_s if got_s and got_s[0] is not None else None
                 if sentiment:
                     out["sentiment"] = {"score": sentiment[0],
                                         "note": f"לפי {sentiment[1]} הודעות מתויגות ב-Stocktwits."}
+                if got_s and len(got_s) > 2 and got_s[2]:
+                    # a sudden rush of messages about the stock, compared with its usual pace
+                    soc = state.setdefault("social", {}).setdefault(st["id"], {})
+                    days = soc.setdefault("days", {})
+                    days[today_il] = max(days.get(today_il, 0), got_s[2])
+                    for d0 in sorted(days)[:-14]:
+                        days.pop(d0)
+                    past = sorted(v for d0, v in days.items() if d0 != today_il)
+                    base = past[len(past) // 2] if len(past) >= 3 else None
+                    out["social"] = {"rate": got_s[2], "base": base, "bull": got_s[3], "bear": got_s[4]}
+                    eid = hashlib.sha1(f"{st['id']}twits{today_il}".encode()).hexdigest()[:16]
+                    if base and got_s[2] >= max(3 * base, 6) and eid not in known:
+                        known.add(eid)
+                        lean = (got_s[3] - got_s[4]) / max(1, got_s[3] + got_s[4])
+                        d = 1 if lean >= 0.3 else -1 if lean <= -0.3 else 0
+                        word = {1: "רוב ההודעות אופטימיות", -1: "רוב ההודעות פסימיות", 0: "הטון מעורב"}[d]
+                        w = 3 if got_s[2] >= 6 * base else 2
+                        ev = make_event(st["id"], eid, iso(now), "social", "קפיצה בדיון ברשתות", d, w,
+                                        f"Stocktwits activity on {st['stocktwits']} jumps to {got_s[2]:.0f} messages an hour (usual {base:.0f})",
+                                        f"קפיצה בדיון על {st['name']} ב-Stocktwits: {got_s[2]:.0f} הודעות בשעה, בדרך כלל {base:.0f}. {word}.",
+                                        f"https://stocktwits.com/symbol/{st['stocktwits']}", "Stocktwits", etype="social",
+                                        important=w >= 3)
+                        events.insert(0, ev)
+                        new_events.append(ev)
             elif "sentiment" in prev.get(st["id"], {}):
                 out["sentiment"] = prev[st["id"]]["sentiment"]
             score, reasons, dominant = score_stock(st, events, change, momentum, sentiment, now, weights)
@@ -1336,6 +1829,70 @@ def run(now=None):
     for e in events:    # older keyword-sorted headlines carried a bare label instead of an explanation
         if e.get("classifiedBy") == "rules" and str(e.get("summary", "")).startswith("סווג לפי"):
             e["summary"] = WHY_HE.get(e.get("rule") or "other", "")
+    earn = state.get("earn") or {}
+    for out in stocks_out:
+        F = out.get("fund") or {}
+        e_day = F.get("earnings")
+        if not e_day or out["id"] not in hist_by_id:
+            continue
+        try:
+            ed = datetime.fromisoformat(e_day).date()
+        except ValueError:
+            continue
+        rec = earn.setdefault(out["id"], {})
+        today = now.astimezone(IL).date()
+        us_stock = not hist_by_id[out["id"]][0].endswith(".TA")
+        past = (REACT.get("byStock") or {}).get(out["id"], {}).get("earnings")
+        if (ed - today).days == 1 and hour_il >= 17 and rec.get("pre") != e_day:
+            rec["pre"] = e_day
+            lines = [f"{out['name']}: דוחות מחר ({ed.strftime('%d.%m')})."]
+            if isinstance(F.get("epsEst"), (int, float)):
+                lines.append(f"צפי האנליסטים לרווח למניה: {F['epsEst']:.2f}"
+                             + (f", להכנסות: {F['revEst'] / 1e9:.2f} מיליארד" if isinstance(F.get("revEst"), (int, float)) else ""))
+            if past and past.get("n"):
+                lines.append(f"בעבר, ביום שאחרי ידיעות על דוחות המניה זזה בממוצע ±{past['abs'] / past['n']:.1f}% ({past['n']} מקרים).")
+            th = (out.get("thesis") or {}).get("watch") or []
+            if th:
+                lines.append("מה לבדוק: " + "; ".join(th[:3]))
+            prev = ask_model(THESIS_MODELS, "You preview a company's upcoming quarterly results for a private investor, in Hebrew, "
+                             "in 2-3 short sentences: what the market expects and the one or two numbers that matter most. "
+                             'No advice. Return only JSON: {"text": "..."}',
+                             json.dumps({"company": out.get("nameEn") or out["name"], "date": e_day,
+                                         "eps_estimate": F.get("epsEst"), "revenue_estimate": F.get("revEst"),
+                                         "recent": [e.get("titleHe") or e["title"] for e in events
+                                                    if e["stockId"] == out["id"]][:6]}, ensure_ascii=False),
+                             max_tokens=500) if llm_ready() else None
+            if prev and prev.get("text"):
+                lines.append(str(prev["text"])[:500])
+            alerts.append("\n".join(lines))
+            out["earningsNote"] = {"kind": "pre", "date": e_day, "text": " ".join(lines[1:])}
+        done_hour = 23 if us_stock else 18
+        if 1 <= (today - ed).days <= 3 and (hour_il >= done_hour or (today - ed).days >= 2) and rec.get("post") != e_day:
+            closes = hist_by_id[out["id"]][1]
+            before = [c for t, c in closes if t.date() < ed]
+            after = [c for t, c in closes if t.date() > ed] or [c for t, c in closes if t.date() == ed]
+            if before and after:
+                rec["post"] = e_day
+                move = (after[-1] / before[-1] - 1) * 100
+                heads = [e.get("titleHe") or e["title"] for e in events if e["stockId"] == out["id"]
+                         and e.get("rule") == "earnings" and (now - parse_iso(e["at"])) < timedelta(days=4)][:3]
+                text = f"{out['name']}: סיכום דוחות ({ed.strftime('%d.%m')}). המניה זזה {move:+.1f}% מאז הסגירה שלפני הדוחות."
+                if heads:
+                    text += "\n" + "\n".join("• " + h for h in heads)
+                alerts.append(text)
+                rec["recap"] = {"date": e_day, "move": round(move, 2), "headlines": heads}
+        if rec.get("recap") and (today - datetime.fromisoformat(rec["recap"]["date"]).date()).days <= 10:
+            out["earningsNote"] = dict(rec["recap"], kind="post")
+    state["earn"] = earn
+
+    weekly = None
+    iso_week = now.astimezone(IL).strftime("%G-%V")
+    if now.astimezone(IL).weekday() == 5 and hour_il >= 20 and state.get("weeklySent") != iso_week:
+        state["weeklySent"] = iso_week
+        weekly = weekly_report(stocks_out, forecasts, events, lessons, hist_by_id, now)
+        alerts.append(weekly)
+        state["weeklyText"] = {"at": iso(now), "text": weekly}
+
     # every headline gets a Hebrew version: the model's, or the free translation service's
     todo = [e for e in events if not e.get("titleHe")]
     for e in todo:
@@ -1345,6 +1902,7 @@ def run(now=None):
         he = safe(translate_he, e["title"])
         if he:
             e["titleHe"], e["heBy"] = he, "machine"
+    group_stories(events, {st["id"]: st.get("match", []) + [st.get("nameEn", ""), st["name"]] for st in watch["stocks"]})
     for e in events:
         ex = expectation(e)
         if ex:
@@ -1375,7 +1933,7 @@ def run(now=None):
     if first_run:
         message = f"מעקב המניות הופעל: {len(stocks_out)} מניות במעקב. מעכשיו יגיעו לכאן התראות וסיכומים."
     elif alerts:
-        message = "\n\n".join(alerts[:8])
+        message = "\n\n".join(alerts[:10])
     elif hour_il in DIGEST_HOURS and state.get("lastDigest") != digest_key:
         lines = [f"{s['name']}: {DIR_HE[s['forecast']['dir']]} ({s['forecast']['confidence']}%)"
                  + (f", {s['changePct']:+.1f}% היום" if "changePct" in s else "")
@@ -1399,7 +1957,8 @@ def run(now=None):
     reactions = {k: REACT.get(k) or {} for k in ("byType", "byType3", "byStock", "byReader")}
     reactions["bySource"] = top_sources
     public = {"meta": {"lastRun": iso(now), "newEvents": len(new_events), "alertSent": sent,
-                       "telegram": telegram_state(), "newsPaused": NEWS["paused"]},
+                       "telegram": telegram_state(), "newsPaused": NEWS["paused"], "sources": sources_state,
+                       "weekly": state.get("weeklyText")},
               "stocks": stocks_out, "updates": events, "forecasts": forecasts, "weights": weights, "model": model,
               "reactions": reactions, "lessons": lessons[:40]}
     private = {"unexplained": unexplained[-60:], "learnedQueries": learned, "alerted": alerted,
@@ -1407,7 +1966,9 @@ def run(now=None):
                "tgChat": TG["chat"],
                "modelCalls": {today_il: BUDGET["used"]}, "llm": dict(LLM, day=today_il),
                "reactions": REACT, "scanN": scan_n, "bench": bench, "fund": fund,
-               "newsPauseUntil": state.get("newsPauseUntil")}
+               "newsPauseUntil": state.get("newsPauseUntil"), "sources": sources_state, "cik": state.get("cik"),
+               "reddit": state.get("reddit"), "earn": state.get("earn"), "weeklySent": state.get("weeklySent"),
+               "weeklyText": state.get("weeklyText")}
     # a refused key can only be fixed in GitHub's secrets, which a running job does not see: ask the loop
     # to hand over to a fresh run soon, so a corrected key takes effect within about 20 minutes
     flag = Path(os.environ.get("RESTART_FLAG", "/tmp/stock-watch-restart"))

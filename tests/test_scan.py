@@ -23,6 +23,11 @@ scan.fetch_fundamentals = lambda ticker: {"marketCap": 5e9, "pe": 20.5, "hi52": 
                                           "lo52": 5000 if ticker.endswith(".TA") else 80, "earnings": "2027-02-10"}
 
 
+scan.sec_ciks = lambda: {}                 # outside sources are faked in part 6; the rest of the tests never call them
+scan.fetch_maya = lambda now: []
+scan.reddit_posts = lambda terms: None
+
+
 def n1(res):
     return len([f for f in res["forecasts"] if f.get("horizonDays", 1) == 1])
 
@@ -180,8 +185,29 @@ st = {s["id"]: s for s in res["stocks"]}
 assert st["ant"]["thesis"]["summary"] == "ניתוח של Claude" and st["poli"]["thesis"]["updatedAt"].startswith("2026-12-08")
 
 # without the rules fallback the same denial would have been read as positive
-r = scan.match_rule("Anthropic denies report of acquisition talks", scan.COMPANY_RULES)
-assert r and r["dir"] == 1
+r = scan.match_rule("Anthropic to acquire coding startup", scan.COMPANY_RULES, ["anthropic"])
+assert r and r["type"] == "deal" and r["dir"] == 1
+
+# headlines the keyword rules used to misread
+M = scan.COMPANY_RULES
+assert scan.match_rule("Cathie Wood Buys Tesla Stock After SpaceX Merger Talks Collapse — Ark Sells Nvidia, Adds AMD Shares", M, ["amd"]) is None
+r = scan.match_rule("למרות הדיווחים על פריצת דרך: אל על דוחה את החזרה לדובאי לפברואר", M, ["אל על"])
+assert r and r["dir"] == -1, r
+assert scan.match_rule("Nourished by Time and more write open letter to Pioneer Works following Palantir party", M, ["palantir"]) is None
+assert scan.match_rule("Mizuho Reiterates Outperform Rating on AeroVironment (AVAV)", M, ["aerovironment"])["weight"] == 1
+assert scan.match_rule("AeroVironment deep dive: Strong backlog drive outlook upgrades", M, ["aerovironment"]) is None
+assert scan.match_rule("Piper Sandler raises Palantir price target to $231, maintains Overweight", M, ["palantir"])["weight"] == 2
+r = scan.match_rule("AMD Acquires Poland-Based Robot Simulation Firm Robotec.ai", M, ["amd"])
+assert r and r["type"] == "deal"
+assert scan.match_rule("Amodei backs a conditional global pause on AI", M, ["anthropic"], ["Dario Amodei"])["dir"] == -1
+
+# the same story from several outlets is one story
+evs = [{"id": "a", "stockId": "ant", "at": "2026-12-09T08:00:00Z", "title": "Anthropic bars Claude use for new methods to break encryption"},
+       {"id": "b", "stockId": "ant", "at": "2026-12-09T09:00:00Z", "title": "Anthropic restricts Claude AI models from being used to break cryptography"},
+       {"id": "c", "stockId": "ant", "at": "2026-12-09T10:00:00Z", "title": "Anthropic to prohibit using Claude for work on breaking cryptography"},
+       {"id": "d", "stockId": "ant", "at": "2026-12-09T11:00:00Z", "title": "Claude helped find dwarf planet candidate"}]
+scan.group_stories(evs, {"ant": ["anthropic", "claude"]})
+assert evs[2]["story"] == evs[1]["story"] and evs[3]["story"] == "d", [e["story"] for e in evs]
 print("model checks passed")
 
 
@@ -346,3 +372,81 @@ scan.reaction_lessons(lessons, now5)
 assert lessons and "פחות מהצפוי" in lessons[0]["title"], lessons
 scan.REACT.clear()
 print("reaction checks passed")
+
+
+# ---- part 6: official filings, Reddit spikes, earnings alerts, weekly report ---------------
+FORM4 = """<?xml version="1.0"?><ownershipDocument><aff10b5One>0</aff10b5One>
+<reportingOwner><reportingOwnerId><rptOwnerName>SU LISA T</rptOwnerName></reportingOwnerId>
+<reportingOwnerRelationship><isDirector>1</isDirector><isOfficer>1</isOfficer><officerTitle>Chair &amp; CEO</officerTitle></reportingOwnerRelationship></reportingOwner>
+<nonDerivativeTable><nonDerivativeTransaction><transactionCoding><transactionCode>P</transactionCode></transactionCoding>
+<transactionAmounts><transactionShares><value>10000</value></transactionShares><transactionPricePerShare><value>150.5</value></transactionPricePerShare></transactionAmounts>
+</nonDerivativeTransaction></nonDerivativeTable></ownershipDocument>"""
+t4 = scan.parse_form4(FORM4)
+assert t4["owner"] == "Su Lisa T" and t4["role"] == "Chair & CEO" and t4["buy"] == 1_505_000 and not t4["plan"], t4
+now6 = datetime(2026, 12, 9, 15, 0, tzinfo=timezone.utc)
+scan.fetch_sec_filings = lambda cik: [
+    {"accessionNumber": "0000002488-26-000101", "filingDate": "2026-12-09", "acceptanceDateTime": "2026-12-09T13:05:00.000Z",
+     "form": "4", "primaryDocument": "xslF345X05/wk-form4.xml", "items": ""},
+    {"accessionNumber": "0000002488-26-000100", "filingDate": "2026-12-08", "acceptanceDateTime": "2026-12-08T21:10:00.000Z",
+     "form": "8-K", "primaryDocument": "d8k.htm", "items": "5.02,9.01"},
+    {"accessionNumber": "0000002488-26-000090", "filingDate": "2026-11-20", "acceptanceDateTime": "2026-11-20T21:10:00.000Z",
+     "form": "8-K", "primaryDocument": "d8k.htm", "items": "2.02"}]
+scan.fetch_form4 = lambda cik, f: t4
+amd = {"id": "amd", "name": "AMD", "nameEn": "Advanced Micro Devices", "ticker": "AMD"}
+evs = scan.sec_events(amd, 2488, set(), now6)
+assert len(evs) == 2, evs
+buy = next(e for e in evs if e["rule"] == "insider")
+assert buy["dir"] == 1 and buy["important"] and "1.5 מיליון דולר" in buy["titleHe"] and buy["quality"] == 1.0, buy
+k8 = next(e for e in evs if e["source"] == "SEC 8-K")
+assert "שינוי בהנהלה" in k8["titleHe"], k8
+
+posts = [{"title": "AMD calls printing, to the moon", "selftext": ""}] * 12 + [{"title": "PLTR puts", "selftext": ""}]
+c = scan.reddit_counts(posts, [{"id": "amd", "display": "AMD", "nameEn": "Advanced Micro Devices"},
+                               {"id": "pltr", "display": "PLTR", "nameEn": "Palantir Technologies"}])
+assert c["amd"] == {"count": 12, "bull": 12, "bear": 0} and c["pltr"]["count"] == 1 and c["pltr"]["bear"] == 1, c
+
+# a full run: Reddit spike against a quiet baseline, an earnings preview the evening before, the weekly report on Saturday
+scan.DATA = tmp / "data6.json"
+scan.STATE = tmp / "state6.json"
+sat = datetime(2026, 12, 12, 19, 0, tzinfo=timezone.utc)          # Saturday 21:00 in Israel
+quiet = {"amd": {"days": {"2026-12-09": 2, "2026-12-10": 3, "2026-12-11": 2}}}
+scan.STATE.write_text(json.dumps({"seen": ["x"], "reddit": quiet, "scanN": 0}), encoding="utf-8")
+scan.sec_ciks = lambda: {"AMD": 2488}
+scan.fetch_sec_filings = lambda cik: []
+scan.reddit_posts = lambda terms: posts
+scan.fetch_fundamentals = lambda ticker: {"earnings": "2026-12-13", "epsEst": 1.21, "revEst": 9.5e9, "hi52": 150, "lo52": 80}
+scan.fetch_news = lambda q, lang: []
+scan.fetch_prices = fake_prices(105.8, 106.0, sat)
+sent.clear()
+res, msg = scan.run(sat)
+spike = [e for e in res["updates"] if e["rule"] == "social"]
+assert spike and spike[0]["stockId"] == "amd" and spike[0]["dir"] == 1, spike
+assert next(s for s in res["stocks"] if s["id"] == "amd")["reddit"]["count"] == 12
+assert "דוחות מחר" in msg and "1.21" in msg, msg
+assert "סיכום שבועי" in msg and res["weeklySent"]
+assert json.loads(scan.DATA.read_text(encoding="utf-8"))["meta"]["sources"]["sec"] == "ok"
+res, msg = scan.run(sat + timedelta(minutes=5))
+assert "סיכום שבועי" not in (msg or "") and "דוחות מחר" not in (msg or ""), "each alert once"
+print("sources checks passed")
+
+scan.DATA = tmp / "data7.json"
+scan.STATE = tmp / "state7.json"
+scan.STATE.write_text(json.dumps({"seen": ["x"], "scanN": 0}), encoding="utf-8")
+scan.fetch_fundamentals = lambda ticker: {"earnings": "2026-12-10"}
+scan.reddit_posts = lambda terms: None
+res, msg = scan.run(sat)
+assert "סיכום דוחות" in msg, msg
+note = next(s for s in res["stocks"] if s["id"] == "amd")["earningsNote"]
+assert note["kind"] == "post" and isinstance(note["move"], float), note
+print("earnings recap checks passed")
+
+scan.DATA = tmp / "data8.json"
+scan.STATE = tmp / "state8.json"
+calm = {"days": {"2026-12-09": 5.0, "2026-12-10": 6.0, "2026-12-11": 4.0}}
+scan.STATE.write_text(json.dumps({"seen": ["x"], "scanN": 0, "social": {"amd": calm}}), encoding="utf-8")
+scan.fetch_sentiment = lambda sym: (60, 20, 40.0, 15, 2) if sym == "AMD" else (10, 6, 5.0, 3, 3)
+res, msg = scan.run(sat)
+soc = [e for e in res["updates"] if e["rule"] == "social" and e["source"] == "Stocktwits"]
+assert len(soc) == 1 and soc[0]["stockId"] == "amd" and soc[0]["dir"] == 1 and soc[0]["important"], soc
+assert next(s for s in res["stocks"] if s["id"] == "amd")["social"]["rate"] == 40.0
+print("social checks passed")
