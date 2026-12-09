@@ -459,7 +459,9 @@ def fetch_news(query, lang):
 
 NEWS = {"fail": 0, "ok": 0, "paused": False}
 SOURCES = {}     # how each outside source answered in this run, shown on the site
-SEC_UA = {"User-Agent": "stock-watch personal tracker (github.com/OrVaserman/stock-watch) actions@users.noreply.github.com"}
+# the SEC asks automated readers to name themselves as "Name email" and refuses other formats
+SEC_UA = {"User-Agent": "OrVaserman stock-watch OrVaserman@users.noreply.github.com",
+          "Accept-Encoding": "gzip, deflate"}
 REDDIT_UA = {"User-Agent": "linux:stock-watch:1.0 (personal stock tracker)"}
 FORM8K = {   # 8-K item: (kind, Hebrew label, direction, weight)
     "1.01": ("contract", "הסכם מהותי חדש", 1, 3), "1.02": ("contract", "סיום הסכם מהותי", -1, 3),
@@ -481,8 +483,11 @@ def make_event(stock_id, eid, at, kind, label, d, weight, title, title_he, url, 
 
 def sec_ciks():
     r = requests.get("https://www.sec.gov/files/company_tickers.json", headers=SEC_UA, timeout=30)
-    r.raise_for_status()
-    return {str(v["ticker"]).upper(): int(v["cik_str"]) for v in r.json().values()}
+    if r.status_code == 200:
+        return {str(v["ticker"]).upper(): int(v["cik_str"]) for v in r.json().values()}
+    t = requests.get("https://www.sec.gov/include/ticker.txt", headers=SEC_UA, timeout=30)   # the same list as text
+    t.raise_for_status()
+    return {a.upper(): int(b) for a, b in (ln.split("\t") for ln in t.text.splitlines() if "\t" in ln)}
 
 
 def fetch_sec_filings(cik):
