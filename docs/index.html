@@ -36,6 +36,29 @@ header.top h1{font:800 24px/1.1 var(--display)}
 #status{font-size:13px;display:flex;align-items:center;gap:6px;text-align:end}
 #status i{width:8px;height:8px;border-radius:50%;background:var(--mute);flex:none}
 #status.ok i{background:var(--up)}#status.stale i{background:var(--warn)}#status.bad i{background:var(--down)}
+.hright{display:flex;align-items:center;gap:8px}
+.iconbtn{width:40px;height:40px;border-radius:12px;border:1px solid var(--line);background:var(--card);display:grid;place-items:center;flex:none}
+.iconbtn svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.iconbtn.spin svg{animation:spin .8s linear infinite}@keyframes spin{to{transform:rotate(-360deg)}}
+.mkt{display:flex;gap:8px;flex-wrap:wrap;font-size:13.5px}
+.mkt>span{background:var(--card);border-radius:999px;padding:6px 12px;box-shadow:var(--shadow);display:inline-flex;gap:8px;align-items:center}
+.today h3{display:flex;align-items:center;gap:8px}
+.trow{display:flex;gap:10px;align-items:flex-start;border:0;background:none;text-align:start;padding:8px 0;border-top:1px solid var(--line);width:100%}
+.trow:first-of-type{border-top:0;padding-top:0}
+.trow b{font-weight:700;flex:none;min-width:72px}
+.trow span{font-size:14.5px;line-height:1.45}
+.av{position:relative}
+.av .dot{top:-4px;inset-inline-end:-4px;border:2px solid var(--card)}
+.star{position:absolute;bottom:-6px;inset-inline-end:-6px;font-size:15px;line-height:1;color:var(--warn);text-shadow:0 0 2px var(--card)}
+.acts{display:flex;flex-wrap:wrap;gap:8px}
+.act{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);background:var(--card);border-radius:999px;padding:8px 14px;font-size:14px;min-height:40px;text-decoration:none;color:inherit}
+.act[aria-pressed="true"]{background:var(--warnbg);border-color:var(--warnbg);color:var(--warn);font-weight:700}
+.act.danger{color:var(--down)}
+.pform{display:flex;flex-wrap:wrap;gap:8px;align-items:center;background:var(--card2);border-radius:12px;padding:10px 12px}
+.pform input{width:110px;padding:9px 12px;border:1px solid var(--line);border-radius:10px;background:var(--card)}
+.pform select{padding:9px 10px;border:1px solid var(--line);border-radius:10px;background:var(--card)}
+.card{transition:transform .12s ease,box-shadow .12s ease}.card:active{transform:scale(.985)}
+@media (hover:hover){.card:hover{box-shadow:0 2px 4px rgba(20,33,61,.08),0 10px 26px rgba(20,33,61,.1)}}
 .stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
 .stat{background:var(--card);border-radius:14px;padding:10px 12px;box-shadow:var(--shadow);border:0;text-align:start;display:flex;flex-direction:column;gap:2px;min-width:0}
 .stat b{font:700 22px/1.1 var(--body)}
@@ -44,8 +67,10 @@ header.top h1{font:800 24px/1.1 var(--display)}
 <div id="app">
 <header class="top">
   <h1>מעקב מניות</h1>
-  <div id="status" class="mute"><i></i><span id="statusText">טוען נתונים…</span></div>
+  <div class="hright"><div id="status" class="mute"><i></i><span id="statusText">טוען נתונים…</span></div>
+  <button class="iconbtn" id="refresh" type="button" aria-label="רענון" title="רענון"><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg></button></div>
 </header>
+<div class="mkt" id="market" hidden></div>
 <div class="stats">
   <button class="stat" id="statStocks" type="button"><b class="num" id="sStocks">–</b><span>מניות במעקב</span></button>
   <button class="stat" id="statAcc" type="button"><b class="num" id="sAcc">–</b><span id="sAccLbl">דיוק התחזיות</span></button>
@@ -99,6 +124,7 @@ svg.spark{width:96px;height:30px;flex:none}
 .sec{font:700 17px/1.2 var(--display);margin-top:6px}
 </style>
 <section class="view" id="v-stocks">
+  <div class="panel today" id="todayPanel" hidden></div>
   <div class="tools">
     <div class="searchrow">
       <input id="q" type="search" placeholder="חיפוש לפי שם או סימול" autocomplete="off" aria-label="חיפוש מניה">
@@ -107,6 +133,7 @@ svg.spark{width:96px;height:30px;flex:none}
         <option value="change">לפי שינוי יומי</option>
         <option value="conf">לפי ביטחון בתחזית</option>
         <option value="score">לפי ציון ארוך טווח</option>
+        <option value="news">לפי חדשות ב-24 שעות</option>
       </select>
     </div>
     <div class="chips" id="cats"></div>
@@ -340,6 +367,11 @@ function stockName(id){var s=stock(id);return s?s.name:id==="macro"?"מאקרו"
 function resolvedH(h){return S.forecasts.filter(function(f){return (f.outcome==="correct"||f.outcome==="wrong")&&(+f.horizonDays||1)===h})}
 function resolved(){return resolvedH(1)}
 function bigNum(n){if(!isNum(n))return "";var a=Math.abs(n);return a>=1e12?fmtNum(n/1e12,2)+" טריליון":a>=1e9?fmtNum(n/1e9,1)+" מיליארד":a>=1e6?fmtNum(n/1e6,1)+" מיליון":fmtNum(n,0)}
+function favs(){try{return JSON.parse(localStorage.getItem("favs")||"[]")}catch(x){return []}}
+function isFav(id){return favs().indexOf(id)>=0}
+function toggleFav(id){var f=favs(),i=f.indexOf(id);if(i>=0)f.splice(i,1);else f.push(id);try{localStorage.setItem("favs",JSON.stringify(f))}catch(x){}}
+function b64(t){return btoa(unescape(encodeURIComponent(t))).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"")}
+function botLink(code){var b=S.meta&&S.meta.bot;return b&&code.length<=64?"https://t.me/"+b+"?start="+code:null}
 function inDays(n){return n===0?"היום":n===1?"מחר":"בעוד "+n+" ימים"}
 function daysTo(iso){var d=dt(iso);if(!d)return null;return Math.round((d-new Date(new Date().toDateString()))/864e5)}
 function recentImportant(id){var lim=Date.now()-864e5;return S.updates.some(function(u){var d=dt(u.at);return u.important&&d&&d>lim&&(!id||u.stockId===id)})}
@@ -417,7 +449,7 @@ function panel(title){var p=el("div","panel");if(title)p.appendChild(el("h3",nul
 function setHash(h){try{if(location.hash!=="#"+h)location.hash=h}catch(e){}}
 function openStock(id){S.sel=id;S.range="";S.open={};S.arm=null;S.from=document.activeElement&&document.activeElement.closest?id:null;$("sheet").scrollTop=0;if(/^[A-Za-z0-9-]+$/.test(id))setHash("s-"+id);show();$("back").focus({preventScroll:true})}
 function closeStock(){S.sel=null;S.arm=null;setHash(S.view);show()}
-function renderCats(){var box=clear($("cats")),seen={all:1},list=[["all","הכול"]];
+function renderCats(){var box=clear($("cats")),seen={all:1,fav:1},list=[["all","הכול"]];if(favs().length)list.push(["fav","★ מועדפים"]);
   active().forEach(function(s){var c=s.category||"other";if(!seen[c]){seen[c]=1;list.push([c,CAT[c]||c])}});
   if(!seen[S.cat])S.cat="all";
   list.forEach(function(c){var b=el("button","chip",c[1]);b.type="button";b.setAttribute("aria-pressed",String(S.cat===c[0]));
@@ -425,12 +457,15 @@ function renderCats(){var box=clear($("cats")),seen={all:1},list=[["all","הכו
 function sortFn(){var k=S.sort;
   if(k==="change")return function(a,b){return (isNum(b.changePct)?b.changePct:-1e9)-(isNum(a.changePct)?a.changePct:-1e9)};
   if(k==="conf")return function(a,b){var x=function(s){return s.forecast&&s.forecast.dir&&s.forecast.dir!=="flat"&&isNum(s.forecast.confidence)?s.forecast.confidence:-1};return x(b)-x(a)};
+  if(k==="news"){var lim=Date.now()-864e5,cnt=function(s){return S.updates.filter(function(u){var d=dt(u.at);return u.stockId===s.id&&d&&d>lim}).length};return function(a,b){return cnt(b)-cnt(a)}}
   if(k==="score")return function(a,b){var x=function(s){return s.thesis&&isNum(s.thesis.score)?s.thesis.score:-1e9};return x(b)-x(a)};
   return function(a,b){return String(a.name||"").localeCompare(String(b.name||""),"he")}}
 function stockCard(s){var f=s.forecast,d=f&&f.dir?dirOf(f.dir):"flat",b=el("button","card "+(d==="flat"?"":d));b.type="button";
-  if(recentImportant(s.id)){var dot=el("span","dot");dot.title="עדכון חשוב ב-24 השעות האחרונות";b.appendChild(dot)}
+
   var top=el("div","c-top"),idb=el("div","c-id"),l=el("div"),sub=el("div","c-sub");
   var av=el("span","av",s.ticker?String(s.ticker).slice(0,4):String(s.name||"?").slice(0,2));av.style.setProperty("--h",HUE[s.category]||220);idb.appendChild(av);
+  if(recentImportant(s.id)){var dot=el("span","dot");dot.title="עדכון חשוב ב-24 השעות האחרונות";av.appendChild(dot)}
+  if(isFav(s.id)){var st=el("span","star","★");st.title="מועדפת";av.appendChild(st)}
   l.appendChild(el("div","c-name",s.name||s.id));
   if(s.ticker)sub.appendChild(el("span","num",s.ticker));
   var ex=CAT[s.category]||"";if(ex)sub.appendChild(document.createTextNode((s.ticker?" · ":"")+ex));
@@ -442,6 +477,8 @@ function stockCard(s){var f=s.forecast,d=f&&f.dir?dirOf(f.dir):"flat",b=el("butt
   if(V&&isNum(V.ratio)&&V.ratio>=1.8)bd.appendChild(el("span","pill warn","מחזור חריג: פי "+V.ratio.toFixed(1)+" מהרגיל"));
   var de=F.earnings?daysTo(F.earnings):null;if(de!==null&&de>=0&&de<=14)bd.appendChild(el("span","pill","דוחות "+inDays(de)));
   if(isNum(F.target)&&isNum(s.price)&&s.price>0){var up=(F.target/s.price-1)*100;if(Math.abs(up)>=15)bd.appendChild(el("span","pill "+(up>0?"up":"down"),"יעד אנליסטים "+(up>0?"+":"")+Math.round(up)+"%"))}
+  if(s.muted)bd.appendChild(el("span","pill","🔕 התראות מושתקות"));
+  if(Array.isArray(s.alerts)&&s.alerts.length)bd.appendChild(el("span","pill","🔔 "+s.alerts.map(function(a){return (a.side==="above"?"מעל ":"מתחת ל-")+a.price}).join(", ")));
   if(bd.firstChild)b.appendChild(bd);
   b.addEventListener("click",function(){openStock(s.id)});return b}
 function paintPrice(s,r){clear(r);var v=px(s);
@@ -449,10 +486,22 @@ function paintPrice(s,r){clear(r);var v=px(s);
     if(v.live){var ld=el("span","livedot");ld.title="מחיר חי";var w=el("span");w.style.display="block";add(w,ld,big);big.style.display="inline";r.appendChild(w)}else r.appendChild(big);
     if(isNum(v.chg))r.appendChild(chg(v.chg))}
   else r.appendChild(el("span","pill warn",STATUS[s.status]||"אין מחיר עדיין"))}
-function renderStocks(){var box=clear($("stockList")),q=S.q.trim().toLowerCase();CARD={};
+function renderToday(){var p=clear($("todayPanel")),lim=Date.now()-864e5;
+  var L=stories(S.updates.filter(function(u){var d=dt(u.at);return liveUpdate(u)&&d&&d>lim&&(u.important||(u.weight||1)>=3)})).slice(0,4);
+  p.hidden=!L.length||!!S.q||S.cat!=="all";if(p.hidden)return;
+  var h=el("h3",null,"מה חשוב היום");p.appendChild(h);
+  L.forEach(function(g){var u=g.main,d=dirOf(u.impact),b=el("button","trow");b.type="button";
+    add(b,el("b",d==="up"?"c-up":d==="down"?"c-down":null,(d==="up"?"▲ ":d==="down"?"▼ ":"")+stockName(u.stockId)),el("span",null,u.titleHe||u.title));
+    b.addEventListener("click",function(){if(u.stockId==="macro"){S.type="all";go("feed")}else openStock(u.stockId)});p.appendChild(b)})}
+function renderMarket(){var m=S.meta&&S.meta.market,box=clear($("market"));box.hidden=!m;if(!m)return;
+  [["S&P 500","sp500","sp500_5d"],["ת\"א 125","ta125","ta125_5d"]].forEach(function(k){if(!isNum(m[k[1]]))return;var sp=el("span");sp.appendChild(el("b",null,k[0]));
+    sp.appendChild(el("span","num "+(m[k[1]]>0?"c-up":m[k[1]]<0?"c-down":""),fmtPct(m[k[1]])));if(isNum(m[k[2]])){var wk=el("span","mute","שבוע ");wk.appendChild(el("span","num",fmtPct(m[k[2]])));sp.appendChild(wk)}box.appendChild(sp)});
+  box.hidden=!box.firstChild}
+function renderStocks(){var box=clear($("stockList")),q=S.q.trim().toLowerCase();CARD={};renderToday();
   if(!S.loaded){for(var k=0;k<3;k++)box.appendChild(el("div","card skel"));return}
-  var list=active().filter(function(s){if(S.cat!=="all"&&(s.category||"other")!==S.cat)return false;if(!q)return true;
-    return [s.name,s.nameEn,s.ticker].some(function(v){return typeof v==="string"&&v.toLowerCase().indexOf(q)>=0})}).sort(sortFn());
+  var F=favs(),sf=sortFn();
+  var list=active().filter(function(s){if(S.cat==="fav"){if(F.indexOf(s.id)<0)return false}else if(S.cat!=="all"&&(s.category||"other")!==S.cat)return false;if(!q)return true;
+    return [s.name,s.nameEn,s.ticker].some(function(v){return typeof v==="string"&&v.toLowerCase().indexOf(q)>=0})}).sort(function(a,b){return (F.indexOf(b.id)>=0)-(F.indexOf(a.id)>=0)||sf(a,b)});
   var tr=list.filter(function(s){return !s.status||s.status==="traded"}),nt=list.filter(function(s){return s.status&&s.status!=="traded"});
   tr.forEach(function(s){box.appendChild(stockCard(s))});
   if(nt.length){if(tr.length)box.appendChild(el("h3","sec","במעקב חדשות, לא נסחרות"));nt.forEach(function(s){box.appendChild(stockCard(s))})}
@@ -526,6 +575,28 @@ function points(text,key){var Q=sentences(text),w=el("div","dcol");w.style.gap="
   return w}
 function clamped(text,key){var w=el("div","dcol");w.style.gap="4px";var long=String(text).length>300,p=el("p","prose"+(long&&!S.open[key]?" clamp":""),text);p.dir="auto";w.appendChild(p);
   if(long)w.appendChild(toggle(key,S.open[key]?"להציג פחות":"להמשך קריאה"));return w}
+function actLink(label,code,cls){var u=botLink(code),a=el("a","act"+(cls?" "+cls:""),label);if(u){a.href=u;a.target="_blank";a.rel="noopener"}else{a.setAttribute("aria-disabled","true");a.title="צריך לחבר את בוט הטלגרם";a.style.opacity=".5"}return a}
+function actionBar(s){var w=el("div","dcol dfull"),bar=el("div","acts");w.style.gap="10px";
+  var fv=el("button","act",isFav(s.id)?"★ במועדפים":"☆ למועדפים");fv.type="button";fv.setAttribute("aria-pressed",String(isFav(s.id)));
+  fv.addEventListener("click",function(){toggleFav(s.id);renderDetail();renderCats();renderStocks()});bar.appendChild(fv);
+  var al=el("button","act","🔔 התראת מחיר");al.type="button";al.setAttribute("aria-pressed",String(!!S.open["pa:"+s.id]));al.addEventListener("click",function(){S.open["pa:"+s.id]=!S.open["pa:"+s.id];renderDetail()});bar.appendChild(al);
+  bar.appendChild(actLink(s.muted?"🔔 החזרת התראות":"🔕 השתקת התראות",(s.muted?"unmute_":"mute_")+s.id));
+  var sh=el("button","act","↗ שיתוף");sh.type="button";sh.addEventListener("click",function(){var url=location.href.split("#")[0]+"#s-"+s.id;
+    if(navigator.share)navigator.share({title:s.name,url:url}).catch(function(){});else if(navigator.clipboard)navigator.clipboard.writeText(url).then(function(){sh.textContent="✓ הקישור הועתק"})});bar.appendChild(sh);
+  if(s.ticker&&s.exchange!==undefined){var y=el("a","act","Yahoo ↗");y.href="https://finance.yahoo.com/quote/"+encodeURIComponent(s.ticker+(s.currency==="ILS"?".TA":""));y.target="_blank";y.rel="noopener";bar.appendChild(y)}
+  var armed=S.arm==="rmx:"+s.id;
+  if(armed)bar.appendChild(actLink("כן, להסיר מהמעקב","rm_"+s.id,"danger"));
+  var rmb=el("button","act danger",armed?"ביטול":"🗑 הסרה");rmb.type="button";rmb.addEventListener("click",function(){S.arm=armed?null:"rmx:"+s.id;renderDetail()});bar.appendChild(rmb);
+  w.appendChild(bar);
+  if(S.open["pa:"+s.id]){var f=el("form","pform"),sel=el("select"),inp=el("input");sel.innerHTML='<option value="u">כשהמחיר עולה מעל</option><option value="d">כשהמחיר יורד מתחת ל-</option>';
+    inp.type="number";inp.step="any";inp.min="0";inp.inputMode="decimal";inp.placeholder=isNum(s.price)?String(s.price):"מחיר";inp.setAttribute("aria-label","מחיר");
+    var go_=el("button","btn sm","יצירת התראה");go_.type="submit";add(f,sel,inp,go_);
+    f.addEventListener("submit",function(e){e.preventDefault();var v=parseFloat(inp.value);if(!(v>0))return;var u=botLink("pa_"+s.id+"_"+sel.value+"_"+String(v).replace(".","p"));
+      if(u){window.open(u,"_blank","noopener");S.open["pa:"+s.id]=false;renderDetail()}});
+    w.appendChild(f);w.appendChild(el("p","sub",S.meta&&S.meta.bot?"נפתח טלגרם: לוחצים Start, וההתראה נשמרת בסריקה הקרובה. היא נשלחת פעם אחת, כשהמחיר חוצה את הסף.":"צריך לחבר את בוט הטלגרם כדי ליצור התראות."))}
+  if(Array.isArray(s.alerts)&&s.alerts.length){var ar=el("div","acts");s.alerts.forEach(function(a){ar.appendChild(el("span","pill","🔔 "+(a.side==="above"?"מעל ":"מתחת ל-")+a.price))});ar.appendChild(actLink("מחיקת ההתראות","alerts_"+s.id));w.appendChild(ar)}
+  if(S.arm==="rmx:"+s.id)w.appendChild(el("p","sub","ההסרה נעשית דרך הבוט: נפתח טלגרם, לוחצים Start, והמניה יורדת מהרשימה בסריקה הקרובה."));
+  return w}
 function renderDetail(){var sh=$("sheet"),keep=sh.scrollTop;renderDetailInner();sh.scrollTop=keep}
 function renderDetailInner(){var box=clear($("detail")),s=stock(S.sel);
   if(!s){box.appendChild(el("div","empty","המניה לא נמצאה."));return}
@@ -534,6 +605,7 @@ function renderDetailInner(){var box=clear($("detail")),s=stock(S.sel);
   if(s.ticker)sub.appendChild(el("span","num",s.ticker));if(s.nameEn&&s.nameEn!==s.name)sub.appendChild(document.createTextNode((s.ticker?" · ":"")+s.nameEn));
   l.appendChild(sub);head.appendChild(l);
   var r=el("div");S.headPrice=r;paintHead(s);head.appendChild(r);box.appendChild(head);
+  box.appendChild(actionBar(s));
   if(s.statusNote){var inf=el("div","info dfull");inf.appendChild(el("p",null,s.statusNote));box.appendChild(inf)}
   var main=el("div","dcol"),side=el("div","dcol");add(box,main,side);
   S.chartHost=el("div");main.appendChild(S.chartHost);drawChart();
@@ -675,9 +747,10 @@ function renderConn(){var cp=clear($("connPanel"));cp.hidden=S.mode!=="static";i
   if(sec)cp.appendChild(connRow(sec==="ok"?"ok":"bad","דיווחים רשמיים בארה\"ב (SEC)",(sec==="ok"?"עובד: דיווחי 8-K, קניות ומכירות של מנהלים, תשקיפים.":(String(SR.secError||"").indexOf("403")>=0?"ה-SEC דוחה את הבקשות. הוא דורש כתובת מייל אמיתית בזיהוי: מוסיפים סוד SEC_CONTACT_EMAIL עם המייל שלך. אם גם אז נדחה, ה-SEC חוסם את השרתים של GitHub.":"לא הצליח להתחבר כרגע."+(SR.secError?" ("+SR.secError+")":"")))+when));
   if(my)cp.appendChild(connRow(my==="ok"||my==="empty"?"ok":"warn","דיווחי מאי\"ה (בורסת תל אביב)",my==="ok"||my==="empty"?"עובד."+when:"מאי\"ה לא עונה לשרתים של GitHub (שנמצאים בחו\"ל). דיווחים של חברות ישראליות מגיעים בינתיים דרך הכתבות בגלובס, כלכליסט ודומיהם."+when));
   if(rd)cp.appendChild(connRow(rd==="ok"?"ok":"warn","רדיט",rd==="ok"?"עובד: סופר אזכורים של המניות האמריקאיות ומזהה קפיצות."+when:rd==="no-key"?"Reddit סגר את הגישה החופשית למפתחים, ואפליקציה חדשה דורשת אישור ידני שכמעט לא ניתן לאנשים פרטיים. במקום זה הבוט מזהה קפיצות בדיון ב-Stocktwits. מי שיש לו כבר מפתח יכול להוסיף REDDIT_CLIENT_ID ו-REDDIT_CLIENT_SECRET.":"רדיט דחה את החיבור ("+rd+"). בודקים שהסודות הועתקו נכון."))}
-function renderManage(){var can=S.mode==="db";renderConn();
-  $("addForm").hidden=!can;$("suggest").hidden=!can;
-  if(!can)$("addNote").textContent=S.mode==="static"?"בגרסה הזאת מוסיפים ומסירים מניות בהודעה לבוט הטלגרם: ‎/add ואחריו שם החברה, ‎/remove ואחריו השם, או ‎/list.":"אי אפשר לשנות את הרשימה כרגע.";
+function renderManage(){var can=S.mode==="db",tg=S.mode==="static"&&!!(S.meta&&S.meta.bot);renderConn();
+  $("addForm").hidden=!(can||tg);$("suggest").hidden=!(can||tg);
+  if(tg)$("addNote").textContent="אחרי \"הוספה\" נפתח טלגרם: לוחצים Start, והבוט מוסיף את המניה בסריקה הקרובה (עד 5 דקות), עם מחיר, תחזית וניתוח.";
+  else if(!can)$("addNote").textContent=S.mode==="static"?"בגרסה הזאת מוסיפים ומסירים מניות בהודעה לבוט הטלגרם: ‎/add ואחריו שם החברה, ‎/remove ואחריו השם, או ‎/list.":"אי אפשר לשנות את הרשימה כרגע.";
   else if(!$("addNote").textContent)$("addNote").textContent="הבוט מזהה את החברה בסריקה הקרובה, ומוסיף מחיר, תחזית וניתוח.";
   var k=liveKey();$("liveForm").hidden=S.mode!=="static";$("liveOff").hidden=!k;
   $("liveNote").textContent=S.mode==="static"?(k?(S.liveOn?"מחוברים: מחירי המניות האמריקאיות מתעדכנים בזמן אמת. ":"מפתח שמור, מתחבר… ")+"מניות תל אביב מתעדכנות בכל סריקה, בעיכוב של כ-20 דקות.":"מפתח חינמי מ-finnhub.io מזרים לדפדפן הזה כל עסקה במניות האמריקאיות ברשימה. המפתח נשמר רק במכשיר הזה. מניות תל אביב מתעדכנות בכל סריקה."):"בתוך Claude המחירים מתעדכנים רק כשהבוט רץ. גרף חי פועל באתר שעל GitHub, שם הדפדפן מתחבר ישירות למקור המחירים.";
@@ -688,6 +761,8 @@ function renderManage(){var can=S.mode==="db";renderConn();
   var al=clear($("activeList")),act=active().sort(function(a,b){return String(a.name||"").localeCompare(String(b.name||""),"he")});
   if(!act.length)al.appendChild(el("p","mute","אין מניות במעקב."));
   act.forEach(function(s){var armed=S.arm==="rm:"+s.id;
+    if(tg){var bt=armed?[(function(){var a=actLink("כן, להסיר","rm_"+s.id,"danger");return a})(),mbtn("ביטול","ghost",function(){S.arm=null;renderManage()})]:[mbtn("הסרה","ghost",function(){S.arm="rm:"+s.id;renderManage()})];
+      al.appendChild(mrow((isFav(s.id)?"★ ":"")+(s.name||s.id),[s.ticker,CAT[s.category],s.muted?"🔕 מושתקת":""].filter(Boolean).join(" · "),bt));return}
     al.appendChild(mrow(s.name||s.id,[s.ticker,CAT[s.category]].filter(Boolean).join(" · "),can?(armed?[mbtn("כן, להסיר","danger",function(){S.arm=null;archive(s.id,true)}),mbtn("ביטול","ghost",function(){S.arm=null;renderManage()})]:[mbtn("הסרה","ghost",function(){S.arm="rm:"+s.id;renderManage()})]):[]))});
   var arch=S.stocks.filter(function(s){return s.archived}),xl=clear($("archList"));$("archPanel").hidden=!arch.length;
   arch.forEach(function(s){var armed=S.arm==="del:"+s.id;
@@ -695,7 +770,9 @@ function renderManage(){var can=S.mode==="db";renderConn();
 function oops(){setStatus("bad","השינוי לא נשמר. אפשר לנסות שוב.")}
 function archive(id,on){if(!S.db)return;S.db.doc("stocks/"+id).update(on?{archived:true,archivedAt:new Date().toISOString()}:{archived:false}).catch(oops)}
 function same(a,b){return typeof a==="string"&&a.trim().toLowerCase()===b}
-function request(name){if(!S.db||!name)return;var n=String(name).trim().slice(0,80),k=n.toLowerCase(),note=$("addNote");if(!n)return;
+function request(name){if(!S.db&&S.mode==="static"){var n0=String(name||"").trim().slice(0,40),u=n0&&botLink("add_"+b64(n0));
+    if(u){window.open(u,"_blank","noopener");$("addNote").textContent=n0+": לוחצים Start בטלגרם, והמניה תתווסף בסריקה הקרובה."}else if(n0)$("addNote").textContent="השם ארוך מדי. אפשר לכתוב את הסימול, למשל NVDA.";return}
+  if(!S.db||!name)return;var n=String(name).trim().slice(0,80),k=n.toLowerCase(),note=$("addNote");if(!n)return;
   var hit=S.stocks.filter(function(x){return same(x.name,k)||same(x.nameEn,k)||same(x.ticker,k)||x.id===k})[0];
   if(hit&&hit.archived){archive(hit.id,false);note.textContent=hit.name+" הוחזרה למעקב.";return}
   if(hit){note.textContent=hit.name+" כבר במעקב.";return}
@@ -722,13 +799,14 @@ function show(){VIEWS.forEach(function(v){$("v-"+v).hidden=S.view!==v});
   var open=!!S.sel;$("sheet").hidden=!open;document.body.style.overflow=open?"hidden":"";
   if(open){renderDetail()}
   if(S.view==="learn")renderLearn();if(S.view==="manage")renderManage()}
-function renderAll(){if(S.want&&S.loaded){var w=S.want;S.want=null;if(stock(w)&&!S.sel){S.sel=w;$("sheet").scrollTop=0}}
+function renderAll(){renderMarket();if(S.want&&S.loaded){var w=S.want;S.want=null;if(stock(w)&&!S.sel){S.sel=w;$("sheet").scrollTop=0}}
   if(S.sel&&S.loaded&&!stock(S.sel)){S.sel=null}
   renderHead();renderCats();renderStocks();renderTypes();renderFeed();show()}
 
 $("q").addEventListener("input",function(e){S.q=e.target.value;renderStocks()});
 $("sort").addEventListener("change",function(e){S.sort=e.target.value;renderStocks()});
 $("back").addEventListener("click",closeStock);
+$("refresh").addEventListener("click",function(){var b=$("refresh");b.classList.add("spin");if(S.mode==="static")staticLoad(false);setTimeout(function(){b.classList.remove("spin")},900)});
 document.addEventListener("keydown",function(e){if(e.key==="Escape"&&S.sel)closeStock()});
 $("statStocks").addEventListener("click",function(){go("stocks")});
 $("statAcc").addEventListener("click",function(){go("learn")});

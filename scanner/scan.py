@@ -1115,7 +1115,11 @@ def learned_mult(weights, kind):
     return max(0.5, min(1.4, 0.4 + 1.2 * w.get("ok", 0) / n))
 
 
-def score_stock(stock, events, change_pct, momentum_pct, sentiment, now, weights=None, params=None):
+HORIZON_SPAN = {"days": 1.0, "weeks": 2.5, "months": 5.0}   # how much slower news of each horizon fades
+SIZE_MULT = {0: 0.3, 1: 0.7, 2: 1.0, 3: 1.4}                # the model's estimate of how big the effect is
+
+
+def score_stock(stock, events, change_pct, momentum_pct, sentiment, now, weights=None, params=None, market_pct=None):
     """Weighted, time-decayed sum of signals. Returns (score, reasons, dominant signal type)."""
     P = params or PARAMS
     parts = []
@@ -1133,13 +1137,15 @@ def score_stock(stock, events, change_pct, momentum_pct, sentiment, now, weights
         if not d:
             continue
         age = (now - parse_iso(e["at"])).total_seconds() / 86400
-        if age > 10 or age < 0:
+        span = HORIZON_SPAN.get(e.get("horizon"), 1.0)
+        if age > 10 * span or age < 0:
             continue
         kind = e.get("rule") or "other"
         learned = learned_mult(weights, kind)
         if e["stockId"] != "macro":     # blend the forecast record with how prices really reacted to such news
             learned = (learned + reaction_mult(e["stockId"], kind)) / 2 * source_mult(e.get("source"))
-        val = (d * e.get("weight", 1) * e.get("quality", DEFAULT_QUALITY) * 0.5 ** (age / P["half_life"]) * learned)
+        val = (d * e.get("weight", 1) * e.get("quality", DEFAULT_QUALITY) * 0.5 ** (age / (P["half_life"] * span))
+               * learned * SIZE_MULT.get(e.get("size"), 1.0))
         parts.append((val, e.get("label") or e["title"][:40], kind))
     parts.sort(key=lambda p: -abs(p[0]))
     # Ten outlets reporting one story are one signal, not ten: within each signal type and direction
@@ -1158,6 +1164,11 @@ def score_stock(stock, events, change_pct, momentum_pct, sentiment, now, weights
         m = max(-1.0, min(1.0, momentum_pct / 5.0)) * P["momentum"] * learned_mult(weights, "momentum")
         score += m
         reasons.append(f"מומנטום 5 ימים {momentum_pct:+.1f}%")
+    if market_pct is not None:     # most stocks move with their market; the learned weight decides how much
+        mk = max(-1.0, min(1.0, market_pct / 3.0)) * 0.5 * learned_mult(weights, "market")
+        score += mk
+        if abs(market_pct) >= 1.5:
+            reasons.append(f"מגמת השוק 5 ימים {market_pct:+.1f}%")
     if sentiment is not None:
         s = sentiment[0]
         if abs(s) >= 80:      # extreme crowd mood is treated as a warning, not a signal
@@ -1312,6 +1323,41 @@ def reaction_lessons(lessons, now):
             bands[kind] = band
 
 
+DIGEST_SYSTEM = """You write a short market digest in Hebrew for a private investor's personal stock tracker.
+Use only the facts given. 5 to 9 short lines. Start with the one or two developments that matter most and what they
+mean for the stock price, then one line per stock that moved or had news. Mention the bot's forecast where relevant.
+No advice to buy or sell, no emojis, no markdown. Return only JSON: {"text": "..."}"""
+
+
+def day_change(series):
+    vals = [v for _, v in sorted((series or {}).items())]
+    return round((vals[-1] / vals[-2] - 1) * 100, 2) if len(vals) >= 2 else None
+
+
+def digest(stocks_out, events, now):
+    """The 9:00 / 13:00 / 17:00 / 22:00 summary: written by the model when it can, plain lines otherwise."""
+    since = [e for e in events if (now - parse_iso(e["at"])) < timedelta(hours=5)]
+    seen_story, news = set(), []
+    for e in sorted(since, key=lambda e: (-int(bool(e.get("important"))), -e.get("weight", 1))):
+        if e.get("story") in seen_story:
+            continue
+        seen_story.add(e.get("story"))
+        news.append({"stock": e["stockId"], "headline": e.get("titleHe") or e["title"], "why": e.get("summary", "")[:200],
+                     "lean": e.get("impact"), "weight": e.get("weight", 1)})
+    facts = [{"stock": s["name"], "id": s["id"], "change_today_pct": s.get("changePct"),
+              "forecast": DIR_HE[s["forecast"]["dir"]] if s.get("forecast") else None,
+              "confidence": (s.get("forecast") or {}).get("confidence")} for s in stocks_out]
+    got = ask_model(THESIS_MODELS, DIGEST_SYSTEM, json.dumps({"stocks": facts, "news": news[:15]}, ensure_ascii=False),
+                    max_tokens=900) if llm_ready() else None
+    if got and got.get("text"):
+        return "סיכום מעקב מניות\n" + str(got["text"]).strip()[:3000]
+    lines = [f"{s['name']}: {DIR_HE[s['forecast']['dir']]} ({s['forecast']['confidence']}%)"
+             + (f", {s['changePct']:+.1f}% היום" if "changePct" in s else "") for s in stocks_out if "forecast" in s]
+    top = [n["headline"] for n in news[:3]]
+    return ("סיכום מעקב מניות\n" + "\n".join(lines) + (("\nמה חשוב:\n• " + "\n• ".join(top)) if top else "")
+            + f"\nכותרות חדשות ב-5 השעות האחרונות: {len(since)}")
+
+
 def weekly_report(stocks_out, forecasts, events, lessons, hist_by_id, now):
     """Saturday evening: what happened this week and what the bot learned from it."""
     week = now - timedelta(days=7)
@@ -1347,10 +1393,14 @@ def weekly_report(stocks_out, forecasts, events, lessons, hist_by_id, now):
     return "\n".join(lines)
 
 
-def make_forecast(score, reasons, accuracy, now, cap=None):
+def make_forecast(score, reasons, accuracy, now, cap=None, earnings_in=None):
     thr = PARAMS["threshold"]
     direction = "up" if score > thr else "down" if score < -thr else "flat"
     conf = 35 + min(35, abs(score) * 7) if direction != "flat" else 40
+    if earnings_in is not None and 0 <= earnings_in <= 2:
+        conf = min(conf, 50)   # results can move the price either way, whatever the news said before
+        reasons = list(reasons) + ["דוחות " + ("היום" if earnings_in == 0 else "מחר" if earnings_in == 1 else "בעוד יומיים")
+                                   + ": אי ודאות גבוהה"]
     if accuracy is not None and accuracy < 0.5:
         conf = min(conf, 45)   # the track record is poor, so do not sound sure
     if cap:
@@ -1509,6 +1559,38 @@ SEED_LESSONS = [{
 }]
 
 
+def deep_link(arg):
+    """Buttons on the site open the bot with a start code (t.me/<bot>?start=<code>), which Telegram sends as
+    "/start <code>". Codes use only letters, digits, _ and -: names are in base64."""
+    import base64
+    kind, _, rest = arg.partition("_")
+    try:
+        if kind == "add":
+            return "/add " + base64.urlsafe_b64decode(rest + "=" * (-len(rest) % 4)).decode("utf-8")
+        if kind in ("rm", "mute", "unmute", "alerts"):
+            return {"rm": "/remove ", "mute": "/mute ", "unmute": "/unmute ", "alerts": "/alerts "}[kind] + rest
+        if kind == "pa":                      # pa_<id>_<u|d>_<price, with p for the decimal point>
+            sid, side, price = rest.rsplit("_", 2)
+            return f"/alert {sid} {'above' if side == 'u' else 'below'} {price.replace('p', '.')}"
+    except Exception:
+        return ""
+    return ""
+
+
+def bot_name(state, today):
+    """The bot's username, for the site's buttons; asked of Telegram once a day."""
+    token = secret("TELEGRAM_TOKEN")
+    if not token:
+        return None
+    cached = state.get("tgBot") or {}
+    if cached.get("day") == today:
+        return cached.get("name")
+    r = requests.get(f"https://api.telegram.org/bot{token}/getMe", timeout=20)
+    name = r.json().get("result", {}).get("username") if r.status_code == 200 else None
+    state["tgBot"] = {"day": today, "name": name}
+    return name
+
+
 def handle_commands(watch, state):
     """Add or remove stocks from Telegram: /add <name>, /remove <name>, /list. Returns True if the list changed."""
     changed = False
@@ -1517,10 +1599,47 @@ def handle_commands(watch, state):
         if TG["claimed"]:
             TG["claimed"] = False
             safe(send_telegram, "מחובר ✅ מעכשיו ההתראות של מעקב מניות יגיעו לכאן.\n"
-                                "פקודות: /list, /add <שם חברה>, /remove <שם>")
+                                "פקודות: /list, /add <שם חברה>, /remove <שם>, /mute <שם>, /unmute <שם>, "
+                                "/alert <שם> above|below <מחיר>")
         cmd, _, arg = text.partition(" ")
         cmd, arg = cmd.lower().split("@")[0], arg.strip()
+        if cmd == "/start" and arg:
+            cmd, _, arg = deep_link(arg).partition(" ")
+            arg = arg.strip()
         stocks = watch["stocks"]
+
+        def find(a):
+            a = a.lower()
+            return next((s for s in stocks if a in (s["name"].lower(), s["id"], s.get("display", "").lower(),
+                                                     (s.get("nameEn") or "").lower())), None)
+        if cmd in ("/mute", "/unmute") and arg:
+            st = find(arg)
+            if st:
+                st["muted"] = cmd == "/mute"
+                changed = True
+                safe(send_telegram, f"{st['name']}: " + ("התראות מושתקות. המניה נשארת במעקב ובסיכומים."
+                                                          if st["muted"] else "ההתראות חזרו."))
+            continue
+        if cmd == "/alert" and arg:
+            parts = arg.split()
+            st = find(parts[0]) if parts else None
+            try:
+                side, price = parts[1], float(parts[2])
+            except (IndexError, ValueError):
+                st = None
+            if st and side in ("above", "below") and price > 0:
+                st.setdefault("alerts", []).append({"side": side, "price": price})
+                st["alerts"] = st["alerts"][-5:]
+                changed = True
+                safe(send_telegram, f"{st['name']}: התראה כשהמחיר {'יעלה מעל' if side == 'above' else 'ירד מתחת ל'}-{price:g}.")
+            continue
+        if cmd == "/alerts" and arg:
+            st = find(arg)
+            if st and st.get("alerts"):
+                st["alerts"] = []
+                changed = True
+                safe(send_telegram, f"{st['name']}: התראות המחיר נמחקו.")
+            continue
         if cmd == "/list":
             safe(send_telegram, "במעקב: " + ", ".join(s["name"] for s in stocks))
         elif cmd == "/remove" and arg:
@@ -1626,10 +1745,16 @@ def run(now=None):
             got = safe(fetch_prices, sym)
             if got and got[0]:
                 bench[sym] = {aware(t).date().isoformat(): round(c, 4) for t, c in got[0]}
+    market_mom = {}
+    for suffix, sym in BENCH.items():
+        series = [v for _, v in sorted((bench.get(sym) or {}).items())]
+        if len(series) >= 6:
+            market_mom[suffix] = round((series[-1] / series[-6] - 1) * 100, 2)
     fund = state.get("fund") or {}
     fund_budget = 4                              # company facts are refreshed once a day, a few per scan
     hist_by_id = {}
     alerts, new_events, stocks_out, prices = [], [], [], {}
+    watch_changed = False
     first_run = not state.get("seen")
 
     open_moves = {u["stockId"]: u for u in unexplained
@@ -1735,6 +1860,10 @@ def run(now=None):
         out = {k: st[k] for k in ("id", "name", "category", "status") if k in st}
         out.update(nameEn=st.get("nameEn", ""), ticker=st.get("display", ""), exchange=st.get("exchange", ""),
                    currency=st.get("currency", ""), statusNote=st.get("statusNote", ""), updatedAt=iso(now))
+        if st.get("muted"):
+            out["muted"] = True
+        if st.get("alerts"):
+            out["alerts"] = st["alerts"]
         change = momentum = sentiment = None
         if st.get("status") == "traded" and st.get("ticker"):
             got = safe(fetch_prices, st["ticker"])
@@ -1755,6 +1884,13 @@ def run(now=None):
                     out["intraday"] = [{"t": iso(t), "p": round(c / div, 2)} for t, c in intraday[-140:]]
                     out["priceAt"] = iso(intraday[-1][0])
                 prices[st["id"]] = (price, closes[-1][0])
+                live = out["intraday"][-1]["p"] if out.get("intraday") else price
+                for a in list(st.get("alerts") or []):
+                    if (a["side"] == "above" and live >= a["price"]) or (a["side"] == "below" and live <= a["price"]):
+                        st["alerts"].remove(a)
+                        watch_changed = True
+                        word = "עלתה מעל" if a["side"] == "above" else "ירדה מתחת ל"
+                        alerts.append(f"🔔 {st['name']} {word}-{a['price']:g}: המחיר עכשיו {live:g}.")
                 hist.append((st, closes))
                 hist_by_id[st["id"]] = (st["ticker"], closes)
                 if len(volumes) >= 10 and volumes[-1] > 0:
@@ -1811,16 +1947,24 @@ def run(now=None):
                         new_events.append(ev)
             elif "sentiment" in prev.get(st["id"], {}):
                 out["sentiment"] = prev[st["id"]]["sentiment"]
-            score, reasons, dominant = score_stock(st, events, change, momentum, sentiment, now, weights)
+            mkt = market_mom.get(".TA" if st.get("ticker", "").endswith(".TA") else "")
+            score, reasons, dominant = score_stock(st, events, change, momentum, sentiment, now, weights, market_pct=mkt)
+            e_in = None
+            e_date = (out.get("fund") or {}).get("earnings")
+            if e_date:
+                try:
+                    e_in = (datetime.fromisoformat(e_date).date() - now.astimezone(IL).date()).days
+                except ValueError:
+                    pass
             acc_st = accuracy_for(forecasts, st["id"])
             if acc_st is not None and acc_st < 0.5:
                 add_lesson(lessons, f"l-stock-cap-{st['id']}", now, f"הביטחון בתחזיות על {st['name']} הוגבל",
                            f"פחות ממחצית מתחזיות הכיוון על המניה פגעו ({round(acc_st * 100)}%).",
                            "עד שהרקורד ישתפר, תחזיות על המניה הזאת מוצגות בביטחון של 45% לכל היותר.", st["id"])
-            fc = make_forecast(score, reasons, acc_st, now, conf_cap)
+            fc = make_forecast(score, reasons, acc_st, now, conf_cap, e_in)
             out["forecast"] = fc
             old_dir = (prev.get(st["id"], {}).get("forecast") or {}).get("dir")
-            if old_dir in ("up", "down") and fc["dir"] in ("up", "down") and old_dir != fc["dir"]:
+            if old_dir in ("up", "down") and fc["dir"] in ("up", "down") and old_dir != fc["dir"] and not st.get("muted"):
                 alerts.append(f"{st['name']}: התחזית התהפכה, עכשיו {DIR_HE[fc['dir']]} ({fc['confidence']}%). {fc['reason']}")
             fid = f"{st['id']}-{today_il}"
             weekday = now.astimezone(IL).weekday() < 5
@@ -1831,7 +1975,7 @@ def run(now=None):
                                       "dir": fc["dir"], "confidence": fc["confidence"],
                                       "priceAt": round(prices[st["id"]][0], 2), "horizonDays": h, "outcome": None,
                                       "signal": dominant, "barDate": prices[st["id"]][1].date().isoformat()})
-            if change is not None and abs(change) >= BIG_MOVE_PCT and alerted.get(st["id"]) != today_il:
+            if change is not None and abs(change) >= BIG_MOVE_PCT and alerted.get(st["id"]) != today_il and not st.get("muted"):
                 alerted[st["id"]] = today_il
                 alerts.append(f"{st['name']}: תנועה חריגה היום, {change:+.1f}%.")
             # a sharp move nobody explained: say so, and keep digging in the next scans
@@ -1947,7 +2091,7 @@ def run(now=None):
             e.pop("expect", None)
 
     for e in new_events:
-        if e["important"]:
+        if e["important"] and not stocks_by_id.get(e["stockId"], {}).get("muted"):
             who = names.get(e["stockId"], "מאקרו")
             lean = {"up": "נוטה לעלייה", "down": "נוטה לירידה", "flat": "כיוון לא ברור"}[e["impact"]]
             lines = [f"{who}: {e.get('titleHe') or e['title']}"]
@@ -1968,18 +2112,18 @@ def run(now=None):
     message = None
     if first_run:
         message = f"מעקב המניות הופעל: {len(stocks_out)} מניות במעקב. מעכשיו יגיעו לכאן התראות וסיכומים."
-    elif alerts:
-        message = "\n\n".join(alerts[:10])
-    elif hour_il in DIGEST_HOURS and state.get("lastDigest") != digest_key:
-        lines = [f"{s['name']}: {DIR_HE[s['forecast']['dir']]} ({s['forecast']['confidence']}%)"
-                 + (f", {s['changePct']:+.1f}% היום" if "changePct" in s else "")
-                 for s in stocks_out if "forecast" in s]
-        since = [e for e in events if (now - parse_iso(e["at"])) < timedelta(hours=5)]
-        message = "סיכום מעקב מניות\n" + "\n".join(lines) + f"\nכותרות חדשות ב-5 השעות האחרונות: {len(since)}"
+    else:
+        parts_msg = alerts[:10]
+        if hour_il in DIGEST_HOURS and state.get("lastDigest") != digest_key:
+            parts_msg.append(digest(stocks_out, events, now))
+        message = "\n\n".join(parts_msg) if parts_msg else None
     if hour_il in DIGEST_HOURS:
         state["lastDigest"] = digest_key
     sent = bool(message) and (safe(send_telegram, message, default=False) or False)
 
+    if watch_changed:
+        WATCH.write_text(json.dumps(watch, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    bot = safe(bot_name, state, today_il)
     prov = llm_provider()
     model["reader"] = {"name": prov["name"] if prov else None, "callsToday": BUDGET["used"],
                        "byModel": sum(e.get("classifiedBy") == "model" for e in events),
@@ -1994,7 +2138,9 @@ def run(now=None):
     reactions["bySource"] = top_sources
     public = {"meta": {"lastRun": iso(now), "newEvents": len(new_events), "alertSent": sent,
                        "telegram": telegram_state(), "newsPaused": NEWS["paused"], "sources": sources_state,
-                       "weekly": state.get("weeklyText")},
+                       "weekly": state.get("weeklyText"), "bot": bot,
+                       "market": {"sp500_5d": market_mom.get(""), "ta125_5d": market_mom.get(".TA"),
+                                  "sp500": day_change(bench.get("^GSPC")), "ta125": day_change(bench.get("^TA125.TA"))}},
               "stocks": stocks_out, "updates": events, "forecasts": forecasts, "weights": weights, "model": model,
               "reactions": reactions, "lessons": lessons[:40]}
     private = {"unexplained": unexplained[-60:], "learnedQueries": learned, "alerted": alerted,
@@ -2004,7 +2150,7 @@ def run(now=None):
                "reactions": REACT, "scanN": scan_n, "bench": bench, "fund": fund,
                "newsPauseUntil": state.get("newsPauseUntil"), "sources": sources_state, "cik": state.get("cik"),
                "reddit": state.get("reddit"), "earn": state.get("earn"), "weeklySent": state.get("weeklySent"),
-               "weeklyText": state.get("weeklyText")}
+               "weeklyText": state.get("weeklyText"), "tgBot": state.get("tgBot")}
     # a refused key can only be fixed in GitHub's secrets, which a running job does not see: ask the loop
     # to hand over to a fresh run soon, so a corrected key takes effect within about 20 minutes
     flag = Path(os.environ.get("RESTART_FLAG", "/tmp/stock-watch-restart"))

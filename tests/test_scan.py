@@ -124,6 +124,8 @@ calls = []
 
 def fake_model(models, system, user, max_tokens=0):
     calls.append(system[:20])
+    if system is scan.DIGEST_SYSTEM:
+        return {"text": "סיכום לדוגמה שכתב המודל."}
     if system is scan.THESIS_SYSTEM:
         return {"score": 35, "summary": "ניתוח לדוגמה.", "bull": ["א"], "bear": ["ב"], "watch": ["ג"]}
     items = []
@@ -450,3 +452,28 @@ soc = [e for e in res["updates"] if e["rule"] == "social" and e["source"] == "St
 assert len(soc) == 1 and soc[0]["stockId"] == "amd" and soc[0]["dir"] == 1 and soc[0]["important"], soc
 assert next(s for s in res["stocks"] if s["id"] == "amd")["social"]["rate"] == 40.0
 print("social checks passed")
+
+
+# ---- part 7: actions from the site's buttons, price alerts, muted stocks, the model's digest ------
+import base64  # noqa: E402
+code = base64.urlsafe_b64encode("בנק לאומי".encode()).decode().rstrip("=")
+assert scan.deep_link("add_" + code) == "/add בנק לאומי"
+assert scan.deep_link("pa_amd_u_450p5") == "/alert amd above 450.5"
+assert scan.deep_link("mute_pltr") == "/mute pltr" and scan.deep_link("rm_elal") == "/remove elal"
+assert scan.deep_link("nonsense") == ""
+scan.DATA = tmp / "data9.json"
+scan.STATE = tmp / "state9.json"
+scan.STATE.write_text(json.dumps({"seen": ["x"], "scanN": 0}), encoding="utf-8")
+scan.fetch_sentiment = lambda sym: (40, 20)
+scan.bot_name = lambda state, today: "test_bot"
+scan.fetch_commands = lambda offset: [] if offset >= 2 else [(1, "/start pa_amd_u_100"), (2, "/start mute_pltr")]
+sent.clear()
+res, msg = scan.run(sat)
+wl = {s["id"]: s for s in json.loads(scan.WATCH.read_text(encoding="utf-8"))["stocks"]}
+assert wl["pltr"].get("muted") is True
+assert "AMD עלתה מעל-100" in msg, msg                       # price 106 is above 100: fires at once, and only once
+assert not wl["amd"].get("alerts"), wl["amd"]
+pub = json.loads(scan.DATA.read_text(encoding="utf-8"))
+assert pub["meta"]["bot"] == "test_bot" and next(s for s in pub["stocks"] if s["id"] == "pltr")["muted"]
+scan.fetch_commands = lambda offset: []
+print("actions checks passed")
