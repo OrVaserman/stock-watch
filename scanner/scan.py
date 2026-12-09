@@ -460,7 +460,8 @@ def fetch_news(query, lang):
 NEWS = {"fail": 0, "ok": 0, "paused": False}
 SOURCES = {}     # how each outside source answered in this run, shown on the site
 # the SEC asks automated readers to name themselves as "Name email" and refuses other formats
-SEC_UA = {"User-Agent": "OrVaserman stock-watch OrVaserman@users.noreply.github.com",
+SEC_UA = {"User-Agent": "OrVaserman stock-watch " + (os.environ.get("SEC_CONTACT_EMAIL", "").strip()
+                                                     or "OrVaserman@users.noreply.github.com"),
           "Accept-Encoding": "gzip, deflate"}
 REDDIT_UA = {"User-Agent": "linux:stock-watch:1.0 (personal stock tracker)"}
 FORM8K = {   # 8-K item: (kind, Hebrew label, direction, weight)
