@@ -55,7 +55,7 @@ MIN_SAMPLES = 8           # forecasts of one signal type needed before its weigh
 # Without a key, or when the call fails, the keyword rules below take over.
 LLM_PROVIDERS = [
     {"env": "GEMINI_API_KEY", "name": "Gemini", "base": "https://generativelanguage.googleapis.com/v1beta/openai",
-     "fast": ["flash-lite", "flash"], "strong": ["flash", "flash-lite"]},
+     "fast": ["flash-lite", "flash", "gemma-3-27b"], "strong": ["flash", "flash-lite", "gemma-3-27b"]},
     {"env": "GROQ_API_KEY", "name": "Groq", "base": "https://api.groq.com/openai/v1",
      "fast": ["instant", "8b", "llama"], "strong": ["versatile", "70b", "llama"]},
     {"env": "LLM_API_KEY", "name": "custom", "base": os.environ.get("LLM_BASE_URL", ""), "fast": [""], "strong": [""]},
@@ -64,13 +64,14 @@ LLM_SKIP = ("embed", "tts", "image", "audio", "live", "vision", "guard", "whispe
             "robotics", "computer", "speech", "translate", "learnlm", "omni", "decision")
 LLM = {}                     # provider and model names chosen for this run (kept in state.json for the day)
 # used when the provider's model list cannot be read; "-latest" names follow the provider's current model
-DEFAULT_MODELS = {"Gemini": {"fast": ["gemini-flash-lite-latest", "gemini-flash-latest", "gemini-2.5-flash-lite"],
-                             "strong": ["gemini-flash-latest", "gemini-2.5-flash", "gemini-flash-lite-latest"]},
+# Gemma has a much larger free daily allowance than Flash, so it is the fallback when Flash runs out
+DEFAULT_MODELS = {"Gemini": {"fast": ["gemini-flash-lite-latest", "gemini-flash-latest", "gemma-3-27b-it"],
+                             "strong": ["gemini-flash-latest", "gemini-flash-lite-latest", "gemma-3-27b-it"]},
                   "Groq": {"fast": ["llama-3.1-8b-instant", "llama-3.3-70b-versatile"],
                            "strong": ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"]}}
 TRANSLATE_PER_RUN = 40       # headlines translated per scan by the free translation service when no model did it
 CLASSIFY_MODELS, THESIS_MODELS = "fast", "strong"
-CLASSIFY_BATCH = 12          # headlines per model call (each now carries a translation and an explanation)
+CLASSIFY_BATCH = 16          # headlines per model call (each now carries a translation and an explanation)
 CLASSIFY_MAX_CALLS = 3       # per run
 THESIS_MAX_PER_RUN = 8
 CLAUDE_THESIS_DAYS = 3       # a thesis written by Claude is kept this long before the free model may replace it
@@ -806,17 +807,22 @@ def choose_models(provider, kind):
     for m in fallback:          # the "-latest" names as a last resort, even when the list was read
         if m not in out:
             out.append(m)
-    return out[:5]
+    return out[:6]
 
 
 def ask_gemini_native(model, system, user, max_tokens):
     """Gemini's own API, which accepts every kind of Gemini key in the x-goog-api-key header."""
-    r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent", timeout=90,
+    if model.startswith("gemma"):
+        body = {"contents": [{"role": "user", "parts": [{"text": system + "\n\n" + user}]}],
+                "generationConfig": {"temperature": 0.1, "maxOutputTokens": max_tokens}}
+    else:
+        body = {"systemInstruction": {"parts": [{"text": system}]},
+                "contents": [{"role": "user", "parts": [{"text": user}]}],
+                "generationConfig": {"temperature": 0.1, "maxOutputTokens": max_tokens,
+                                     "responseMimeType": "application/json"}}
+    r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent", timeout=120,
                       headers={"x-goog-api-key": secret("GEMINI_API_KEY"), "Content-Type": "application/json"},
-                      json={"systemInstruction": {"parts": [{"text": system}]},
-                            "contents": [{"role": "user", "parts": [{"text": user}]}],
-                            "generationConfig": {"temperature": 0.1, "maxOutputTokens": max_tokens,
-                                                 "responseMimeType": "application/json"}})
+                      json=body)
     return r
 
 
@@ -835,7 +841,7 @@ def ask_model(kind, system, user, max_tokens=3000):
         for attempt in (1, 2):
             r = None
             try:
-                native = provider["name"] == "Gemini" and LLM.get("native")
+                native = provider["name"] == "Gemini" and (LLM.get("native") or model.startswith("gemma"))
                 if native:
                     r = ask_gemini_native(model, system, user, max_tokens)
                 else:
@@ -851,9 +857,13 @@ def ask_model(kind, system, user, max_tokens=3000):
                         native = True
                         r = ask_gemini_native(model, system, user, max_tokens)
                 if r.status_code == 429 and ("per day" in r.text.lower() or "perday" in r.text.lower()):
-                    LLM["exhausted"] = True    # the daily free allowance is used up: rules until tomorrow
-                    LLM["error"] = "המכסה היומית החינמית של המודל נגמרה. עד מחר הסיווג לפי מילות מפתח."
-                    return None
+                    LLM[kind] = [m for m in LLM[kind] if m != model]   # this model's free day is used up
+                    LLM["error"] = f"{model}: המכסה היומית החינמית נגמרה, עוברים למודל הבא."
+                    if not LLM[kind]:
+                        LLM["exhausted"] = True
+                        LLM["error"] = "המכסה היומית החינמית של כל המודלים נגמרה. עד מחר הסיווג לפי מילות מפתח."
+                        return None
+                    break
                 if r.status_code == 429 and attempt == 1:
                     time.sleep(15)            # per-minute limit: wait once, then move on
                     continue
@@ -924,7 +934,7 @@ def refine_with_model(candidates, stocks_by_id):
                             "sector": st.get("category", "macro"), "status": st.get("status", ""),
                             "headline": e["title"], "source": e["source"]})
         calls += 1
-        got = ask_model(CLASSIFY_MODELS, CLASSIFY_SYSTEM, json.dumps(payload, ensure_ascii=False), max_tokens=6000)
+        got = ask_model(CLASSIFY_MODELS, CLASSIFY_SYSTEM, json.dumps(payload, ensure_ascii=False), max_tokens=8000)
         if not got:
             break   # model unavailable: the remaining headlines keep their keyword classification
         for item in got.get("items", []):
@@ -1601,7 +1611,10 @@ def run(now=None):
     BUDGET["used"] = (state.get("modelCalls") or {}).get(today_il, 0)
     LLM.clear()
     if (state.get("llm") or {}).get("day") == today_il:
-        LLM.update({k: v for k, v in state["llm"].items() if k not in ("day", "badKey") and v not in ([], None)})
+        if state["llm"].get("v") == 2:        # model lists chosen by an older version are chosen again
+            LLM.update({k: v for k, v in state["llm"].items()
+                        if k not in ("day", "badKey", "exhausted") and v not in ([], None)})
+    LLM["v"] = 2
     REACT.clear()
     REACT.update(state.get("reactions") or {})
     scan_n = int(state.get("scanN", 0)) + 1
@@ -1634,7 +1647,7 @@ def run(now=None):
     new_events = refine_with_model(new_events, stocks_by_id)
     # headlines stored before the model was available are re-read by it, a batch per scan,
     # so their translation and explanation come from the model too
-    if llm_ready() and not LLM.get("exhausted") and not LLM.get("badKey"):
+    if llm_ready() and full and not LLM.get("exhausted") and not LLM.get("badKey"):
         old = [e for e in events if e.get("classifiedBy") == "rules" and (now - parse_iso(e["at"])) < timedelta(days=3)]
         batch = sorted(old, key=lambda e: e["at"], reverse=True)[:CLASSIFY_BATCH]
         if batch:
