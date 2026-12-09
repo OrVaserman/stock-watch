@@ -106,6 +106,12 @@ header.top h1{font:800 24px/1.1 var(--display)}
 .c-sub{font-size:13px;color:var(--mute)}
 .c-price{text-align:end;flex:none}
 .c-price .big{font-weight:700;font-size:19px;line-height:1.2;display:block}
+.mv2{display:grid;grid-template-columns:auto auto;gap:4px;margin-top:4px;justify-content:end}
+.mv2 .cell{display:flex;flex-direction:column;align-items:center;gap:1px;border-radius:10px;padding:3px 8px;background:var(--flatbg);min-width:64px}
+.mv2 .cell.up{background:var(--upbg);color:var(--up)}.mv2 .cell.down{background:var(--downbg);color:var(--down)}
+.mv2 .cell small{font-size:10.5px;font-weight:500;opacity:.85;white-space:nowrap}
+.mv2 .cell b{font-size:13.5px;font-weight:700}
+.mv2.big{gap:6px}.mv2.big .cell{padding:5px 12px;min-width:84px}.mv2.big .cell b{font-size:16px}.mv2.big .cell small{font-size:11.5px}
 .pill{display:inline-flex;align-items:center;gap:4px;border-radius:999px;padding:2px 9px;font-size:13px;font-weight:500;background:var(--flatbg)}
 .pill.up{background:var(--upbg);color:var(--up)}.pill.down{background:var(--downbg);color:var(--down)}.pill.warn{background:var(--warnbg);color:var(--warn)}
 .c-bot{display:flex;align-items:center;justify-content:space-between;gap:10px}
@@ -144,6 +150,7 @@ svg.spark{width:96px;height:30px;flex:none}
         <option value="conf">לפי ביטחון בתחזית</option>
         <option value="score">לפי ציון ארוך טווח</option>
         <option value="news">לפי חדשות ב-24 שעות</option>
+        <option value="now">לפי תנועה עכשיו</option>
       </select>
     </div>
     <div class="chips" id="cats"></div>
@@ -407,6 +414,18 @@ function liveOf(s){var l=LIVE.st[s.id];return l&&Date.now()-l.t<5*6e4?l:null}
 function px(s){var l=liveOf(s);if(!l)return {price:s.price,chg:s.changePct,live:false};
   var prev=isNum(s.price)&&isNum(s.changePct)?s.price/(1+s.changePct/100):null;
   return {price:l.p,chg:prev?(l.p/prev-1)*100:s.changePct,live:Date.now()-l.t<9e4}}
+function shortMove(s){var l=liveOf(s);
+  if(l&&l.pts&&l.pts.length){var now=l.t,base=null;for(var i=l.pts.length-1;i>=0;i--){var t=new Date(l.pts[i].t).getTime();if(now-t>=15*6e4){base=l.pts[i];break}base=l.pts[i]}
+    var mins=Math.max(1,Math.round((now-new Date(base.t).getTime())/6e4));if(base.p>0&&base!==l.pts[l.pts.length-1])return {pct:(l.p/base.p-1)*100,mins:mins,live:true}}
+  var I=pts(s.intraday);if(I.length<3)return null;var last=I[I.length-1],lt=new Date(last.t).getTime(),b=null;
+  for(var j=I.length-2;j>=0;j--){var tj=new Date(I[j].t).getTime();if(new Date(I[j].t).toDateString()!==new Date(lt).toDateString())break;b=I[j];if(lt-tj>=30*6e4)break}
+  if(!b||!(b.p>0))return null;return {pct:(last.p/b.p-1)*100,mins:Math.round((lt-new Date(b.t).getTime())/6e4),live:false,at:last.t}}
+function mvCell(label,pct,sub){var c=el("span","cell "+(pct>0.05?"up":pct<-0.05?"down":"")),b=el("b","num",(pct>0.05?"▲ ":pct<-0.05?"▼ ":"")+fmtPct(pct));
+  c.appendChild(el("small",null,label));c.appendChild(b);if(sub)c.title=sub;return c}
+function moves(s,big){var v=px(s),m=shortMove(s),box=el("div","mv2"+(big?" big":""));
+  if(m)box.appendChild(mvCell(m.live?"עכשיו · "+m.mins+" דק׳":(Date.now()-new Date(m.at).getTime()>90*6e4?"סוף המסחר · ":"אחרונות · ")+m.mins+" דק׳",m.pct,m.live?"תנועה ב-"+m.mins+" הדקות האחרונות, מעסקאות חיות":"תנועה ב-"+m.mins+" הדקות האחרונות שנסרקו (בעיכוב)"));
+  if(isNum(v.chg))box.appendChild(mvCell("היום",v.chg,"שינוי מאז סגירת יום המסחר הקודם"));
+  return box.firstChild?box:null}
 function intr(s){var I=pts(s.intraday),l=LIVE.st[s.id];if(!l||!l.pts.length)return I;
   var last=I.length?new Date(I[I.length-1].t).getTime():0;return I.concat(l.pts.filter(function(p){return new Date(p.t).getTime()>last}))}
 function spark(s){var P=intr(s);if(P.length<2)P=pts(s.history);if(P.length<2)return null;
@@ -469,6 +488,7 @@ function renderCats(){var box=clear($("cats")),seen={all:1,fav:1},list=[["all","
 function sortFn(){var k=S.sort;
   if(k==="change")return function(a,b){return (isNum(b.changePct)?b.changePct:-1e9)-(isNum(a.changePct)?a.changePct:-1e9)};
   if(k==="conf")return function(a,b){var x=function(s){return s.forecast&&s.forecast.dir&&s.forecast.dir!=="flat"&&isNum(s.forecast.confidence)?s.forecast.confidence:-1};return x(b)-x(a)};
+  if(k==="now"){var nm=function(s){var m=shortMove(s);return m?m.pct:-1e9};return function(a,b){return nm(b)-nm(a)}}
   if(k==="news"){var lim=Date.now()-864e5,cnt=function(s){return S.updates.filter(function(u){var d=dt(u.at);return u.stockId===s.id&&d&&d>lim}).length};return function(a,b){return cnt(b)-cnt(a)}}
   if(k==="score")return function(a,b){var x=function(s){return s.thesis&&isNum(s.thesis.score)?s.thesis.score:-1e9};return x(b)-x(a)};
   return function(a,b){return String(a.name||"").localeCompare(String(b.name||""),"he")}}
@@ -496,7 +516,7 @@ function stockCard(s){var f=s.forecast,d=f&&f.dir?dirOf(f.dir):"flat",b=el("butt
 function paintPrice(s,r){clear(r);var v=px(s);
   if(isNum(v.price)){var big=el("span","big num",fmtPrice({price:v.price,currency:s.currency}));
     if(v.live){var ld=el("span","livedot");ld.title="מחיר חי";var w=el("span");w.style.display="block";add(w,ld,big);big.style.display="inline";r.appendChild(w)}else r.appendChild(big);
-    if(isNum(v.chg))r.appendChild(chg(v.chg))}
+    var mv=moves(s,false);if(mv)r.appendChild(mv)}
   else r.appendChild(el("span","pill warn",STATUS[s.status]||"אין מחיר עדיין"))}
 function renderToday(){var p=clear($("todayPanel")),lim=Date.now()-864e5;
   var L=stories(S.updates.filter(function(u){var d=dt(u.at);return liveUpdate(u)&&d&&d>lim&&(u.important||(u.weight||1)>=3)})).slice(0,4);
@@ -540,7 +560,7 @@ function renderFeed(){var box=clear($("feedList")),last="";
 function paintHead(s){var r=S.headPrice;if(!r)return;clear(r);var v=px(s);
   if(isNum(v.price)){var d=el("div","dprice num",fmtPrice({price:v.price,currency:s.currency}));r.appendChild(d);
     var w=el("div");w.style.textAlign="end";if(v.live){var lp=el("span","livepill");lp.appendChild(el("i"));lp.appendChild(document.createTextNode("חי · "+Math.max(0,Math.round((Date.now()-liveOf(s).t)/1000))+" שנ׳"));w.appendChild(lp);w.appendChild(document.createTextNode(" "))}
-    else if(s.currency==="ILS")w.appendChild(el("span","note","בעיכוב של כ-20 דק׳ "));if(isNum(v.chg))w.appendChild(chg(v.chg));r.appendChild(w)}
+    else if(s.currency==="ILS")w.appendChild(el("span","note","בעיכוב של כ-20 דק׳ "));r.appendChild(w);var mv=moves(s,true);if(mv)r.appendChild(mv)}
   else r.appendChild(el("span","pill warn",STATUS[s.status]||"אין מחיר"))}
 function ranges(s){var H=pts(s.history),I=intr(s),o=[];
   if(I.length>=2){var last=new Date(I[I.length-1].t).toDateString(),day=I.filter(function(p){return new Date(p.t).toDateString()===last});
