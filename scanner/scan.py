@@ -1013,6 +1013,9 @@ def run(now=None):
         state["lastDigest"] = digest_key
     sent = bool(message) and (safe(send_telegram, message, default=False) or False)
 
+    prov = llm_provider()
+    model["reader"] = {"name": prov["name"] if prov else None, "callsToday": BUDGET["used"],
+                       "byModel": sum(e.get("classifiedBy") == "model" for e in events)}
     public = {"meta": {"lastRun": iso(now), "newEvents": len(new_events), "alertSent": sent},
               "stocks": stocks_out, "updates": events, "forecasts": forecasts, "weights": weights, "model": model,
               "lessons": lessons[:40]}
