@@ -944,6 +944,7 @@ def refine_with_model(candidates, stocks_by_id):
             he = str(item.get("he") or "").strip()
             if he and HEB_RE.search(he):
                 e["titleHe"] = he[:300]
+                e.pop("heBy", None)
             if item.get("effect"):
                 e["effect"] = str(item["effect"])[:300]
             try:
@@ -1631,6 +1632,15 @@ def run(now=None):
     seen = (seen + [e["id"] for e in new_events])[-4000:]   # remember rejected headlines too
     stocks_by_id = {s["id"]: s for s in watch["stocks"]}
     new_events = refine_with_model(new_events, stocks_by_id)
+    # headlines stored before the model was available are re-read by it, a batch per scan,
+    # so their translation and explanation come from the model too
+    if llm_ready() and not LLM.get("exhausted") and not LLM.get("badKey"):
+        old = [e for e in events if e.get("classifiedBy") == "rules" and (now - parse_iso(e["at"])) < timedelta(days=3)]
+        batch = sorted(old, key=lambda e: e["at"], reverse=True)[:CLASSIFY_BATCH]
+        if batch:
+            keep = {e["id"] for e in refine_with_model(batch, stocks_by_id)}
+            done = {e["id"] for e in batch if e.get("classifiedBy") == "model"}
+            events = [e for e in events if e["id"] not in done or e["id"] in keep]
     SOURCES.clear()
     traded = [st for st in watch["stocks"] if st.get("status") == "traded" and st.get("ticker")]
     us = [st for st in traded if "." not in st["ticker"]]
