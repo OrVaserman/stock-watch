@@ -1014,11 +1014,15 @@ def daily_thesis(watch_stocks, stocks_out, events, forecasts, analysis, now):
     return changed
 
 
+LAST_ERROR = {}
+
+
 def safe(fn, *args, default=None):
     try:
         return fn(*args)
     except Exception as exc:  # one broken source must not stop the scan
         print(f"[warn] {fn.__name__}{args}: {exc}")
+        LAST_ERROR[fn.__name__] = f"{type(exc).__name__}: {exc}"[:160]
         return default
 
 
@@ -1640,10 +1644,13 @@ def run(now=None):
                     ok += 1
                     new_events += found
         SOURCES["sec"] = "ok" if ok else "error"
+        if not ok:
+            SOURCES["secError"] = LAST_ERROR.get("sec_events") or LAST_ERROR.get("sec_ciks") or "no company numbers"
         state["cik"] = cik
         maya = safe(fetch_maya, now)
         if maya is None:
             SOURCES.setdefault("maya", "error")
+            SOURCES["mayaError"] = LAST_ERROR.get("fetch_maya", "")
         else:
             new_events += maya_events(maya, traded, known, now)
         terms = []
