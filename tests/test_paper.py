@@ -85,7 +85,18 @@ def main():
     eq1 = paper.equity(state["strategies"]["longshort"], {"amd": {"p": 85}}, 3.6)
     assert eq1 > eq0
 
+    # the evidence strategy takes every directional call, even a hesitant one, and only it feeds the per-stock record
+    d5 = d4 + timedelta(days=1)
+    f5 = f4 + [fc("amd", "up", 45, d5)]
+    t7 = d5 + timedelta(hours=8)
+    state, _ = paper.step(state, STOCKS, f5, {"amd": q(91, t7, "USD")}, 3.6, t7, avoid=["amd"])
+    assert state["strategies"]["every"]["pos"]["amd"]["qty"] > 0, "evidence strategy ignores the avoid list"
+    assert "amd" not in state["strategies"]["follow"]["pos"], "45% is under the bar and amd is avoided"
+
     s = paper.summary(state, {x["id"]: x["name"] for x in STOCKS})
+    ev = [t for t in state["trades"] if t["strategy"] == "every" and t["stockId"] == "amd"]
+    assert s["byStock"]["amd"]["n"] == len(ev), "per-stock record counts each call once"
+    assert 0 < s["feeHurdle"]["cheap"]["USD"] < s["feeHurdle"]["bank"]["USD"]
     assert not s["judging"] and s["days"] >= 3
     for k in paper.STRATEGIES:
         v = s["strategies"][k]

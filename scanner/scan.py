@@ -2108,8 +2108,8 @@ def improvement_report(kpis, lessons, paper_sum, now):
     def delta(key):
         if not prev or prev.get(key) is None or today.get(key) is None:
             return ""
-        d = today[key] - prev[key]
-        return f" ({'+' if d >= 0 else ''}{d})" if d else " (ללא שינוי)"
+        d = round(today[key] - prev[key], 1)
+        return f" ({'+' if d > 0 else ''}{d:g})" if d else " (ללא שינוי)"
 
     out = [f"📈 <b>שיפור יומי · {now.astimezone(IL):%d.%m}</b>"]
     if today.get("n"):
@@ -2132,6 +2132,9 @@ def improvement_report(kpis, lessons, paper_sum, now):
         best = max((k for k in st if k != "hold"), key=lambda k: st[k]["retBank"])
         out.append(f"• תיק דמה (אחרי עמלות בנק): {st[best]['name']} {pct(st[best]['retBank'])}, "
                    f"קנה והחזק {pct(st['hold']['retBank'])}, {paper_sum['days']} ימי מסחר")
+        fh = paper_sum.get("feeHurdle", {}).get("bank")
+        if fh:
+            out.append(f"  עלות קנייה ומכירה בבנק על פוזיציה של 10,000 ₪: כ-{fh['ILS']}% בת\"א, כ-{fh['USD']}% בארה\"ב")
         if not paper_sum["judging"]:
             out.append(f"  עוד מוקדם לשפוט: צריך {paper_sum['needDays']} ימי מסחר ו-{paper_sum['needTrades']} עסקאות סגורות")
     new = [l for l in lessons if l["at"][:10] == now.date().isoformat()]
@@ -2152,13 +2155,14 @@ def paper_lessons(paper_sum, lessons, avoid, now):
     for sid, b in (paper_sum or {}).get("byStock", {}).items():
         if b["n"] < 8:
             continue
-        bad = b["avgNet"] < 0 and b["winRate"] < 40
+        bad = b["avgGross"] < 0 and b["avgNet"] < 0 and b["winRate"] < 40     # losing before costs too: the calls are wrong
         good = b["avgNet"] > 0 and b["winRate"] >= 55
         if bad and sid not in avoid:
             avoid.append(sid)
             add_lesson(lessons, f"l-paper-avoid-{sid}-{b['n']}", now, f"תיק הדמה מפסיק לסחור {b_(b['name'])}",
-                       f"{b['n']} עסקאות לפי התחזיות: {b['winRate']}% רווחיות, ממוצע {b['avgNet']:+.2f}% אחרי עמלות.",
-                       "עד שהתחזיות למניה ישתפרו, הסימולציה לא קונה אותה. התחזיות עצמן ממשיכות להיבדק.",
+                       f"{b['n']} תחזיות כיוון שנסחרו בסימולציה: {b['winRate']}% רווחיות, ממוצע {b['avgGross']:+.2f}% "
+                       f"לפני עמלות ו-{b['avgNet']:+.2f}% אחרי עמלות של ברוקר זול.",
+                       "עד שהתחזיות למניה ישתפרו, האסטרטגיות לא סוחרות בה. אסטרטגיית הראיות ממשיכה, כדי לראות מתי זה משתנה.",
                        stock_id=sid, sig=2, cat="trading")
         elif good and sid in avoid:
             avoid.remove(sid)
@@ -2559,12 +2563,13 @@ def run(now=None):
     # paper trading on the recorded forecasts: a simulation, no broker, no real money
     names = {st["id"]: st["name"] for st in watch["stocks"]}
     avoid = list(state.get("paperAvoid") or [])
-    paper_state, _closed = paper.step(state.get("paper"), [
+    stepped = safe(paper.step, state.get("paper"), [
         {"id": st["id"], "name": st["name"], "traded": st.get("status") == "traded" and bool(st.get("ticker"))}
         for st in watch["stocks"]], forecasts, quotes, fx, now, avoid)
-    paper_sum = paper.summary(paper_state, names)
+    paper_state = stepped[0] if stepped else state.get("paper")
+    paper_sum = safe(paper.summary, paper_state, names)
     if paper_sum:
-        paper_sum["avoid"] = paper_lessons(paper_sum, lessons, avoid, now)
+        paper_sum["avoid"] = safe(paper_lessons, paper_sum, lessons, avoid, now, default=avoid)
 
     # full written analysis per company, refreshed once a day (or supplied by Claude in analysis.json)
     if daily_thesis(watch["stocks"], stocks_out, events, forecasts, analysis, now):
@@ -2695,7 +2700,8 @@ def run(now=None):
 
     search_info = search_summary(state, ai_terms, learned, now)
     kpis = [k for k in (state.get("kpi") or []) if k.get("date") != today_il]
-    kpis = (kpis + [kpi_snapshot(forecasts, search_info, paper_sum, lessons, model, now)])[-90:]
+    snap = safe(kpi_snapshot, forecasts, search_info, paper_sum, lessons, model, now)
+    kpis = (kpis + ([snap] if snap else []))[-90:]
     digest_key = f"{today_il}-{hour_il}"
     message = None
     if first_run:
@@ -2704,8 +2710,10 @@ def run(now=None):
         parts_msg = alerts[:10]
         if hour_il in DIGEST_HOURS and state.get("lastDigest") != digest_key:
             parts_msg.append(digest(stocks_out, events, now))
-            if hour_il == DIGEST_HOURS[-1]:            # the evening digest carries the day's improvement report
-                parts_msg.append(improvement_report(kpis, lessons, paper_sum, now))
+            if hour_il == DIGEST_HOURS[-1] and kpis:   # the evening digest carries the day's improvement report
+                report = safe(improvement_report, kpis, lessons, paper_sum, now)
+                if report:
+                    parts_msg.append(report)
     message = "\n\n".join(parts_msg) if parts_msg else None
     if hour_il in DIGEST_HOURS:
         state["lastDigest"] = digest_key

@@ -244,7 +244,8 @@ svg.spark{width:96px;height:30px;flex:none}
 .strat .sw{display:inline-block;width:10px;height:10px;border-radius:3px;margin-inline-end:6px;vertical-align:middle}
 .ptab{width:100%;border-collapse:collapse;font-size:14px}
 .ptab th{font-weight:500;color:var(--mute);text-align:start;padding:4px 6px;border-bottom:1px solid var(--line)}
-.ptab td{padding:6px;border-bottom:1px solid var(--line)}
+.ptab td{padding:6px;border-bottom:1px solid var(--line);overflow-wrap:normal;word-break:normal}
+.ptab th,.ptab td:not(:last-child){white-space:nowrap}
 .ptab td.n{text-align:end;direction:ltr;unicode-bidi:isolate;white-space:nowrap}
 .kgrid b.num{direction:ltr;unicode-bidi:isolate;text-align:end}
 .legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:13px;color:var(--mute)}
@@ -813,7 +814,7 @@ function renderLearn(){var R=resolved(),all=rate(R),p=clear($("accPanel"));
     Object.keys(E).forEach(function(k){var e=E[k],row=el("div","fh");add(row,el("span",null,EN[k]||k),el("span","num mute",(e.items||0)+" כותרות נבדקו"),el("span","num",(e.new||0)+" חדשות"));SP.appendChild(row)});
     if(isNum(SR.lagMedian))SP.appendChild(el("p",null,"זמן גילוי חציוני: "+fmtNum(SR.lagMedian,1)+" שעות מהפרסום"+(isNum(SR.lagImportant)?", ובידיעות חשובות "+fmtNum(SR.lagImportant,1)+" שעות":"")+" ("+SR.lagN+" ידיעות)."));
     SP.appendChild(el("p","note",(SR.aiQueries||0)+" חיפושים ו-"+(SR.aiAliases||0)+" שמות נוספים (מוצרים, חברות בנות, מנהלים) הוצעו על ידי Gemini ונסרקים. "+(SR.promoted||0)+" חיפושים קודמו לסריקה הקבועה אחרי שתפסו ידיעה שהתפספסה. חיפוש שלא מוצא כלום 30 פעמים רץ לעיתים רחוקות יותר."))}
-  var ls=clear($("lessons")),LF=S.lf||"all",CAT_L={miss:"החטאה",search:"חיפוש",weights:"משקלים",tuning:"כוונון",reaction:"תגובת שוק",calibration:"ביטחון"};
+  var ls=clear($("lessons")),LF=S.lf||"all",CAT_L={miss:"החטאה",search:"חיפוש",weights:"משקלים",tuning:"כוונון",trading:"מסחר דמה",reaction:"תגובת שוק",calibration:"ביטחון"};
   ls.appendChild(el("h3",null,"לקחים שהבוט הפיק"));
   var fl=el("div","chips");[["all","הכול"],["sig","משמעותיים"],["miss","החטאות"],["search","חיפוש"]].forEach(function(c){var b=el("button","chip",c[1]);b.type="button";b.setAttribute("aria-pressed",String(LF===c[0]));b.addEventListener("click",function(){S.lf=c[0];renderLearn()});fl.appendChild(b)});ls.appendChild(fl);
   var LL=S.lessons.filter(function(x){return LF==="all"||(LF==="sig"?(x.sig||1)>=2:x.cat===LF)});
@@ -886,7 +887,7 @@ function request(name){if(!S.db&&S.mode==="static"){var n0=String(name||"").trim
   S.db.collection("requests").add({query:n,at:new Date().toISOString(),status:"pending"}).catch(oops)}
 
 /* ---------- paper portfolio and daily improvement ---------- */
-var SCOL={follow:"var(--accent)",confident:"#8a4fd8",longshort:"#d8731f",hold:"var(--mute)"};
+var SCOL={every:"#1f9fb8",follow:"var(--accent)",confident:"#8a4fd8",longshort:"#d8731f",hold:"var(--mute)"};
 function mchart(series,fmt){var NS="http://www.w3.org/2000/svg",svg=document.createElementNS(NS,"svg"),W=320,H=150,pd=8;
   svg.setAttribute("class","mchart");svg.setAttribute("viewBox","0 0 "+W+" "+H);svg.setAttribute("preserveAspectRatio","none");svg.setAttribute("role","img");
   var all=[],n=0;series.forEach(function(s){s.pts.forEach(function(v){all.push(v)});n=Math.max(n,s.pts.length)});
@@ -912,8 +913,9 @@ function renderPaper(){var K=S.kpi||[],kp=clear($("kpiPanel")),last=K[K.length-1
       kp.appendChild(mchart(ser,{f:function(v){return v+"%"}}));kp.appendChild(legend(ser))}}
   var P=S.paper,pp=clear($("paperPanel"));pp.appendChild(el("h3",null,"תיק דמה: האם היה אפשר להרוויח מהתחזיות"));
   if(!P||!P.strategies){pp.appendChild(el("p",null,"הסימולציה תתחיל בסריקה הבאה."));["paperPos","paperTrades","paperStocks"].forEach(function(i){$(i).hidden=true});return}
+  var FH=P.feeHurdle&&P.feeHurdle.bank;if(FH)pp.appendChild(el("p","note","עמלות הן חלק גדול מהסיפור: קנייה ומכירה בבנק על 10,000 ₪ עולות בערך "+FH.ILS+"% בת\"א ו-"+FH.USD+"% בארה\"ב (כולל המרת דולר). אלה הנחות, לא מחירון אמיתי."));
   pp.appendChild(el("p","note","התחיל ב-"+fmtTime(P.start)+" · "+P.days+" ימי מסחר"+(P.fx?" · דולר "+fmtNum(P.fx,3)+" ₪":"")+(P.judging?"":" · עוד מוקדם לשפוט: צריך "+P.needDays+" ימי מסחר ו-"+P.needTrades+" עסקאות סגורות")));
-  var keys=["follow","confident","longshort","hold"].filter(function(k){return P.strategies[k]}),ser=keys.map(function(k){var st=P.strategies[k];return{name:st.name,col:SCOL[k],dash:k==="hold"?"5 4":null,pts:(st.history||[]).map(function(h){return(h.v/1000-100)})}});
+  var keys=["every","follow","confident","longshort","hold"].filter(function(k){return P.strategies[k]}),ser=keys.map(function(k){var st=P.strategies[k];return{name:st.name,col:SCOL[k],dash:k==="hold"?"5 4":null,pts:(st.history||[]).map(function(h){return(h.v/1000-100)})}});
   if(ser.some(function(s){return s.pts.length>=2})){pp.appendChild(mchart(ser,{base:0,f:function(v){return v.toFixed(2)+"%"}}));pp.appendChild(legend(ser));pp.appendChild(el("p","note","תשואה מצטברת לפני עמלות. הקו המקווקו הוא קנה והחזק."))}
   keys.forEach(function(k){var st=P.strategies[k],r=el("div","strat"),nm=el("b"),sw=el("span","sw");sw.style.background=SCOL[k];add(nm,sw,document.createTextNode(st.name));
     var v=el("span","v num "+(st.retBank>0?"c-up":st.retBank<0?"c-down":""),fmtPct(st.retBank));
@@ -923,9 +925,9 @@ function renderPaper(){var K=S.kpi||[],kp=clear($("kpiPanel")),last=K[K.length-1
     pos.forEach(function(a){var x=a[1],tr=el("tr");add(tr,el("td",null,a[0]),el("td",null,x.name),el("td",null,x.side==="long"?"קנייה":"מכירה בחסר"),el("td","n "+(x.pnl>0?"c-up":x.pnl<0?"c-down":""),fmtPct(x.pnl)));t.appendChild(tr)});PP.appendChild(t)}
   var TR=clear($("paperTrades")),rc=P.recent||[];TR.hidden=!rc.length;if(rc.length){TR.appendChild(el("h3",null,"עסקאות אחרונות"));var t2=el("table","ptab"),h2=el("tr");["מניה","אסטרטגיה","נטו (בנק)","סיבה"].forEach(function(x){h2.appendChild(el("th",null,x))});t2.appendChild(h2);
     rc.forEach(function(x){var tr=el("tr");add(tr,el("td",null,x.name),el("td",null,x.strategyName),el("td","n "+(x.net_bank>0?"c-up":"c-down"),fmtPct(x.net_bank)),el("td","mute",x.why||""));t2.appendChild(tr)});TR.appendChild(t2)}
-  var BS=clear($("paperStocks")),bk=Object.keys(P.byStock||{});BS.hidden=!bk.length;if(bk.length){BS.appendChild(el("h3",null,"איפה התחזיות הרוויחו ואיפה הפסידו"));BS.appendChild(el("p","note","לפי עסקאות שנסגרו באסטרטגיות שעוקבות אחרי התחזיות, אחרי עמלות בנק. מעט עסקאות עדיין לא אומרות הרבה."));
-    var t3=el("table","ptab"),h3=el("tr");["מניה","עסקאות","רווחיות","ממוצע נטו"].forEach(function(x){h3.appendChild(el("th",null,x))});t3.appendChild(h3);
-    bk.sort(function(a,b){return P.byStock[b].avgNet-P.byStock[a].avgNet}).forEach(function(k){var x=P.byStock[k],tr=el("tr");add(tr,el("td",null,x.name+((P.avoid||[]).indexOf(k)>=0?" · הוצאה":"")),el("td","n",x.n),el("td","n",x.winRate+"%"),el("td","n "+(x.avgNet>0?"c-up":"c-down"),fmtPct(x.avgNet)));t3.appendChild(tr)});BS.appendChild(t3)}}
+  var BS=clear($("paperStocks")),bk=Object.keys(P.byStock||{});BS.hidden=!bk.length;if(bk.length){BS.appendChild(el("h3",null,"איפה התחזיות הרוויחו ואיפה הפסידו"));BS.appendChild(el("p","note","לפי אסטרטגיית \"כל תחזית כיוון\": עסקה אחת לכל תחזית. לפני עמלות ואחרי עמלות של ברוקר זול. מעט עסקאות עדיין לא אומרות הרבה."));
+    var t3=el("table","ptab"),h3=el("tr");["מניה","עסקאות","רווחיות","לפני עמלות","נטו"].forEach(function(x){h3.appendChild(el("th",null,x))});t3.appendChild(h3);
+    bk.sort(function(a,b){return P.byStock[b].avgNet-P.byStock[a].avgNet}).forEach(function(k){var x=P.byStock[k],tr=el("tr");add(tr,el("td",null,x.name+((P.avoid||[]).indexOf(k)>=0?" · הוצאה":"")),el("td","n",x.n),el("td","n",x.winRate+"%"),el("td","n "+(x.avgGross>0?"c-up":"c-down"),fmtPct(x.avgGross)),el("td","n "+(x.avgNet>0?"c-up":"c-down"),fmtPct(x.avgNet)));t3.appendChild(tr)});BS.appendChild(t3)}}
 
 /* ---------- header, routing ---------- */
 function setStatus(cls,text){$("status").className=cls||"mute";$("statusText").textContent=text}

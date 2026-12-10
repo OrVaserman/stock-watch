@@ -30,6 +30,8 @@ STRATEGIES = {
                   "min_conf": 55, "size": 0.10, "short": False, "stop": -6.0},
     "confident": {"name": "רק בביטחון גבוה", "desc": "כמו העוקב, אבל רק בביטחון 62% ומעלה, ו-15% מהתיק לכל מניה.",
                   "min_conf": 62, "size": 0.15, "short": False, "stop": -6.0},
+    "every":     {"name": "כל תחזית כיוון", "desc": "קונה בכל תחזית עלייה ומוכר בחסר בכל תחזית ירידה (ארה\"ב בלבד), בלי סף ביטחון, 8% לכל פוזיציה. אוסף ראיות: ממנו נמדד אם התחזיות על כל מניה מרוויחות.",
+                  "min_conf": 0, "size": 0.08, "short": True, "stop": -6.0, "evidence": True},
     "longshort": {"name": "לונג ושורט", "desc": "קונה בתחזית עלייה ומוכר בחסר בתחזית ירידה (מניות ארה\"ב בלבד), ביטחון 55% ומעלה, 10% לכל פוזיציה.",
                   "min_conf": 55, "size": 0.10, "short": True, "stop": -6.0},
     "hold":      {"name": "קנה והחזק (השוואה)", "desc": "קונה את כל המניות הנסחרות בחלקים שווים ביום הראשון ולא נוגע. הבסיס שכל אסטרטגיה צריכה לעבור.",
@@ -188,11 +190,11 @@ def step(state, stocks, forecasts, quotes, fx, now, avoid=()):
             have = 0 if not pos else (1 if pos["qty"] > 0 else -1)
             if have and have != want:
                 t = _fill(state, f"{k}|{sid}|{day}|exit", k, sid, "sell" if have > 0 else "cover", q, now,
-                          why="התחזית החדשה כבר לא תומכת בפוזיציה")
+                          why="התחזית השתנתה")
                 if t:
                     closed.append(t)
                 have = 0
-            if want and not have and sid not in avoid:
+            if want and not have and (sid not in avoid or cfg.get("evidence")):
                 _fill(state, f"{k}|{sid}|{day}|{'buy' if want > 0 else 'short'}", k, sid,
                       "buy" if want > 0 else "short", q, now, f.get("signal"), f.get("confidence"))
     for k in STRATEGIES:                       # one value point per day, the latest of that day
@@ -238,17 +240,24 @@ def summary(state, names):
                            "pnl": round((p["last"] / p["entry"] - 1) * 100 * (1 if p["qty"] > 0 else -1), 2)}
                           for sid, p in st["pos"].items()],
             "history": hist[-120:], "feesBank": st["fees"]["bank"], "feesCheap": st["fees"]["cheap"]}
-    # what the trades teach so far: by stock, for the strategies that follow the forecasts
+    # what the forecasts on each stock earn: only the evidence strategy counts, one trade per call, so
+    # several strategies taking the same call are not counted as several cases
     by = {}
     for t in state["trades"]:
-        if t["strategy"] == "hold":
+        if not STRATEGIES.get(t["strategy"], {}).get("evidence"):
             continue
-        b = by.setdefault(t["stockId"], {"n": 0, "win": 0, "sum": 0.0})
+        b = by.setdefault(t["stockId"], {"n": 0, "win": 0, "sum": 0.0, "gross": 0.0})
         b["n"] += 1
-        b["win"] += t["net_bank"] > 0
-        b["sum"] += t["net_bank"]
+        b["win"] += t["net_cheap"] > 0
+        b["sum"] += t["net_cheap"]
+        b["gross"] += t["grossPct"]
     out["byStock"] = {sid: {"name": names.get(sid, sid), "n": b["n"], "winRate": round(100 * b["win"] / b["n"]),
-                            "avgNet": round(b["sum"] / b["n"], 2)} for sid, b in by.items()}
+                            "avgNet": round(b["sum"] / b["n"], 2), "avgGross": round(b["gross"] / b["n"], 2)}
+                      for sid, b in by.items()}
+    # the cost of one round trip on a typical position, so a small edge is not mistaken for a loss of skill
+    out["feeHurdle"] = {prof: {cur: round(200 * fee(prof, cur, 10000 / (fx_ if cur == "USD" else 1)) /
+                                          (10000 / (fx_ if cur == "USD" else 1)), 2) for cur in ("ILS", "USD")}
+                        for prof, fx_ in ((p, state.get("fx") or 3.7) for p in COSTS)}
     out["recent"] = [dict(t, name=names.get(t["stockId"], t["stockId"]), strategyName=STRATEGIES[t["strategy"]]["name"])
                      for t in state["trades"][-15:]][::-1]
     return out
