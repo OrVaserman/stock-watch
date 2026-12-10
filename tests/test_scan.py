@@ -534,3 +534,29 @@ blocks = [f"<b>התראה {i}</b>\n" + "טקסט " * 300 for i in range(5)]
 assert scan.send_all(blocks) and len(sent) > 1 and all(len(m) <= scan.TG_MAX for m in sent)
 assert all(m.count("<b>") == m.count("</b>") for m in sent), "an alert must never be split in the middle"
 print("telegram format checks passed")
+
+
+# ---- part 10: the daily improvement report and the paper portfolio --------------------------
+scan.DATA = tmp / "data10.json"
+scan.STATE = tmp / "state10.json"
+scan.ANALYSIS = tmp / "analysis10.json"
+scan.ask_model = lambda *args, **kw: None
+scan.fetch_news = lambda q, lang: []
+d1 = datetime(2026, 12, 14, 11, 0, tzinfo=timezone.utc)
+scan.fetch_prices = fake_prices(105.8, 106.0, d1)
+scan.run(d1)
+scan.fetch_prices = fake_prices(106.9, 108.2, d1 + timedelta(days=1))
+scan.run(d1 + timedelta(days=1))
+sent.clear()
+res, msg = scan.run(d1 + timedelta(days=1, hours=9))          # 22:00 in Israel
+assert msg and "שיפור יומי" in msg and "מטרה למחר" in msg and "כללים נאיביים" in msg, msg
+pub = json.loads(scan.DATA.read_text(encoding="utf-8"))
+k = pub["kpi"][-1]
+assert k["n"] >= 1 and "baseUp" in k and "edge" in k, k
+assert pub["paper"]["strategies"]["hold"]["name"] and not pub["paper"]["judging"]
+assert "paper" not in pub or "orders" not in pub["paper"], "the simulator's bookkeeping stays private"
+assert "paper" in json.loads(scan.STATE.read_text(encoding="utf-8"))
+assert all("chg" in f for f in pub["forecasts"]), "each forecast keeps the day's move, for the naive baseline"
+assert scan.classify_allowance(datetime(2026, 12, 14, 22, 30, tzinfo=timezone.utc)) <= scan.MODEL_DAILY_CAP - scan.MODEL_RESERVE
+assert scan.classify_allowance(datetime(2026, 12, 14, 4, 0, tzinfo=timezone.utc)) < 40
+print("improvement report checks passed")

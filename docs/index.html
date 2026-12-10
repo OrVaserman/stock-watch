@@ -214,6 +214,48 @@ svg.spark{width:96px;height:30px;flex:none}
 .lesson .sig{font-size:11.5px;font-weight:700;border-radius:6px;padding:1px 7px;background:var(--flatbg);color:var(--mute);max-width:none;line-height:1.5}
 .lesson .sig.s3{background:var(--downbg);color:var(--down)}.lesson .sig.s2{background:var(--warnbg);color:var(--warn)}
 </style>
+<section class="view" id="v-paper" hidden>
+  <div class="simbanner">סימולציה בלבד: אין חיבור לברוקר ואין כסף אמיתי. לא ייעוץ השקעות.</div>
+  <div class="panel" id="kpiPanel"></div>
+  <div class="panel" id="paperPanel"></div>
+  <div class="panel" id="paperPos" hidden></div>
+  <div class="panel" id="paperTrades" hidden></div>
+  <div class="panel" id="paperStocks" hidden></div>
+  <div class="panel">
+    <h3>איך תיק הדמה עובד</h3>
+    <ol class="steps">
+      <li>כל אסטרטגיה מתחילה עם 100,000 ₪ וירטואליים, ורק מאותו יום והלאה. אין הרצה לאחור על תחזיות ישנות.</li>
+      <li>הקנייה או המכירה מתבצעות במחיר הראשון שנראה אחרי שהתחזית נרשמה, כשהבורסה של המניה פתוחה. לא במחיר שהתחזית עצמה ראתה.</li>
+      <li>כל עסקה נרשמת פעם אחת בלבד, גם אם הסריקה רצה שוב.</li>
+      <li>התשואה מוצגת לפני עמלות ואחרי עמלות בשני מסלולים: בנק (0.2% עם מינימום) וברוקר זול. במניות בדולר נוספת עלות המרה.</li>
+      <li>"קנה והחזק" הוא קו ההשוואה: אסטרטגיה ששווה משהו צריכה לעבור אותו אחרי עמלות.</li>
+      <li>מניה שבה מעקב אחרי התחזיות מפסיד שוב ושוב (8 עסקאות ומעלה) יוצאת מהסימולציה עד שהתחזיות עליה משתפרות.</li>
+      <li>אף אסטרטגיה לא מוכרזת כמנצחת לפני 30 ימי מסחר ו-60 עסקאות סגורות.</li>
+    </ol>
+  </div>
+</section>
+
+<style>
+.simbanner{background:var(--warnbg);color:var(--warn);border-radius:12px;padding:10px 14px;font-size:14px;font-weight:700;text-align:center}
+.strat{display:grid;grid-template-columns:1fr auto;gap:2px 12px;border-top:1px solid var(--line);padding-top:10px}
+.strat:first-of-type{border-top:0}
+.strat b{font-weight:700}.strat .v{text-align:end;font-weight:700}
+.strat .d{grid-column:1/-1;font-size:13px;color:var(--mute)}
+.strat .sw{display:inline-block;width:10px;height:10px;border-radius:3px;margin-inline-end:6px;vertical-align:middle}
+.ptab{width:100%;border-collapse:collapse;font-size:14px}
+.ptab th{font-weight:500;color:var(--mute);text-align:start;padding:4px 6px;border-bottom:1px solid var(--line)}
+.ptab td{padding:6px;border-bottom:1px solid var(--line)}
+.ptab td.n{text-align:end;direction:ltr;unicode-bidi:isolate;white-space:nowrap}
+.kgrid b.num{direction:ltr;unicode-bidi:isolate;text-align:end}
+.legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:13px;color:var(--mute)}
+.legend i{display:inline-block;width:14px;height:3px;border-radius:2px;margin-inline-end:5px;vertical-align:middle}
+svg.mchart{width:100%;height:170px;display:block}
+.kgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}
+.kgrid div{background:var(--card2);border-radius:12px;padding:10px 12px}
+.kgrid b{display:block;font-size:20px}
+.kgrid span{font-size:12.5px;color:var(--mute)}
+</style>
+
 <section class="view" id="v-learn" hidden>
   <div class="panel" id="weeklyPanel" hidden></div>
   <div class="panel" id="accPanel"></div>
@@ -232,6 +274,7 @@ svg.spark{width:96px;height:30px;flex:none}
       <li>סוג אות שמחטיא שוב ושוב מקבל משקל נמוך יותר, ורמת הביטחון יורדת בהתאם.</li>
       <li>תנועה חדה שהבוט לא הסביר נחקרת בדיעבד, והמקור שהתפספס נכנס לרשימת הלקחים שנבדקת בכל סריקה.</li>
       <li>אחרי כל ידיעה נמדד כמה המניה זזה ביום שאחרי ואחרי 3 ימים, בניכוי השוק. מזה נלמד כמה כל סוג ידיעה וכל מקור חדשות באמת משפיעים.</li>
+      <li>כל ערב התחזיות מושוות לכללים נאיביים (תמיד עלייה, תמיד ללא כיוון, חזרה על אתמול), ונקבעת מטרה למחר לפי התחום החלש ביותר. הסיכום נשלח בטלגרם עם הסיכום של 22:00.</li>
       <li>פעם ביום ההגדרות של החישוב נבדקות לאחור על חודשיים של מסחר, ומשתנות רק אם שינוי מוכיח שיפור ברור.</li>
       <li>כל תחזית בביטחון גבוה שהחטיאה בתנועה של 2% ומעלה נבחנת: Gemini מסביר מה הזיז את המניה ומה פוספס, והאות שהטעה מקבל משקל נמוך יותר במניה הזאת.</li>
       <li>ידיעה חשובה שנמצאה באיחור של כמה שעות הופכת ללקח, והחיפוש שמצא אותה עובר לסריקה הקבועה.</li>
@@ -334,7 +377,7 @@ svg.chart{width:100%;height:200px;display:block}
 .pb:first-of-type{border-top:0;padding-top:0}
 .pb b{display:block;font-weight:500}
 nav.tabs{position:fixed;bottom:0;inset-inline:0;background:var(--card);border-top:1px solid var(--line);display:flex;justify-content:center;z-index:10;padding-bottom:4px}
-nav.tabs .in{display:grid;grid-template-columns:repeat(4,1fr);width:100%;max-width:720px}
+nav.tabs .in{display:grid;grid-template-columns:repeat(5,1fr);width:100%;max-width:720px}
 nav.tabs button{border:0;background:transparent;padding:8px 4px 6px;display:flex;flex-direction:column;align-items:center;gap:2px;font-size:12.5px;color:var(--mute)}
 nav.tabs button[aria-current="page"]{color:var(--accent);font-weight:700}
 nav.tabs svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
@@ -346,6 +389,7 @@ nav.tabs svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2
 <nav class="tabs" aria-label="ניווט ראשי"><div class="in">
   <button type="button" data-v="stocks"><svg viewBox="0 0 24 24"><path d="M3 17l5-6 4 3 8-9"/><path d="M3 21h18"/></svg>מניות</button>
   <button type="button" data-v="feed"><svg viewBox="0 0 24 24"><path d="M6 9a6 6 0 0112 0c0 6 2 7 2 7H4s2-1 2-7"/><path d="M10 20h4"/></svg>עדכונים</button>
+  <button type="button" data-v="paper"><svg viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a2 2 0 012-2h4a2 2 0 012 2v2"/><path d="M3 13h18"/></svg>תיק דמה</button>
   <button type="button" data-v="learn"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/></svg>למידה</button>
   <button type="button" data-v="manage"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>ניהול</button>
 </div></nav>
@@ -361,7 +405,7 @@ var STATUS={private:"לא נסחרת",ipo:"לקראת הנפקה"};
 var DIR={up:"צפויה לעלות",down:"צפויה לרדת",flat:"ללא כיוון ברור"};
 var ARROW={up:"▲",down:"▼",flat:"●"};
 var SUGGEST=["NVIDIA","Apple","Tesla","בנק לאומי","טבע","נייס"];
-var VIEWS=["stocks","feed","learn","manage"];
+var VIEWS=["stocks","feed","paper","learn","manage"];
 var HUE={banks:215,ai:265,defense:150,tech:195,chips:25,aviation:330,other:220};
 var SIZE={0:"זניחה",1:"קטנה, פחות מ-1%",2:"בינונית, 1%–3%",3:"גדולה, מעל 3%"};
 var HORIZON={days:"בימים הקרובים",weeks:"בשבועות הקרובים",months:"בחודשים הקרובים"};
@@ -841,6 +885,48 @@ function request(name){if(!S.db&&S.mode==="static"){var n0=String(name||"").trim
   note.textContent=n+" נרשמה. היא תתווסף בסריקה הקרובה של הבוט.";
   S.db.collection("requests").add({query:n,at:new Date().toISOString(),status:"pending"}).catch(oops)}
 
+/* ---------- paper portfolio and daily improvement ---------- */
+var SCOL={follow:"var(--accent)",confident:"#8a4fd8",longshort:"#d8731f",hold:"var(--mute)"};
+function mchart(series,fmt){var NS="http://www.w3.org/2000/svg",svg=document.createElementNS(NS,"svg"),W=320,H=150,pd=8;
+  svg.setAttribute("class","mchart");svg.setAttribute("viewBox","0 0 "+W+" "+H);svg.setAttribute("preserveAspectRatio","none");svg.setAttribute("role","img");
+  var all=[],n=0;series.forEach(function(s){s.pts.forEach(function(v){all.push(v)});n=Math.max(n,s.pts.length)});
+  if(!all.length)return svg;var lo=Math.min.apply(null,all),hi=Math.max.apply(null,all);if(hi-lo<1e-9){hi+=1;lo-=1}
+  var X=function(i){return n<2?W/2:pd+(W-2*pd)*i/(n-1)},Y=function(v){return pd+(H-2*pd)*(1-(v-lo)/(hi-lo))};
+  if(fmt&&fmt.base!=null&&fmt.base>lo&&fmt.base<hi){var g=document.createElementNS(NS,"line");g.setAttribute("x1",0);g.setAttribute("x2",W);g.setAttribute("y1",Y(fmt.base));g.setAttribute("y2",Y(fmt.base));g.setAttribute("stroke","var(--line)");g.setAttribute("stroke-dasharray","4 4");g.setAttribute("vector-effect","non-scaling-stroke");svg.appendChild(g)}
+  series.forEach(function(s){if(!s.pts.length)return;var off=n-s.pts.length,d=s.pts.map(function(v,i){return(i?"L":"M")+X(i+off).toFixed(1)+" "+Y(v).toFixed(1)}).join(" ");
+    if(s.pts.length===1)d+=" L"+(X(off)+2).toFixed(1)+" "+Y(s.pts[0]).toFixed(1);
+    var p=document.createElementNS(NS,"path");p.setAttribute("d",d);p.setAttribute("fill","none");p.setAttribute("stroke",s.col);p.setAttribute("stroke-width",s.w||2.2);p.setAttribute("vector-effect","non-scaling-stroke");p.setAttribute("stroke-linejoin","round");if(s.dash)p.setAttribute("stroke-dasharray",s.dash);svg.appendChild(p)});
+  svg.setAttribute("aria-label",series.map(function(s){return s.name+": "+(fmt&&fmt.f?fmt.f(s.pts[s.pts.length-1]):s.pts[s.pts.length-1])}).join(", "));return svg}
+function legend(series){var L=el("div","legend");series.forEach(function(s){var x=el("span");var i=el("i");i.style.background=s.col;add(x,i,document.createTextNode(s.name));L.appendChild(x)});return L}
+function fpi(v){return "\u2066"+fmtPct(v)+"\u2069"}
+function kbox(v,lbl,cls){var d=el("div");add(d,el("b","num "+(cls||""),v),el("span",null,lbl));return d}
+function renderPaper(){var K=S.kpi||[],kp=clear($("kpiPanel")),last=K[K.length-1];
+  kp.appendChild(el("h3",null,"מטרה יומית: להשתפר מול כללים נאיביים"));
+  kp.appendChild(el("p","note","כל ערב הבוט משווה את התחזיות שלו לכללים שלא קוראים חדשות בכלל: \"תמיד עלייה\", \"תמיד ללא כיוון\" ו\"חזרה על התנועה של אתמול\". שיפור אמיתי הוא לעבור את הטוב שבהם, לא רק לפגוע מעל 50%. הסיכום נשלח בטלגרם עם הסיכום של 22:00."));
+  if(!last||!last.n){kp.appendChild(el("p",null,"עוד אין תחזיות שנבדקו."))}
+  else{var g=el("div","kgrid");add(g,kbox(last.hit+"%","פגיעה ב-"+last.n+" תחזיות אחרונות"),kbox(last.best+"%","הכלל הנאיבי הטוב ביותר"),
+      kbox((last.edge>0?"+":"")+last.edge,"יתרון בנקודות",last.edge>0?"c-up":last.edge<0?"c-down":null));
+    if(isNum(last.calGap))g.appendChild(kbox((last.calGap>0?"+":"")+last.calGap,"ביטחון פחות פגיעה",Math.abs(last.calGap)>10?"c-warn":null));
+    if(isNum(last.lag))g.appendChild(kbox(String(last.lag),"שעות עד גילוי חדשות (חציון)"));kp.appendChild(g);
+    var KS=K.filter(function(k){return k.n});if(KS.length>=2){var ser=[{name:"הבוט",col:"var(--accent)",pts:KS.map(function(k){return k.hit})},{name:"תמיד עלייה",col:"var(--up)",dash:"5 4",w:1.6,pts:KS.map(function(k){return k.baseUp})},{name:"תמיד ללא כיוון",col:"var(--mute)",dash:"2 4",w:1.6,pts:KS.map(function(k){return k.baseFlat})}];
+      kp.appendChild(mchart(ser,{f:function(v){return v+"%"}}));kp.appendChild(legend(ser))}}
+  var P=S.paper,pp=clear($("paperPanel"));pp.appendChild(el("h3",null,"תיק דמה: האם היה אפשר להרוויח מהתחזיות"));
+  if(!P||!P.strategies){pp.appendChild(el("p",null,"הסימולציה תתחיל בסריקה הבאה."));["paperPos","paperTrades","paperStocks"].forEach(function(i){$(i).hidden=true});return}
+  pp.appendChild(el("p","note","התחיל ב-"+fmtTime(P.start)+" · "+P.days+" ימי מסחר"+(P.fx?" · דולר "+fmtNum(P.fx,3)+" ₪":"")+(P.judging?"":" · עוד מוקדם לשפוט: צריך "+P.needDays+" ימי מסחר ו-"+P.needTrades+" עסקאות סגורות")));
+  var keys=["follow","confident","longshort","hold"].filter(function(k){return P.strategies[k]}),ser=keys.map(function(k){var st=P.strategies[k];return{name:st.name,col:SCOL[k],dash:k==="hold"?"5 4":null,pts:(st.history||[]).map(function(h){return(h.v/1000-100)})}});
+  if(ser.some(function(s){return s.pts.length>=2})){pp.appendChild(mchart(ser,{base:0,f:function(v){return v.toFixed(2)+"%"}}));pp.appendChild(legend(ser));pp.appendChild(el("p","note","תשואה מצטברת לפני עמלות. הקו המקווקו הוא קנה והחזק."))}
+  keys.forEach(function(k){var st=P.strategies[k],r=el("div","strat"),nm=el("b"),sw=el("span","sw");sw.style.background=SCOL[k];add(nm,sw,document.createTextNode(st.name));
+    var v=el("span","v num "+(st.retBank>0?"c-up":st.retBank<0?"c-down":""),fmtPct(st.retBank));
+    add(r,nm,v,el("span","d",st.desc),el("span","d","לפני עמלות "+fpi(st.retGross)+" · ברוקר זול "+fpi(st.retCheap)+" · בנק "+fpi(st.retBank)+" · עסקאות סגורות: "+st.trades+(st.winRate!=null?" · רווחיות "+st.winRate+"%":"")+" · היום "+fpi(st.today)));pp.appendChild(r)});
+  var pos=[];keys.forEach(function(k){(P.strategies[k].positions||[]).forEach(function(x){if(k!=="hold")pos.push([P.strategies[k].name,x])})});
+  var PP=clear($("paperPos"));PP.hidden=!pos.length;if(pos.length){PP.appendChild(el("h3",null,"פוזיציות פתוחות"));var t=el("table","ptab"),h=el("tr");["אסטרטגיה","מניה","כיוון","רווח"].forEach(function(x){h.appendChild(el("th",null,x))});t.appendChild(h);
+    pos.forEach(function(a){var x=a[1],tr=el("tr");add(tr,el("td",null,a[0]),el("td",null,x.name),el("td",null,x.side==="long"?"קנייה":"מכירה בחסר"),el("td","n "+(x.pnl>0?"c-up":x.pnl<0?"c-down":""),fmtPct(x.pnl)));t.appendChild(tr)});PP.appendChild(t)}
+  var TR=clear($("paperTrades")),rc=P.recent||[];TR.hidden=!rc.length;if(rc.length){TR.appendChild(el("h3",null,"עסקאות אחרונות"));var t2=el("table","ptab"),h2=el("tr");["מניה","אסטרטגיה","נטו (בנק)","סיבה"].forEach(function(x){h2.appendChild(el("th",null,x))});t2.appendChild(h2);
+    rc.forEach(function(x){var tr=el("tr");add(tr,el("td",null,x.name),el("td",null,x.strategyName),el("td","n "+(x.net_bank>0?"c-up":"c-down"),fmtPct(x.net_bank)),el("td","mute",x.why||""));t2.appendChild(tr)});TR.appendChild(t2)}
+  var BS=clear($("paperStocks")),bk=Object.keys(P.byStock||{});BS.hidden=!bk.length;if(bk.length){BS.appendChild(el("h3",null,"איפה התחזיות הרוויחו ואיפה הפסידו"));BS.appendChild(el("p","note","לפי עסקאות שנסגרו באסטרטגיות שעוקבות אחרי התחזיות, אחרי עמלות בנק. מעט עסקאות עדיין לא אומרות הרבה."));
+    var t3=el("table","ptab"),h3=el("tr");["מניה","עסקאות","רווחיות","ממוצע נטו"].forEach(function(x){h3.appendChild(el("th",null,x))});t3.appendChild(h3);
+    bk.sort(function(a,b){return P.byStock[b].avgNet-P.byStock[a].avgNet}).forEach(function(k){var x=P.byStock[k],tr=el("tr");add(tr,el("td",null,x.name+((P.avoid||[]).indexOf(k)>=0?" · הוצאה":"")),el("td","n",x.n),el("td","n",x.winRate+"%"),el("td","n "+(x.avgNet>0?"c-up":"c-down"),fmtPct(x.avgNet)));t3.appendChild(tr)});BS.appendChild(t3)}}
+
 /* ---------- header, routing ---------- */
 function setStatus(cls,text){$("status").className=cls||"mute";$("statusText").textContent=text}
 function renderHead(){var act=active();$("sStocks").textContent=S.loaded?act.length:"–";
@@ -859,7 +945,7 @@ function show(){VIEWS.forEach(function(v){$("v-"+v).hidden=S.view!==v});
   Array.prototype.forEach.call(document.querySelectorAll("nav.tabs button"),function(b){if(b.dataset.v===S.view)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current")});
   var open=!!S.sel;$("sheet").hidden=!open;document.body.style.overflow=open?"hidden":"";
   if(open){renderDetail()}
-  if(S.view==="learn")renderLearn();if(S.view==="manage")renderManage()}
+  if(S.view==="learn")renderLearn();if(S.view==="manage")renderManage();if(S.view==="paper")renderPaper()}
 function renderAll(){renderMarket();if(S.want&&S.loaded){var w=S.want;S.want=null;if(stock(w)&&!S.sel){S.sel=w;$("sheet").scrollTop=0}}
   if(S.sel&&S.loaded&&!stock(S.sel)){S.sel=null}
   renderHead();renderCats();renderStocks();renderTypes();renderFeed();show()}
@@ -960,7 +1046,7 @@ function staticLoad(first){
     if(!first&&nl&&ol&&nl<ol){return}        /* an older copy from a slower source: keep what is shown */
     var objs=function(x){return Array.isArray(x)?x.filter(function(o){return o&&typeof o==="object"&&!Array.isArray(o)}):[]},obj=function(x){return x&&typeof x==="object"&&!Array.isArray(x)?x:null};
     S.mode="static";S.stocks=objs(d.stocks).filter(function(o){return typeof o.id==="string"});S.updates=objs(d.updates).sort(byAt);S.forecasts=objs(d.forecasts).sort(byAt);
-    S.lessons=objs(d.lessons).sort(byAt);S.weights=obj(d.weights);S.model=obj(d.model);S.method=obj(d.method);S.meta=obj(d.meta);S.reactions=obj(d.reactions);S.search=obj(d.search);S.requests=[];if(LN.items.length){mergeLive()}loadedNow();renderAll();if(S.view==="manage")renderConn();liveStart();
+    S.lessons=objs(d.lessons).sort(byAt);S.weights=obj(d.weights);S.model=obj(d.model);S.method=obj(d.method);S.meta=obj(d.meta);S.reactions=obj(d.reactions);S.search=obj(d.search);S.paper=obj(d.paper);S.kpi=objs(d.kpi);S.requests=[];if(LN.items.length){mergeLive()}loadedNow();renderAll();if(S.view==="manage")renderConn();liveStart();
     if(first)setInterval(function(){staticLoad(false)},30000)
   }).catch(function(){if(first){clearTimeout(timer);setStatus("bad","לא ניתן לטעון נתונים כרגע.");var b=clear($("stockList"));b.appendChild(el("div","empty","הנתונים לא זמינים. אם זו האפליקציה שב-Claude, צריך להיות מחוברים לחשבון."))}})}
 function dbLoad(db){S.mode="db";S.db=db;var bad=function(){clearTimeout(timer);setStatus("bad","החיבור לנתונים נותק. אפשר לפתוח את העמוד מחדש.")};

@@ -19,6 +19,8 @@ from zoneinfo import ZoneInfo
 
 import requests
 
+import paper
+
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "docs" / "data.json"
 STATE = ROOT / "docs" / "state.json"      # the scanner's own bookkeeping; the site never downloads it
@@ -50,6 +52,16 @@ DIGEST_HOURS = (9, 13, 17, 22)   # Israel time
 UNEXPLAINED_PCT = 3.0     # a move this big with no stored reason is investigated
 FORECAST_HOUR = 9         # Israel time: the day's recorded forecast is made at the first run after this hour
 MODEL_DAILY_CAP = 110     # headline-reading calls per day (the free allowance is 150)
+MODEL_RESERVE = 25        # kept for the digests, post-mortems and the nightly review: headline reading stops short
+                          # of it, and it is paced through the day so evening news is read by the model too
+
+
+def classify_allowance(now=None):
+    """How many headline-reading calls may have been used by this time of day."""
+    now = now or datetime.now(timezone.utc)
+    t = now.astimezone(IL)
+    frac = (t.hour * 60 + t.minute) / 1440
+    return min(MODEL_DAILY_CAP - MODEL_RESERVE, 15 + int((MODEL_DAILY_CAP - MODEL_RESERVE - 15) * frac * 1.15))
 MIN_SAMPLES = 8           # forecasts of one signal type needed before its weight is adjusted
 
 # Language model for reading headlines and writing the daily analysis. Any provider with an
@@ -978,6 +990,8 @@ def ask_model(kind, system, user, max_tokens=3000):
     provider = llm_provider()
     if not provider or LLM.get("exhausted") or LLM.get("badKey"):
         return None
+    if BUDGET["used"] >= MODEL_DAILY_CAP + 20:
+        return None                     # stay inside the free daily allowance
     if CLOCK["start"] and time.monotonic() - CLOCK["start"] > MODEL_SECONDS:
         return None
     if LLM.get("provider") != provider["name"] or not LLM.get(kind):
@@ -1088,7 +1102,7 @@ def refine_with_model(candidates, stocks_by_id):
     """Let the language model re-read the new headlines. Returns the events to keep."""
     calls = 0
     for start in range(0, len(candidates), CLASSIFY_BATCH):
-        if calls >= CLASSIFY_MAX_CALLS or BUDGET["used"] >= MODEL_DAILY_CAP:
+        if calls >= CLASSIFY_MAX_CALLS or BUDGET["used"] >= classify_allowance():
             break
         chunk = candidates[start:start + CLASSIFY_BATCH]
         payload = []
@@ -2030,6 +2044,130 @@ def handle_commands(watch, state):
     return changed
 
 
+# ---------------------------------------------------------------------------------------------
+# Daily goal: get measurably better. Each night the scanner takes a snapshot of how well it is doing
+# against naive rules that need no news at all, so "better" means beating them, not just a number.
+
+KPI_WINDOW = 40          # latest judged next-day calls the daily score is taken over
+
+
+def _correct(direction, chg):
+    return chg > 0.5 if direction == "up" else chg < -0.5 if direction == "down" else abs(chg) <= 1.5
+
+
+def kpi_snapshot(forecasts, search, paper_sum, lessons, model, now):
+    done = sorted([f for f in forecasts if f.get("outcome") and int(f.get("horizonDays") or 1) == 1
+                   and f.get("priceAfter") and f.get("priceAt")], key=lambda f: f["at"])[-KPI_WINDOW:]
+    n = len(done)
+    snap = {"date": now.astimezone(IL).date().isoformat(), "n": n}
+    if n:
+        chg = [(f["priceAfter"] / f["priceAt"] - 1) * 100 for f in done]
+        snap["hit"] = round(100 * sum(f["outcome"] == "correct" for f in done) / n)
+        snap["baseUp"] = round(100 * sum(_correct("up", c) for c in chg) / n)        # always "up"
+        snap["baseFlat"] = round(100 * sum(_correct("flat", c) for c in chg) / n)    # always "no direction"
+        mom = [(f, c) for f, c in zip(done, chg) if f.get("chg") is not None]       # repeat yesterday's move
+        if len(mom) >= 10:
+            snap["baseMom"] = round(100 * sum(_correct("up" if f["chg"] > 0 else "down", c) for f, c in mom) / len(mom))
+        snap["best"] = max(v for k, v in snap.items() if k.startswith("base"))
+        snap["edge"] = snap["hit"] - snap["best"]
+        d = [f for f in done if f["dir"] != "flat"]
+        snap["dirN"] = len(d)
+        if d:
+            snap["dirHit"] = round(100 * sum(f["outcome"] == "correct" for f in d) / len(d))
+            snap["confAvg"] = round(sum(f.get("confidence", 50) for f in d) / len(d))
+            snap["calGap"] = snap["confAvg"] - snap["dirHit"]          # positive: sounds surer than it is
+    if search:
+        snap["lag"] = search.get("lagMedian")
+    if paper_sum:
+        st = paper_sum["strategies"]
+        snap["paper"] = {k: v["retBank"] for k, v in st.items()}
+    snap["lessons"] = sum(1 for l in lessons if l["at"][:10] == now.date().isoformat())
+    snap["params"] = dict(model.get("params") or {})
+    return snap
+
+
+def focus_for(snap):
+    """The weakest area today becomes tomorrow's stated goal."""
+    if not snap.get("n") or snap["n"] < 15:
+        return "לאסוף עוד תחזיות שנבדקו: עד 15 אין מספיק כדי לדעת אם יש שיפור"
+    if snap.get("edge", 0) < -5:
+        return (f"לעבור את הכלל הנאיבי הטוב ביותר ({snap['best']}% פגיעה): לפרסם פחות תחזיות כיוון חלשות ולבדוק "
+                f"איזה אות מוביל לטעויות")
+    if snap.get("calGap", 0) > 10:
+        return f"להוריד ביטחון: התחזיות נשמעות בטוחות ב-{snap['calGap']} נקודות יותר ממה שהן פוגעות"
+    if (snap.get("lag") or 0) > 2:
+        return f"למצוא חדשות מהר יותר: עיכוב חציוני של {snap['lag']} שעות"
+    return "לשמור על היתרון מול הכללים הנאיביים ולהגדיל את מספר התחזיות שנבדקו"
+
+
+def improvement_report(kpis, lessons, paper_sum, now):
+    """The nightly line-up: today against yesterday, what changed, tomorrow's goal. No model needed."""
+    today = kpis[-1]
+    prev = kpis[-2] if len(kpis) >= 2 else None
+
+    def delta(key):
+        if not prev or prev.get(key) is None or today.get(key) is None:
+            return ""
+        d = today[key] - prev[key]
+        return f" ({'+' if d >= 0 else ''}{d})" if d else " (ללא שינוי)"
+
+    out = [f"📈 <b>שיפור יומי · {now.astimezone(IL):%d.%m}</b>"]
+    if today.get("n"):
+        out.append(f"• פגיעה ב-{today['n']} התחזיות האחרונות שנבדקו: <b>{today['hit']}%</b>{delta('hit')}")
+        base = f"תמיד עלייה {today['baseUp']}%, תמיד ללא כיוון {today['baseFlat']}%"
+        if today.get("baseMom") is not None:
+            base += f", חזרה על אתמול {today['baseMom']}%"
+        e = today["edge"]
+        where = (f"מעל הטוב שבהם ב-{e} נקודות" if e > 0 else f"מתחת לטוב שבהם ב-{-e} נקודות" if e < 0
+                 else "בדיוק כמו הטוב שבהם")
+        out.append(f"• מול כללים נאיביים ({base}): {where}")
+        if today.get("dirN"):
+            out.append(f"• תחזיות כיוון: {today['dirHit']}% פגיעה מתוך {today['dirN']}, ביטחון ממוצע {today['confAvg']}%")
+    else:
+        out.append("• עוד אין תחזיות שנבדקו")
+    if today.get("lag") is not None:
+        out.append(f"• זמן גילוי חדשות (חציון): {today['lag']} שעות{delta('lag')}")
+    if paper_sum:
+        st = paper_sum["strategies"]
+        best = max((k for k in st if k != "hold"), key=lambda k: st[k]["retBank"])
+        out.append(f"• תיק דמה (אחרי עמלות בנק): {st[best]['name']} {pct(st[best]['retBank'])}, "
+                   f"קנה והחזק {pct(st['hold']['retBank'])}, {paper_sum['days']} ימי מסחר")
+        if not paper_sum["judging"]:
+            out.append(f"  עוד מוקדם לשפוט: צריך {paper_sum['needDays']} ימי מסחר ו-{paper_sum['needTrades']} עסקאות סגורות")
+    new = [l for l in lessons if l["at"][:10] == now.date().isoformat()]
+    if new:
+        out.append("<b>מה השתנה היום:</b>")
+        out += [f"• {esc(clip(l['title'], 120))}" for l in sorted(new, key=lambda l: -l.get("sig", 1))[:4]]
+    if prev and prev.get("params") and today.get("params") and prev["params"] != today["params"]:
+        ch = [f"{PARAM_HE.get(k, k)} {prev['params'].get(k)}→{v}" for k, v in today["params"].items()
+              if prev["params"].get(k) != v]
+        out.append("• הגדרות שהשתנו: " + ", ".join(ch))
+    out.append(f"🎯 <b>מטרה למחר:</b> {focus_for(today)}")
+    return "\n".join(out)
+
+
+def paper_lessons(paper_sum, lessons, avoid, now):
+    """Stocks where following the forecasts keeps losing money stop being traded by the simulator, and the
+    reverse. Needs enough closed trades before it decides anything."""
+    for sid, b in (paper_sum or {}).get("byStock", {}).items():
+        if b["n"] < 8:
+            continue
+        bad = b["avgNet"] < 0 and b["winRate"] < 40
+        good = b["avgNet"] > 0 and b["winRate"] >= 55
+        if bad and sid not in avoid:
+            avoid.append(sid)
+            add_lesson(lessons, f"l-paper-avoid-{sid}-{b['n']}", now, f"תיק הדמה מפסיק לסחור {b_(b['name'])}",
+                       f"{b['n']} עסקאות לפי התחזיות: {b['winRate']}% רווחיות, ממוצע {b['avgNet']:+.2f}% אחרי עמלות.",
+                       "עד שהתחזיות למניה ישתפרו, הסימולציה לא קונה אותה. התחזיות עצמן ממשיכות להיבדק.",
+                       stock_id=sid, sig=2, cat="trading")
+        elif good and sid in avoid:
+            avoid.remove(sid)
+            add_lesson(lessons, f"l-paper-back-{sid}-{b['n']}", now, f"תיק הדמה חוזר לסחור {b_(b['name'])}",
+                       f"{b['winRate']}% רווחיות, ממוצע {b['avgNet']:+.2f}% אחרי עמלות.", "המניה חזרה לסימולציה.",
+                       stock_id=sid, sig=1, cat="trading")
+    return avoid
+
+
 def run(now=None):
     now = now or datetime.now(timezone.utc)
     CLOCK["start"] = time.monotonic()
@@ -2109,6 +2247,12 @@ def run(now=None):
     fund = state.get("fund") or {}
     fund_budget = 4                              # company facts are refreshed once a day, a few per scan
     hist_by_id = {}
+    quotes = {}                                  # latest price and its time per stock, for the paper portfolio
+    fx = state.get("fx")
+    if full or not fx:                           # shekels per dollar, for the paper portfolio
+        got = safe(fetch_prices, "ILS=X")
+        if got and got[0]:
+            fx = round(got[0][-1][1], 4)
     alerts, new_events, stocks_out, prices = [], [], [], {}
     watch_changed = False
     first_run = not state.get("seen")
@@ -2287,6 +2431,9 @@ def run(now=None):
                     out["intraday"] = [{"t": iso(t), "p": round(c / div, 2)} for t, c in intraday[-140:]]
                     out["priceAt"] = iso(intraday[-1][0])
                 prices[st["id"]] = (price, closes[-1][0])
+                last_t, last_p = (intraday[-1][0], intraday[-1][1] / div) if intraday else closes[-1]
+                quotes[st["id"]] = {"p": round(last_p, 4), "t": iso(last_t),
+                                    "cur": "ILS" if st["ticker"].endswith(".TA") else "USD"}
                 live = out["intraday"][-1]["p"] if out.get("intraday") else price
                 for a in list(st.get("alerts") or []):
                     if (a["side"] == "above" and live >= a["price"]) or (a["side"] == "below" and live <= a["price"]):
@@ -2380,7 +2527,8 @@ def run(now=None):
                     forecasts.append({"id": fid if h == 1 else f"{fid}-w", "stockId": st["id"], "at": iso(now),
                                       "dir": fc["dir"], "confidence": fc["confidence"], "score": fc["score"],
                                       "priceAt": round(prices[st["id"]][0], 2), "horizonDays": h, "outcome": None,
-                                      "signal": dominant, "barDate": prices[st["id"]][1].date().isoformat()})
+                                      "signal": dominant, "barDate": prices[st["id"]][1].date().isoformat(),
+                                      "chg": round(change, 2) if change is not None else None})
             if change is not None and abs(change) >= BIG_MOVE_PCT and alerted.get(st["id"]) != today_il and not st.get("muted"):
                 alerted[st["id"]] = today_il
                 alerts.append(f"⚡ <b>{esc(st['name'])}</b>: תנועה חריגה היום, {pct(change)}")
@@ -2407,6 +2555,16 @@ def run(now=None):
         model.update(params=new_params, backtest=info, tunedOn=today_il, tunedAt=iso(now))
     model.setdefault("params", dict(PARAMS))
     forecasts = sorted(forecasts, key=lambda f: f["at"], reverse=True)[:MAX_FORECASTS]
+
+    # paper trading on the recorded forecasts: a simulation, no broker, no real money
+    names = {st["id"]: st["name"] for st in watch["stocks"]}
+    avoid = list(state.get("paperAvoid") or [])
+    paper_state, _closed = paper.step(state.get("paper"), [
+        {"id": st["id"], "name": st["name"], "traded": st.get("status") == "traded" and bool(st.get("ticker"))}
+        for st in watch["stocks"]], forecasts, quotes, fx, now, avoid)
+    paper_sum = paper.summary(paper_state, names)
+    if paper_sum:
+        paper_sum["avoid"] = paper_lessons(paper_sum, lessons, avoid, now)
 
     # full written analysis per company, refreshed once a day (or supplied by Claude in analysis.json)
     if daily_thesis(watch["stocks"], stocks_out, events, forecasts, analysis, now):
@@ -2535,6 +2693,9 @@ def run(now=None):
         alerts.append("\n".join(lines))
     state["toldStories"] = told[-400:]
 
+    search_info = search_summary(state, ai_terms, learned, now)
+    kpis = [k for k in (state.get("kpi") or []) if k.get("date") != today_il]
+    kpis = (kpis + [kpi_snapshot(forecasts, search_info, paper_sum, lessons, model, now)])[-90:]
     digest_key = f"{today_il}-{hour_il}"
     message = None
     if first_run:
@@ -2543,6 +2704,8 @@ def run(now=None):
         parts_msg = alerts[:10]
         if hour_il in DIGEST_HOURS and state.get("lastDigest") != digest_key:
             parts_msg.append(digest(stocks_out, events, now))
+            if hour_il == DIGEST_HOURS[-1]:            # the evening digest carries the day's improvement report
+                parts_msg.append(improvement_report(kpis, lessons, paper_sum, now))
     message = "\n\n".join(parts_msg) if parts_msg else None
     if hour_il in DIGEST_HOURS:
         state["lastDigest"] = digest_key
@@ -2570,7 +2733,7 @@ def run(now=None):
                                   "sp500": day_change(bench.get("^GSPC")), "ta125": day_change(bench.get("^TA125.TA"))}},
               "stocks": stocks_out, "updates": events, "forecasts": forecasts, "weights": weights, "model": model,
               "reactions": reactions, "lessons": lessons[:80], "adjust": ADJ,
-              "search": search_summary(state, ai_terms, learned, now)}
+              "search": search_info, "paper": paper_sum, "kpi": kpis[-60:]}
     private = {"unexplained": unexplained[-60:], "learnedQueries": learned, "alerted": alerted,
                "lastDigest": state.get("lastDigest"), "seen": seen, "tgOffset": state.get("tgOffset", 0),
                "tgChat": TG["chat"],
@@ -2581,7 +2744,8 @@ def run(now=None):
                "engines": eng, "lags": state.get("lags"), "adjust": ADJ,
                "reddit": state.get("reddit"), "earn": state.get("earn"), "weeklySent": state.get("weeklySent"),
                "weeklyText": state.get("weeklyText"), "tgBot": state.get("tgBot"),
-               "toldStories": state.get("toldStories")}
+               "toldStories": state.get("toldStories"), "paper": paper_state, "paperAvoid": avoid, "fx": fx,
+               "kpi": kpis}
     # a refused key can only be fixed in GitHub's secrets, which a running job does not see: ask the loop
     # to hand over to a fresh run soon, so a corrected key takes effect within about 20 minutes
     flag = Path(os.environ.get("RESTART_FLAG", "/tmp/stock-watch-restart"))
