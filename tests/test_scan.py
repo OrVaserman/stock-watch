@@ -482,7 +482,7 @@ sent.clear()
 res, msg = scan.run(sat)
 wl = {s["id"]: s for s in json.loads(scan.WATCH.read_text(encoding="utf-8"))["stocks"]}
 assert wl["pltr"].get("muted") is True
-assert "AMD עלתה מעל-100" in msg, msg                       # price 106 is above 100: fires at once, and only once
+assert "AMD</b> עלתה מעל \u200e100" in msg, msg                      # price 106 is above 100: fires at once, and only once
 assert not wl["amd"].get("alerts"), wl["amd"]
 pub = json.loads(scan.DATA.read_text(encoding="utf-8"))
 assert pub["meta"]["bot"] == "test_bot" and next(s for s in pub["stocks"] if s["id"] == "pltr")["muted"]
@@ -521,3 +521,16 @@ scan.post_mortems([f], [], {"amd": {"name": "AMD"}}, lessons, sat)
 assert lessons and lessons[0]["cat"] == "miss" and lessons[0]["sig"] == 3 and scan.ADJ["amd"]["contract"] == 0.85, (lessons, scan.ADJ)
 scan.ADJ.clear()
 print("search and post-mortem checks passed")
+
+
+# ---- part 9: readable Telegram messages -------------------------------------------------------
+assert scan.clean_he("עלולה להוجא כספים מאנווידיה ואמודאי") == "עלולה להוא כספים מאנבידיה ואמודיי"
+assert scan.bare_title("Indian shares open flat after Fed rate hike - Reuters", "Reuters") == "Indian shares open flat after Fed rate hike"
+assert scan.clip("מילה " * 100, 30).endswith("…") and len(scan.clip("מילה " * 100, 30)) <= 31
+assert scan.rtl("Nscale מקפיאה\n+5%").split("\n")[1].startswith(scan.RLM), "every line must start right-to-left"
+assert scan.esc("<b>&") == "&lt;b&gt;&amp;"
+sent.clear()
+blocks = [f"<b>התראה {i}</b>\n" + "טקסט " * 300 for i in range(5)]
+assert scan.send_all(blocks) and len(sent) > 1 and all(len(m) <= scan.TG_MAX for m in sent)
+assert all(m.count("<b>") == m.count("</b>") for m in sent), "an alert must never be split in the middle"
+print("telegram format checks passed")

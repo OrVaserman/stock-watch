@@ -6,6 +6,7 @@ classifies each headline with keyword rules, combines the signals into a score
 with time decay, writes docs/data.json for the site, and sends Telegram alerts.
 """
 import hashlib
+import html
 import json
 import math
 import os
@@ -212,6 +213,7 @@ QUALITY = {  # how much a source counts
 }
 DEFAULT_QUALITY = 0.6
 DIR_HE = {"up": "צפויה לעלות", "down": "צפויה לרדת", "flat": "ללא כיוון ברור"}
+DIR_ICON = {"up": "🟢", "down": "🔴", "flat": "⚪"}
 
 
 # ---- helpers ---------------------------------------------------------------
@@ -779,14 +781,69 @@ def fetch_sentiment(symbol):
 
 
 def send_telegram(text):
+    """One message, in Telegram's HTML mode (bold names, links on the source's name). If Telegram cannot
+    read the markup, the same text goes out plain rather than not at all."""
     token, chat = secret("TELEGRAM_TOKEN"), tg_chat()
     if not token or not chat:
         return False
-    r = requests.post(f"https://api.telegram.org/bot{token}/sendMessage",
-                      data={"chat_id": chat, "text": text[:4000], "disable_web_page_preview": "true"}, timeout=20)
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    r = requests.post(url, timeout=20, data={"chat_id": chat, "text": text[:TG_MAX], "parse_mode": "HTML",
+                                             "disable_web_page_preview": "true"})
+    if r.status_code == 400:
+        plain = html.unescape(re.sub(r"<[^>]+>", "", text))
+        r = requests.post(url, timeout=20, data={"chat_id": chat, "text": plain[:TG_MAX], "disable_web_page_preview": "true"})
     if r.status_code != 200:
         TG["status"] = f"send-error-{r.status_code}"
     return r.status_code == 200
+
+
+TG_MAX = 4000          # Telegram's limit is 4096 characters a message
+TG_MAX_MESSAGES = 6    # per scan, so a busy news hour does not become a flood
+RLM, LRM = "\u200f", "\u200e"
+
+
+def esc(text):
+    """Text from outside (headlines, model output, names) made safe for Telegram's HTML mode."""
+    return html.escape(str(text or ""), quote=False)
+
+
+def rtl(text):
+    """Every line starts right-to-left. Without this, a Hebrew line that opens with an English name or a
+    number ("Nscale מקפיאה...", "+5.2% היום") is laid out left-to-right and reads scrambled."""
+    return "\n".join(RLM + line if line.strip() else line for line in text.split("\n"))
+
+
+def pct(v):
+    """A signed percentage that keeps its sign on the left inside Hebrew text: +5.2%, not %5.2+."""
+    return f"{LRM}{v:+.1f}%{LRM}"
+
+
+def num(v):
+    return f"{LRM}{v:g}{LRM}"
+
+
+def say(text):
+    """A short plain reply to a command."""
+    return send_telegram(rtl(esc(text)))
+
+
+def send_all(blocks):
+    """Each alert stays whole: blocks are packed into as few messages as fit, never cut in the middle."""
+    msgs, cur = [], ""
+    for b in blocks:
+        b = rtl(b.strip())
+        if len(b) > TG_MAX:
+            b = b[:TG_MAX - 1] + "…"
+        if cur and len(cur) + 2 + len(b) > TG_MAX:
+            msgs.append(cur)
+            cur = ""
+        cur = f"{cur}\n\n{b}" if cur else b
+    if cur:
+        msgs.append(cur)
+    ok = False
+    for m in msgs[:TG_MAX_MESSAGES]:
+        ok = bool(send_telegram(m)) or ok
+    return ok
 
 
 def telegram_state():
@@ -800,6 +857,7 @@ def telegram_state():
 
 def translate_he(text):
     """Free machine translation into Hebrew, used when no language model translated a headline."""
+    text = bare_title(text)
     for en in sorted(NAMES_HE, key=len, reverse=True):
         text = re.sub(r"\b" + re.escape(en) + r"(?:'s)?\b", NAMES_HE[en], text)
     r = requests.get("https://translate.googleapis.com/translate_a/single", timeout=15, headers=UA,
@@ -807,11 +865,50 @@ def translate_he(text):
     if r.status_code != 200:
         return None
     parts = r.json()[0] or []
-    out = "".join(p[0] for p in parts if p and p[0]).strip()
+    out = clean_he("".join(p[0] for p in parts if p and p[0]))
     return out or None
 
 
 HEB_RE = re.compile(r"[\u0590-\u05ff]")
+# letters of other scripts that a model sometimes slips into Hebrew ("להוجא"): Arabic, Cyrillic, CJK
+ALIEN_RE = re.compile(r"[\u0600-\u06ff\u0750-\u077f\u0400-\u04ff\u3040-\u30ff\u4e00-\u9fff]+")
+# one spelling for each name, whichever the model or the translator chose this time
+HE_FIX = [(r"אנווידיה|אנבידיא|אנוידיה|(?<![א-ת])נבידיה", "אנבידיה"),
+          (r"אנטרופיק|אנתרופיק'ס", "אנתרופיק"),
+          (r"\bקלוד\b", "Claude"), (r"אנסקייל|אן-סקייל", "Nscale"),
+          (r"אמודאי|אמודיי|אמודי(?=\s|$)", "אמודיי"),
+          (r"קרייטוס|קראטוס", "קרטוס"), (r"פלנטיר|פאלנטיר|פלאנטיר", "פלנטיר"),
+          (r"א[יר]?ירווירונמנט|ארווירונמנט|אירווירונמנט|אירו-ויירונמנט", "AeroVironment"),
+          (r"אנדוריל|אנדוריאל", "אנדוריל"), (r"\bדגם (?=פנימי|חדש|שפה|בינה|ה-?AI)", "מודל "),
+          (r"הפדרל ריזרב", "הפד"),
+          (r"\s+([,.:;!?])", r"\1"), (r"[ \t]{2,}", " ")]
+
+
+def clean_he(text):
+    """Tidy Hebrew from the model or the translator: one spelling per name, no stray foreign letters."""
+    if not text:
+        return text
+    t = ALIEN_RE.sub("", str(text))
+    for pat, to in HE_FIX:
+        t = re.sub(pat, to, t)
+    return t.strip()
+
+
+def bare_title(title, source=""):
+    """A headline without the outlet's name that news searches add at the end ("... - Reuters")."""
+    t = str(title or "").strip()
+    if source and t.endswith(f" - {source}"):
+        t = t[: -len(source) - 3]
+    return re.sub(r"\s+[-|–]\s+[A-Z][\w.&' ]{1,30}$", "", t).strip() if not HEB_RE.search(t) else t
+
+
+def clip(text, n):
+    """Cut at a word boundary, with an ellipsis, instead of in the middle of a word."""
+    t = str(text or "").strip()
+    if len(t) <= n:
+        return t
+    cut = t[:n].rsplit(" ", 1)[0].rstrip(",;:-–")
+    return cut + "…"
 
 
 def llm_provider():
@@ -964,7 +1061,22 @@ Rules:
 - For private or pre-IPO companies dir describes the effect on the company's value and IPO prospects.
 - "effects" is required only for company "macro": the likely direction for each sector. Example: an interest-rate cut is -1 for banks (narrower margins) and 1 for ai, tech and chips; a security escalation in Israel is 1 for defense and -1 for aviation and banks.
 - "why" and "effect" must be specific to this company and this news, in plain Hebrew a non-expert understands. Name company names in their usual form.
-- Never invent facts beyond the headline."""
+- Never invent facts beyond the headline.
+Hebrew style for "he", "why" and "effect":
+- "he" is a headline as an Israeli financial newspaper (Globes, Calcalist, TheMarker) would write it: short, natural
+  word order, active verbs, no word-for-word translation, no added facts. Drop the outlet's name and clickbait
+  ("Here's why", "Prediction:", "(Hint: ...)") and say what is actually claimed.
+- Use these spellings: {glossary}. Product and model names stay in English (Claude, Mythos, Gemini, F-35, RATTLER).
+  Tickers stay as they are (AMD, KTOS). Translate CEO as מנכ"ל, Fed as הפד, AI model as מודל (never דגם),
+  data center as מרכז נתונים, guidance as תחזית, analyst price target as מחיר יעד.
+- Write only Hebrew letters, digits and these English names; never Arabic, Russian or other scripts.
+- Full sentences that end with a period; no sentence cut off in the middle."""
+CLASSIFY_SYSTEM = CLASSIFY_SYSTEM.replace("{glossary}", ", ".join(
+    f"{en} = {he}" for en, he in {"Anthropic": "אנתרופיק", "Nvidia": "אנבידיה", "Palantir": "פלנטיר", "Kratos": "קרטוס",
+                                  "Elbit Systems": "אלביט מערכות", "Israel Aerospace Industries": "התעשייה האווירית",
+                                  "Rafael": "רפאל", "El Al": "אל על", "Bank Hapoalim": "בנק הפועלים",
+                                  "Anduril": "אנדוריל", "Dario Amodei": "דריו אמודיי", "Jensen Huang": "ג'נסן הואנג",
+                                  "AeroVironment": "AeroVironment", "Nscale": "Nscale", "OpenAI": "OpenAI"}.items()))
 
 THESIS_SYSTEM = """You write a reasoned investment thesis for one company, for a private investor's personal tracker. Write in Hebrew. This is analysis, not advice: never tell the reader to buy or sell.
 Use the facts supplied (status, price statistics, recent classified headlines, sentiment, forecast track record) together with your general knowledge of the company's business. The supplied facts are newer than your knowledge and override it. Do not invent numbers or events; if the material is thin, say so.
@@ -984,7 +1096,7 @@ def refine_with_model(candidates, stocks_by_id):
             st = stocks_by_id.get(e["stockId"], {})
             payload.append({"i": i, "company": st.get("nameEn") or st.get("name") or "macro",
                             "sector": st.get("category", "macro"), "status": st.get("status", ""),
-                            "headline": e["title"], "source": e["source"]})
+                            "headline": bare_title(e["title"], e.get("source", "")), "source": e["source"]})
         calls += 1
         got = ask_model(CLASSIFY_MODELS, CLASSIFY_SYSTEM, json.dumps(payload, ensure_ascii=False), max_tokens=8000)
         if not got:
@@ -1000,15 +1112,15 @@ def refine_with_model(candidates, stocks_by_id):
             is_macro = e["stockId"] == "macro"
             e.update(classifiedBy="model", norule=False, relevant=bool(item.get("relevant", True)), rule=kind,
                      label=TYPE_LABELS[kind], weight=w, dir=0 if is_macro else d,
-                     impact=impact_word(0 if is_macro else d), summary=str(item.get("why") or item.get("reason") or "")[:400],
+                     impact=impact_word(0 if is_macro else d), summary=clip(clean_he(item.get("why") or item.get("reason") or ""), 400),
                      type="macro" if is_macro else (kind if kind in ("analyst", "statement") else "news"))
             e["important"] = e["relevant"] and e["quality"] >= 0.6 and (w >= 4 or (kind == "statement" and w >= 3))
-            he = str(item.get("he") or "").strip()
+            he = clean_he(str(item.get("he") or "").strip())
             if he and HEB_RE.search(he):
-                e["titleHe"] = he[:300]
+                e["titleHe"] = clip(he, 300)
                 e.pop("heBy", None)
             if item.get("effect"):
-                e["effect"] = str(item["effect"])[:300]
+                e["effect"] = clip(clean_he(item["effect"]), 300)
             try:
                 e["size"] = max(0, min(3, int(item.get("size", 0))))
             except (TypeError, ValueError):
@@ -1441,9 +1553,11 @@ def reaction_lessons(lessons, now):
 
 
 DIGEST_SYSTEM = """You write a short market digest in Hebrew for a private investor's personal stock tracker.
-Use only the facts given. 5 to 9 short lines. Start with the one or two developments that matter most and what they
-mean for the stock price, then one line per stock that moved or had news. Mention the bot's forecast where relevant.
-No advice to buy or sell, no emojis, no markdown. Return only JSON: {"text": "..."}"""
+Use only the facts given. "top": 1-2 short sentences on the development that matters most today and what it means for
+the price. "lines": one item per stock that moved or had news, most important first, at most 7: the stock's name as
+given, and one short plain sentence (what happened, and the bot's forecast where relevant). Natural Hebrew as in an
+Israeli financial newspaper, no word-for-word translation, company names as given. No advice to buy or sell, no
+emojis, no markdown. Return only JSON: {"top": "...", "lines": [{"stock": "...", "text": "..."}]}"""
 
 
 def day_change(series):
@@ -1466,13 +1580,31 @@ def digest(stocks_out, events, now):
               "confidence": (s.get("forecast") or {}).get("confidence")} for s in stocks_out]
     got = ask_model(THESIS_MODELS, DIGEST_SYSTEM, json.dumps({"stocks": facts, "news": news[:15]}, ensure_ascii=False),
                     max_tokens=900) if llm_ready() else None
-    if got and got.get("text"):
-        return "סיכום מעקב מניות\n" + str(got["text"]).strip()[:3000]
-    lines = [f"{s['name']}: {DIR_HE[s['forecast']['dir']]} ({s['forecast']['confidence']}%)"
-             + (f", {s['changePct']:+.1f}% היום" if "changePct" in s else "") for s in stocks_out if "forecast" in s]
+    head = f"🗞 <b>סיכום מעקב מניות · {now.astimezone(IL):%H:%M}</b>"
+    if got and (got.get("lines") or got.get("top") or got.get("text")):
+        out = [head]
+        if got.get("top"):
+            out.append(esc(clip(clean_he(got["top"]), 400)))
+        rows = [r for r in (got.get("lines") or []) if isinstance(r, dict) and r.get("text")][:7]
+        if rows:
+            out.append("")
+            out += [f"• <b>{esc(r.get('stock', ''))}</b>: {esc(clip(clean_he(r['text']), 240))}" for r in rows]
+        elif got.get("text"):
+            out.append(esc(clip(clean_he(got["text"]), 2500)))
+        return "\n".join(out)
+    out = [head]
     top = [n["headline"] for n in news[:3]]
-    return ("סיכום מעקב מניות\n" + "\n".join(lines) + (("\nמה חשוב:\n• " + "\n• ".join(top)) if top else "")
-            + f"\nכותרות חדשות ב-5 השעות האחרונות: {len(since)}")
+    if top:
+        out += ["<b>מה חשוב:</b>"] + [f"• {esc(clip(t, 160))}" for t in top] + [""]
+    for s in stocks_out:
+        if "forecast" not in s:
+            continue
+        fc = s["forecast"]
+        out.append(f"{DIR_ICON.get(fc['dir'], '⚪')} <b>{esc(s['name'])}</b>"
+                   + (f" {pct(s['changePct'])} היום" if "changePct" in s else "")
+                   + f" · {DIR_HE[fc['dir']]} ({fc['confidence']}%)")
+    out.append(f"\n<i>{len(since)} כותרות חדשות ב-5 השעות האחרונות</i>")
+    return "\n".join(out)
 
 
 POSTMORTEM_SYSTEM = """You review a missed stock forecast for a private investor's tracker, in Hebrew.
@@ -1553,7 +1685,7 @@ def search_summary(state, ai_terms, learned, now):
 def weekly_report(stocks_out, forecasts, events, lessons, hist_by_id, now):
     """Saturday evening: what happened this week and what the bot learned from it."""
     week = now - timedelta(days=7)
-    lines = ["סיכום שבועי של מעקב המניות"]
+    lines = ["📆 <b>סיכום שבועי של מעקב המניות</b>"]
     for h, name in ((1, "ליום"), (5, "לשבוע")):
         done = [f for f in forecasts if int(f.get("horizonDays") or 1) == h and f.get("resolvedAt")
                 and parse_iso(f["resolvedAt"]) >= week and f["dir"] != "flat"]
@@ -1567,8 +1699,8 @@ def weekly_report(stocks_out, forecasts, events, lessons, hist_by_id, now):
             moves.append(((closes[-1][1] / closes[-6][1] - 1) * 100, o["name"]))
     if moves:
         moves.sort()
-        lines.append("עלו הכי הרבה השבוע: " + ", ".join(f"{n} {m:+.1f}%" for m, n in moves[::-1][:3]))
-        lines.append("ירדו הכי הרבה: " + ", ".join(f"{n} {m:+.1f}%" for m, n in moves[:3]))
+        lines.append("🟢 עלו הכי הרבה: " + ", ".join(f"{esc(n)} {pct(m)}" for m, n in moves[::-1][:3]))
+        lines.append("🔴 ירדו הכי הרבה: " + ", ".join(f"{esc(n)} {pct(m)}" for m, n in moves[:3]))
     imp = [e for e in events if e.get("important") and parse_iso(e["at"]) >= week]
     lines.append(f"עדכונים חשובים השבוע: {len(imp)}.")
     good = [(st["hit"] / st["n"], k, st["n"]) for k, st in (REACT.get("byType") or {}).items()
@@ -1581,7 +1713,8 @@ def weekly_report(stocks_out, forecasts, events, lessons, hist_by_id, now):
             lines.append(f"הכי פחות: {TYPE_LABELS.get(worst[1], worst[1])} ({round(worst[0] * 100)}%).")
     new = [x for x in lessons if x.get("at") and parse_iso(x["at"]) >= week]
     if new:
-        lines.append("לקחים חדשים: " + "; ".join(x["title"] for x in new[:4]))
+        lines.append("<b>לקחים חדשים:</b>")
+        lines += [f"• {esc(x['title'])}" for x in new[:4]]
     return "\n".join(lines)
 
 
@@ -1816,7 +1949,7 @@ def handle_commands(watch, state):
         state["tgOffset"] = max(state.get("tgOffset", 0), uid)
         if TG["claimed"]:
             TG["claimed"] = False
-            safe(send_telegram, "מחובר ✅ מעכשיו ההתראות של מעקב מניות יגיעו לכאן.\n"
+            safe(say, "מחובר ✅ מעכשיו ההתראות של מעקב מניות יגיעו לכאן.\n"
                                 "פקודות: /list, /add <שם חברה>, /remove <שם>, /mute <שם>, /unmute <שם>, "
                                 "/alert <שם> above|below <מחיר>")
         cmd, _, arg = text.partition(" ")
@@ -1835,7 +1968,7 @@ def handle_commands(watch, state):
             if st:
                 st["muted"] = cmd == "/mute"
                 changed = True
-                safe(send_telegram, f"{st['name']}: " + ("התראות מושתקות. המניה נשארת במעקב ובסיכומים."
+                safe(say, f"{st['name']}: " + ("התראות מושתקות. המניה נשארת במעקב ובסיכומים."
                                                           if st["muted"] else "ההתראות חזרו."))
             continue
         if cmd == "/alert" and arg:
@@ -1849,32 +1982,32 @@ def handle_commands(watch, state):
                 st.setdefault("alerts", []).append({"side": side, "price": price})
                 st["alerts"] = st["alerts"][-5:]
                 changed = True
-                safe(send_telegram, f"{st['name']}: התראה כשהמחיר {'יעלה מעל' if side == 'above' else 'ירד מתחת ל'}-{price:g}.")
+                safe(say, f"{st['name']}: התראה כשהמחיר {'יעלה מעל' if side == 'above' else 'ירד מתחת ל'} {price:g}.")
             continue
         if cmd == "/alerts" and arg:
             st = find(arg)
             if st and st.get("alerts"):
                 st["alerts"] = []
                 changed = True
-                safe(send_telegram, f"{st['name']}: התראות המחיר נמחקו.")
+                safe(say, f"{st['name']}: התראות המחיר נמחקו.")
             continue
         if cmd == "/list":
-            safe(send_telegram, "במעקב: " + ", ".join(s["name"] for s in stocks))
+            safe(say, "במעקב: " + ", ".join(s["name"] for s in stocks))
         elif cmd == "/remove" and arg:
             hit = [s for s in stocks if arg.lower() in (s["name"].lower(), s["id"], s.get("display", "").lower(),
                                                         (s.get("nameEn") or "").lower())]
             if hit:
                 watch["stocks"] = [s for s in stocks if s is not hit[0]]
                 changed = True
-                safe(send_telegram, f"{hit[0]['name']} הוסרה מהמעקב.")
+                safe(say, f"{hit[0]['name']} הוסרה מהמעקב.")
             else:
-                safe(send_telegram, f"לא מצאתי את \"{arg}\" ברשימה. /list מציג את השמות.")
+                safe(say, f"לא מצאתי את \"{arg}\" ברשימה. /list מציג את השמות.")
         elif cmd == "/add" and arg:
             found = safe(fetch_symbol, arg)
             sym = found["symbol"] if found else ""
             sid = re.sub(r"[^a-z0-9]+", "-", (sym or arg).lower()).strip("-") or hashlib.sha1(arg.encode()).hexdigest()[:8]
             if any(s["id"] == sid for s in stocks):
-                safe(send_telegram, f"{arg} כבר במעקב.")
+                safe(say, f"{arg} כבר במעקב.")
                 continue
             name_en = found["name"] if found else arg
             info = ask_model(CLASSIFY_MODELS, 'Return only JSON: {"category": one of banks, ai, defense, tech, chips, '
@@ -1893,7 +2026,7 @@ def handle_commands(watch, state):
                 entry.update(status="private", statusNote="לא נמצא סימול מסחר. מעקב חדשות בלבד.")
             stocks.append(entry)
             changed = True
-            safe(send_telegram, f"{arg} נוספה למעקב" + (f" ({sym})." if found else ", בלי מחיר: לא נמצא סימול."))
+            safe(say, f"{arg} נוספה למעקב" + (f" ({sym})." if found else ", בלי מחיר: לא נמצא סימול."))
     return changed
 
 
@@ -2160,7 +2293,7 @@ def run(now=None):
                         st["alerts"].remove(a)
                         watch_changed = True
                         word = "עלתה מעל" if a["side"] == "above" else "ירדה מתחת ל"
-                        alerts.append(f"🔔 {st['name']} {word}-{a['price']:g}: המחיר עכשיו {live:g}.")
+                        alerts.append(f"🔔 <b>{esc(st['name'])}</b> {word} {num(a['price'])}\nהמחיר עכשיו: {num(live)}")
                 hist.append((st, closes))
                 hist_by_id[st["id"]] = (st["ticker"], closes)
                 if len(volumes) >= 10 and volumes[-1] > 0:
@@ -2237,7 +2370,8 @@ def run(now=None):
             out["forecast"] = fc
             old_dir = (prev.get(st["id"], {}).get("forecast") or {}).get("dir")
             if old_dir in ("up", "down") and fc["dir"] in ("up", "down") and old_dir != fc["dir"] and not st.get("muted"):
-                alerts.append(f"{st['name']}: התחזית התהפכה, עכשיו {DIR_HE[fc['dir']]} ({fc['confidence']}%). {fc['reason']}")
+                alerts.append(f"🔄 <b>{esc(st['name'])}</b>: התחזית התהפכה\n{DIR_ICON[fc['dir']]} עכשיו {DIR_HE[fc['dir']]}"
+                              f" (ביטחון {fc['confidence']}%)\n{esc(clip(fc['reason'], 300))}")
             fid = f"{st['id']}-{today_il}"
             weekday = now.astimezone(IL).weekday() < 5
             if (st["id"] in prices and weekday and hour_il >= FORECAST_HOUR
@@ -2249,7 +2383,7 @@ def run(now=None):
                                       "signal": dominant, "barDate": prices[st["id"]][1].date().isoformat()})
             if change is not None and abs(change) >= BIG_MOVE_PCT and alerted.get(st["id"]) != today_il and not st.get("muted"):
                 alerted[st["id"]] = today_il
-                alerts.append(f"{st['name']}: תנועה חריגה היום, {change:+.1f}%.")
+                alerts.append(f"⚡ <b>{esc(st['name'])}</b>: תנועה חריגה היום, {pct(change)}")
             # a sharp move nobody explained: say so, and keep digging in the next scans
             mid = f"{st['id']}-{today_il}"
             if change is not None and abs(change) >= UNEXPLAINED_PCT and not any(u["id"] == mid for u in unexplained):
@@ -2257,7 +2391,8 @@ def run(now=None):
                              and (now - parse_iso(e["at"])) < timedelta(hours=36) for e in events)
                 if not reason:
                     unexplained.append({"id": mid, "stockId": st["id"], "at": iso(now), "changePct": round(change, 2)})
-                    alerts.append(f"{st['name']}: זזה {change:+.1f}% ולא נמצאה סיבה בחדשות. ממשיך לחפש בסריקות הבאות.")
+                    alerts.append(f"❓ <b>{esc(st['name'])}</b> זזה {pct(change)} ולא נמצאה סיבה בחדשות.\n"
+                                  "ממשיך לחפש בסריקות הבאות.")
         stocks_out.append(out)
 
     update_reactions(events, hist_by_id, bench, REACT, now)
@@ -2299,15 +2434,16 @@ def run(now=None):
         past = (REACT.get("byStock") or {}).get(out["id"], {}).get("earnings")
         if (ed - today).days == 1 and hour_il >= 17 and rec.get("pre") != e_day:
             rec["pre"] = e_day
-            lines = [f"{out['name']}: דוחות מחר ({ed.strftime('%d.%m')})."]
+            lines = [f"📅 <b>{esc(out['name'])}</b>: דוחות מחר ({ed.strftime('%d.%m')})"]
             if isinstance(F.get("epsEst"), (int, float)):
-                lines.append(f"צפי האנליסטים לרווח למניה: {F['epsEst']:.2f}"
-                             + (f", להכנסות: {F['revEst'] / 1e9:.2f} מיליארד" if isinstance(F.get("revEst"), (int, float)) else ""))
+                lines.append(f"צפי האנליסטים: רווח למניה {F['epsEst']:.2f}"
+                             + (f", הכנסות {F['revEst'] / 1e9:.2f} מיליארד" if isinstance(F.get("revEst"), (int, float)) else ""))
             if past and past.get("n"):
-                lines.append(f"בעבר, ביום שאחרי ידיעות על דוחות המניה זזה בממוצע ±{past['abs'] / past['n']:.1f}% ({past['n']} מקרים).")
+                lines.append(f"בעבר, ביום שאחרי הדוחות המניה זזה בממוצע ±{past['abs'] / past['n']:.1f}% ({past['n']} מקרים).")
             th = (out.get("thesis") or {}).get("watch") or []
             if th:
-                lines.append("מה לבדוק: " + "; ".join(th[:3]))
+                lines.append("<b>מה לבדוק:</b>")
+                lines += [f"• {esc(x)}" for x in th[:3]]
             prev = ask_model(THESIS_MODELS, "You preview a company's upcoming quarterly results for a private investor, in Hebrew, "
                              "in 2-3 short sentences: what the market expects and the one or two numbers that matter most. "
                              'No advice. Return only JSON: {"text": "..."}',
@@ -2317,9 +2453,10 @@ def run(now=None):
                                                     if e["stockId"] == out["id"]][:6]}, ensure_ascii=False),
                              max_tokens=500) if llm_ready() else None
             if prev and prev.get("text"):
-                lines.append(str(prev["text"])[:500])
+                lines.append(esc(clip(clean_he(prev["text"]), 500)))
             alerts.append("\n".join(lines))
-            out["earningsNote"] = {"kind": "pre", "date": e_day, "text": " ".join(lines[1:])}
+            note = html.unescape(re.sub(r"<[^>]+>", "", " ".join(lines[1:]))).replace("• ", "")
+            out["earningsNote"] = {"kind": "pre", "date": e_day, "text": note}
         done_hour = 23 if us_stock else 18
         if 1 <= (today - ed).days <= 3 and (hour_il >= done_hour or (today - ed).days >= 2) and rec.get("post") != e_day:
             closes = hist_by_id[out["id"]][1]
@@ -2330,9 +2467,10 @@ def run(now=None):
                 move = (after[-1] / before[-1] - 1) * 100
                 heads = [e.get("titleHe") or e["title"] for e in events if e["stockId"] == out["id"]
                          and e.get("rule") == "earnings" and (now - parse_iso(e["at"])) < timedelta(days=4)][:3]
-                text = f"{out['name']}: סיכום דוחות ({ed.strftime('%d.%m')}). המניה זזה {move:+.1f}% מאז הסגירה שלפני הדוחות."
+                text = (f"📊 <b>{esc(out['name'])}</b>: סיכום דוחות ({ed.strftime('%d.%m')})\n"
+                        f"המניה זזה {pct(move)} מאז הסגירה שלפני הדוחות.")
                 if heads:
-                    text += "\n" + "\n".join("• " + h for h in heads)
+                    text += "\n" + "\n".join("• " + esc(clip(x, 200)) for x in heads)
                 alerts.append(text)
                 rec["recap"] = {"date": e_day, "move": round(move, 2), "headlines": heads}
         if rec.get("recap") and (today - datetime.fromisoformat(rec["recap"]["date"]).date()).days <= 10:
@@ -2345,7 +2483,7 @@ def run(now=None):
         state["weeklySent"] = iso_week
         weekly = weekly_report(stocks_out, forecasts, events, lessons, hist_by_id, now)
         alerts.append(weekly)
-        state["weeklyText"] = {"at": iso(now), "text": weekly}
+        state["weeklyText"] = {"at": iso(now), "text": html.unescape(re.sub(r"<[^>]+>", "", weekly))}
 
     # every headline gets a Hebrew version: the model's, or the free translation service's
     todo = [e for e in events if not e.get("titleHe")]
@@ -2364,36 +2502,51 @@ def run(now=None):
         else:
             e.pop("expect", None)
 
+    for e in events:
+        for k in ("titleHe", "summary", "effect"):
+            if e.get(k) and HEB_RE.search(e[k]):
+                e[k] = clean_he(e[k])
+    # one alert per story: when several outlets report the same thing, the best report speaks for all of them
+    told = state.get("toldStories") or []
+    by_story = {}
     for e in new_events:
-        if e["important"] and not stocks_by_id.get(e["stockId"], {}).get("muted"):
-            who = names.get(e["stockId"], "מאקרו")
-            lean = {"up": "נוטה לעלייה", "down": "נוטה לירידה", "flat": "כיוון לא ברור"}[e["impact"]]
-            lines = [f"{who}: {e.get('titleHe') or e['title']}"]
-            if e.get("titleHe") and e["titleHe"] != e["title"]:
-                lines.append(e["title"])
-            lines.append(f"{e['label']}, {lean}")
-            if e.get("summary"):
-                lines.append("למה זה חשוב: " + e["summary"])
-            if e.get("effect"):
-                lines.append("השפעה צפויה: " + e["effect"])
-            ex = e.get("expect") or {}
-            if ex.get("src") == "learned" and "avg" in ex:
-                lines.append(f"בעבר: {ex['avg']:+.1f}% בממוצע ביום שאחרי ({ex['n']} מקרים, {ex['hit']}% בכיוון הצפוי)")
-            lines.append(e["url"])
-            alerts.append("\n".join(lines))
+        if e["important"] and not stocks_by_id.get(e["stockId"], {}).get("muted") and e.get("story") not in told:
+            by_story.setdefault(e.get("story") or e["id"], []).append(e)
+    for story, group in by_story.items():
+        group.sort(key=lambda x: (-x.get("weight", 1), -x.get("quality", 0)))
+        e = group[0]
+        others = {x["source"] for x in events if x.get("story") == story and x["source"] != e["source"]}
+        told.append(story)
+        who = names.get(e["stockId"], "מאקרו")
+        lean = {"up": "נוטה לעלייה", "down": "נוטה לירידה", "flat": "כיוון לא ברור"}[e["impact"]]
+        lines = [f"{DIR_ICON[e['impact']]} <b>{esc(who)}</b> · {esc(e['label'])} · {lean}",
+                 f"<b>{esc(e.get('titleHe') or bare_title(e['title'], e.get('source', '')))}</b>"]
+        if e.get("summary"):
+            lines.append(f"💡 {esc(e['summary'])}")
+        if e.get("effect"):
+            lines.append(f"📈 {esc(e['effect'])}")
+        ex = e.get("expect") or {}
+        if ex.get("src") == "learned" and "avg" in ex:
+            lines.append(f"📊 בעבר: {pct(ex['avg'])} בממוצע ביום שאחרי ({ex['n']} מקרים, {ex['hit']}% בכיוון הצפוי)")
+        src = f'🔗 <a href="{html.escape(e["url"])}">{esc(e.get("source") or "לכתבה")}</a>'
+        if others:
+            src += f" · דווח גם ב-{len(others)} מקורות נוספים"
+        lines.append(src)
+        alerts.append("\n".join(lines))
+    state["toldStories"] = told[-400:]
 
     digest_key = f"{today_il}-{hour_il}"
     message = None
     if first_run:
-        message = f"מעקב המניות הופעל: {len(stocks_out)} מניות במעקב. מעכשיו יגיעו לכאן התראות וסיכומים."
+        parts_msg = [f"✅ <b>מעקב המניות הופעל</b>\n{len(stocks_out)} מניות במעקב. מעכשיו יגיעו לכאן התראות וסיכומים."]
     else:
         parts_msg = alerts[:10]
         if hour_il in DIGEST_HOURS and state.get("lastDigest") != digest_key:
             parts_msg.append(digest(stocks_out, events, now))
-        message = "\n\n".join(parts_msg) if parts_msg else None
+    message = "\n\n".join(parts_msg) if parts_msg else None
     if hour_il in DIGEST_HOURS:
         state["lastDigest"] = digest_key
-    sent = bool(message) and (safe(send_telegram, message, default=False) or False)
+    sent = bool(parts_msg) and (safe(send_all, parts_msg, default=False) or False)
 
     if watch_changed:
         WATCH.write_text(json.dumps(watch, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -2427,7 +2580,8 @@ def run(now=None):
                "qstats": dict(sorted(qstats.items(), key=lambda kv: -kv[1][0])[:600]), "aiSearch": ai_terms,
                "engines": eng, "lags": state.get("lags"), "adjust": ADJ,
                "reddit": state.get("reddit"), "earn": state.get("earn"), "weeklySent": state.get("weeklySent"),
-               "weeklyText": state.get("weeklyText"), "tgBot": state.get("tgBot")}
+               "weeklyText": state.get("weeklyText"), "tgBot": state.get("tgBot"),
+               "toldStories": state.get("toldStories")}
     # a refused key can only be fixed in GitHub's secrets, which a running job does not see: ask the loop
     # to hand over to a fresh run soon, so a corrected key takes effect within about 20 minutes
     flag = Path(os.environ.get("RESTART_FLAG", "/tmp/stock-watch-restart"))
