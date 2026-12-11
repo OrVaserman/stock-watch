@@ -1433,8 +1433,128 @@ CLOSE_UTC_HOUR = {".TA": 15, "": 21}         # roughly when each market's sessio
 REACT_MIN = 6            # cases of one kind before its learned reaction is used
 
 
+MARKET_OPEN = {".TA": (IL, 9, 45), "": (ZoneInfo("America/New_York"), 9, 30)}
+
+
 def _close_time(t, suffix):
     return datetime(t.year, t.month, t.day, CLOSE_UTC_HOUR[suffix], tzinfo=timezone.utc)
+
+
+def _open_time(t, suffix):
+    tz, hh, mm = MARKET_OPEN[suffix]
+    return datetime(t.year, t.month, t.day, hh, mm, tzinfo=tz)
+
+
+def merge_bars(closes, intraday, seen):
+    """The daily series sometimes arrives without the latest finished session (seen on Tel Aviv stocks before
+    the next open). Fill such holes from the bars earlier scans saw and from the 15-minute series, so a
+    forecast is never made from, or judged against, a session older than the real last one."""
+    if not closes:
+        return closes
+    tz = closes[-1][0].tzinfo
+    have = {t.date() for t, _ in closes}
+    first = closes[0][0].date()
+    extra = {}
+    for t, c in intraday:
+        day = t.astimezone(tz).date()
+        if day not in have:
+            extra[day] = c                      # the last 15-minute price of that session
+    for d, c in (seen or {}).items():
+        day = datetime.fromisoformat(d).date()
+        if day not in have and day > first:
+            extra[day] = c                      # a daily bar seen earlier beats the 15-minute price
+    if not extra:
+        return closes
+    return sorted(closes + [(datetime(d.year, d.month, d.day, tzinfo=tz), c) for d, c in extra.items()])
+
+
+def judge_window(f, closes, suffix, now):
+    """The two prices a forecast is judged between: (reference price, its session, target close, its session),
+    or None until the target session has closed. The target is the first session that opens after the call
+    was made (the h-th for longer horizons); the reference is the close just before it, or the price recorded
+    with the call when that earlier session had not closed yet."""
+    made = parse_iso(f["at"])
+    h = int(f.get("horizonDays") or 1)
+    idx = [i for i, (t, _) in enumerate(closes)
+           if _open_time(t, suffix) > made and (not f.get("barDate") or t.date().isoformat() > f["barDate"])]
+    if len(idx) < h or idx[0] == 0:
+        return None
+    t2, p2 = closes[idx[h - 1]]
+    if _close_time(t2, suffix) > now:
+        return None
+    t1, p1 = closes[idx[0] - 1]
+    live = _close_time(t1, suffix) > made and f.get("priceAt")
+    ref = f["priceAt"] if live else p1
+    if not live and idx[0] >= 2:               # the move of the session before the call, for the naive baseline
+        f["chg"] = round((p1 / closes[idx[0] - 2][1] - 1) * 100, 2)
+    return ref, t1.date().isoformat(), p2, t2.date().isoformat()
+
+
+def _outcome(direction, chg, h):
+    band = 0.5 if h == 1 else 1.0
+    return chg > band if direction == "up" else chg < -band if direction == "down" else abs(chg) <= 1.5 * h ** 0.5
+
+
+def drop_duplicates(forecasts):
+    """One judged call per stock, horizon and target session: the latest one made. Removes the others in place."""
+    best = {}
+    for f in forecasts:
+        if f.get("targetDate"):
+            k = (f["stockId"], int(f.get("horizonDays") or 1), f["targetDate"])
+            if k not in best or f["at"] > best[k]["at"]:
+                best[k] = f
+    drop = [f for f in forecasts if f.get("targetDate")
+            and best[(f["stockId"], int(f.get("horizonDays") or 1), f["targetDate"])] is not f]
+    for f in drop:
+        forecasts.remove(f)
+    return len(drop)
+
+
+def rebuild_weights(forecasts, weights):
+    """The record of each deciding signal, recounted from the judged calls."""
+    bands = {k: v.get("band") for k, v in weights.items()}
+    weights.clear()
+    for f in forecasts:
+        if f.get("outcome") and f["dir"] != "flat" and int(f.get("horizonDays") or 1) == 1:
+            w = weights.setdefault(f.get("signal") or "other", {"n": 0, "ok": 0})
+            w["n"] += 1
+            w["ok"] += f["outcome"] == "correct"
+    for k, w in weights.items():
+        if bands.get(k):
+            w["band"] = bands[k]
+
+
+def rejudge(forecasts, bars, weights, lessons, now):
+    """One-time repair: judge every recorded call again by the corrected rule, drop duplicates, and take back
+    what was learned from wrong verdicts. Returns (verdicts changed, duplicates dropped, lessons withdrawn)."""
+    changed = 0
+    for f in forecasts:
+        if not f.get("outcome") or f["stockId"] not in bars:
+            continue
+        suffix, closes = bars[f["stockId"]]
+        w = judge_window(f, closes, suffix, now)
+        old = (f["outcome"], f.get("priceAfter"))
+        if not w:                               # its real target session has not closed yet: open again
+            for k in ("outcome", "priceAfter", "resolvedAt", "targetDate"):
+                f.pop(k, None)
+            f["outcome"] = None
+            changed += 1
+            continue
+        ref, ref_date, price, target = w
+        h = int(f.get("horizonDays") or 1)
+        ok = _outcome(f["dir"], (price / ref - 1) * 100, h)
+        f.update(outcome="correct" if ok else "wrong", priceAt=round(ref, 2), barDate=ref_date,
+                 priceAfter=round(price, 2), targetDate=target)
+        changed += old != (f["outcome"], f["priceAfter"])
+    dups = drop_duplicates(forecasts)
+    rebuild_weights(forecasts, weights)
+    still_wrong = {f["id"] for f in forecasts if f.get("outcome") == "wrong"}
+    gone = [l for l in lessons if l["id"].startswith("l-miss-") and l["id"][7:] not in still_wrong]
+    for l in gone:
+        lessons.remove(l)
+        if not any(x["id"].startswith("l-miss-") and x.get("stockId") == l.get("stockId") for x in lessons):
+            ADJ.pop(l.get("stockId"), None)
+    return changed, dups, len(gone)
 
 
 def _stat_add(bucket, key, signed, move):
@@ -1776,33 +1896,26 @@ def make_forecast(score, reasons, accuracy, now, cap=None, earnings_in=None):
 
 
 def resolve_forecasts(forecasts, prices, now, weights, bars=None):
-    """Judge each open forecast against the close of the first session after it was made, once that
-    session has ended, and learn from the result."""
+    """Judge each open forecast against the close of the first session that opened after it was made, once
+    that session has ended, and learn from the result. bars: {stock id: (ticker suffix, daily closes)}."""
     for f in forecasts:
-        if f.get("outcome") or f["stockId"] not in prices:
+        if f.get("outcome") or f["stockId"] not in prices or f["stockId"] not in (bars or {}):
             continue
-        closes = (bars or {}).get(f["stockId"])
+        suffix, closes = bars[f["stockId"]]
+        w = judge_window(f, closes, suffix, now)
+        if not w:
+            continue
+        ref, ref_date, price, target = w
         h = int(f.get("horizonDays") or 1)
-        if closes and f.get("barDate"):
-            later = [(t, c) for t, c in closes if t.date().isoformat() > f["barDate"]]
-            if len(later) < h:
-                continue
-            start, price = later[h - 1]
-            if len(later) == h and (now - start) < timedelta(hours=20):
-                continue                     # that session is still trading: its price is not a close yet
-        else:                                # records made before barDate existed
-            price, last_bar = prices[f["stockId"]]
-            made = parse_iso(f["at"])
-            if (now - made) < timedelta(hours=20) or last_bar.date() <= made.date():
-                continue
-        chg = (price / f["priceAt"] - 1) * 100
-        band = 0.5 if h == 1 else 1.0
-        ok = chg > band if f["dir"] == "up" else chg < -band if f["dir"] == "down" else abs(chg) <= 1.5 * h ** 0.5
-        f.update(outcome="correct" if ok else "wrong", priceAfter=round(price, 2), resolvedAt=iso(now))
+        ok = _outcome(f["dir"], (price / ref - 1) * 100, h)
+        f.update(outcome="correct" if ok else "wrong", priceAt=round(ref, 2), barDate=ref_date,
+                 priceAfter=round(price, 2), targetDate=target, resolvedAt=iso(now))
         if f["dir"] != "flat" and h == 1:   # a "no clear direction" call teaches nothing about a signal
             w = weights.setdefault(f.get("signal") or "other", {"n": 0, "ok": 0})
             w["n"] += 1
             w["ok"] += int(ok)
+    if drop_duplicates(forecasts):
+        rebuild_weights(forecasts, weights)
 
 
 def accuracy_for(forecasts, stock_id):
@@ -2251,6 +2364,7 @@ def run(now=None):
     fund = state.get("fund") or {}
     fund_budget = 4                              # company facts are refreshed once a day, a few per scan
     hist_by_id = {}
+    seen_bars = dict(state.get("bars") or {})    # the latest daily bars each scan saw, to fill holes in the feed
     quotes = {}                                  # latest price and its time per stock, for the paper portfolio
     fx = state.get("fx")
     if full or not fx:                           # shekels per dollar, for the paper portfolio
@@ -2425,6 +2539,8 @@ def run(now=None):
                 div = 100.0 if (cur in ("ILA", "ILa") or (cur is None and st["ticker"].endswith(".TA"))) else 1.0
                 closes = [(aware(t), c / div) for t, c in closes]
                 intraday = [(aware(t), c) for t, c in intraday]
+                closes = merge_bars(closes, [(t, c / div) for t, c in intraday], seen_bars.get(st["id"]))
+                seen_bars[st["id"]] = {t.date().isoformat(): round(c, 4) for t, c in closes[-15:]}
                 price = closes[-1][1]
                 change = (price / closes[-2][1] - 1) * 100
                 if len(closes) >= 6:
@@ -2549,7 +2665,21 @@ def run(now=None):
 
     update_reactions(events, hist_by_id, bench, REACT, now)
     reaction_lessons(lessons, now)
-    resolve_forecasts(forecasts, prices, now, weights, {st["id"]: closes for st, closes in hist})
+    judge_bars = {st["id"]: (".TA" if st["ticker"].endswith(".TA") else "", closes) for st, closes in hist}
+    if state.get("judgeV") != 2 and judge_bars:
+        if any(f.get("outcome") for f in forecasts):
+            n_ch, n_dup, n_gone = rejudge(forecasts, judge_bars, weights, lessons, now)
+            if n_ch or n_dup:
+                add_lesson(lessons, "l-fix-judging-v2", now, "תוקנה שגיאה בבדיקת התחזיות עצמה",
+                           f"תחזיות הבוקר על מניות תל אביב נבדקו מול יום מסחר שהסתיים לפני שהתחזית ניתנה, כי נתוני "
+                           f"היום הקודם חסרו לפני פתיחת המסחר. בנוסף נספרו תחזיות כפולות על אותו יום מסחר. "
+                           f"{n_ch} בדיקות השתנו, {n_dup} כפילויות הוסרו, {n_gone} לקחי החטאה בוטלו.",
+                           "כל תחזית נבדקת עכשיו מול יום המסחר הראשון שנפתח אחריה, ומחיר הייחוס הוא הסגירה שלפניו. "
+                           "נתוני יום חסרים מושלמים מסריקות קודמות. אחוזי הפגיעה, משקלי האותות והכיול חושבו מחדש, "
+                           "והשוואת השיפור היומי מתחילה מחדש מהיום.", sig=3, cat="fix")
+                state["kpi"] = []                 # the earlier snapshots were taken with the wrong verdicts
+        state["judgeV"] = 2
+    resolve_forecasts(forecasts, prices, now, weights, judge_bars)
     post_mortems(forecasts, events, stocks_by_id, lessons, now)
     weight_lessons(weights, lessons, now)
     model["confCap"] = calibrate(forecasts, model, lessons, now)
@@ -2753,6 +2883,7 @@ def run(now=None):
                "reddit": state.get("reddit"), "earn": state.get("earn"), "weeklySent": state.get("weeklySent"),
                "weeklyText": state.get("weeklyText"), "tgBot": state.get("tgBot"),
                "toldStories": state.get("toldStories"), "paper": paper_state, "paperAvoid": avoid, "fx": fx,
+               "bars": seen_bars, "judgeV": state.get("judgeV"),
                "kpi": kpis}
     # a refused key can only be fixed in GitHub's secrets, which a running job does not see: ask the loop
     # to hand over to a fresh run soon, so a corrected key takes effect within about 20 minutes

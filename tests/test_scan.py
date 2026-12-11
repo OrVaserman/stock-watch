@@ -560,3 +560,68 @@ assert all("chg" in f for f in pub["forecasts"]), "each forecast keeps the day's
 assert scan.classify_allowance(datetime(2026, 12, 14, 22, 30, tzinfo=timezone.utc)) <= scan.MODEL_DAILY_CAP - scan.MODEL_RESERVE
 assert scan.classify_allowance(datetime(2026, 12, 14, 4, 0, tzinfo=timezone.utc)) < 40
 print("improvement report checks passed")
+
+
+# ---- part 11: a daily series that arrives without the last finished session ----------------
+# Seen live on Tel Aviv stocks: before the open, the feed's last daily bar was two sessions old. Calls were
+# then priced from that old close and "judged" against a session that had ended before they were made.
+TA = scan.IL
+def tb(day, price):
+    return (datetime(2026, 12, day, tzinfo=TA), price)
+full = [tb(7, 72.9), tb(8, 74.13), tb(9, 73.1), tb(10, 73.79)]
+holed = full[:-1]                                           # Friday 09:00: Thursday's bar is missing
+m = scan.merge_bars(holed, [], {"2026-12-09": 73.1, "2026-12-10": 73.79})
+assert [t.day for t, _ in m] == [7, 8, 9, 10] and m[-1][1] == 73.79, "a bar seen by an earlier scan fills the hole"
+m = scan.merge_bars(holed, [(datetime(2026, 12, 10, 13, 0, tzinfo=timezone.utc), 73.6),
+                            (datetime(2026, 12, 10, 15, 15, tzinfo=timezone.utc), 73.8)], {})
+assert m[-1][0].day == 10 and m[-1][1] == 73.8, "otherwise the 15-minute series does"
+assert scan.merge_bars(full, [], {"2026-12-10": 1.0}) == full, "a bar the feed has is never overridden"
+
+fri9 = datetime(2026, 12, 11, 7, 0, tzinfo=timezone.utc)   # Friday 09:00 in Israel, before the open
+call = {"id": "poli-2026-12-11", "stockId": "poli", "at": scan.iso(fri9), "dir": "up", "confidence": 60, "horizonDays": 1,
+        "priceAt": 73.1, "barDate": "2026-12-09", "outcome": None, "signal": "macro"}      # recorded from the old bar
+both = full + [tb(11, 74.25)]
+assert scan.judge_window(dict(call), both, ".TA", fri9 + timedelta(hours=2)) is None, "Thursday is not the target: it ended before the call"
+ref, ref_day, price, target = scan.judge_window(dict(call), both, ".TA", fri9 + timedelta(hours=10))
+assert (ref, ref_day, price, target) == (73.79, "2026-12-10", 74.25, "2026-12-11"), (ref, ref_day, price, target)
+fs11 = [dict(call), dict(call, id="poli-2026-12-10b", at=scan.iso(fri9 - timedelta(hours=3)), dir="down")]
+w11 = {}
+scan.resolve_forecasts(fs11, {"poli": (74.25, both[-1][0])}, fri9 + timedelta(hours=10), w11, {"poli": (".TA", both)})
+assert len(fs11) == 1 and fs11[0]["id"] == "poli-2026-12-11", "one judged call per stock and target session: the latest"
+assert fs11[0]["outcome"] == "correct" and fs11[0]["priceAt"] == 73.79 and fs11[0]["chg"] == round((73.79 / 73.1 - 1) * 100, 2)
+assert w11 == {"macro": {"n": 1, "ok": 1}}, w11
+
+# a call recorded mid-session keeps its own live price as the reference and targets the next session
+mid = dict(call, id="poli-mid", at="2026-12-09T10:29:00Z", priceAt=73.4, barDate="2026-12-09")
+ref, ref_day, price, target = scan.judge_window(mid, both, ".TA", fri9)
+assert (ref, target) == (73.4, "2026-12-10")
+
+# the repair: verdicts given by the old rule are replaced, and a lesson that rested on one is withdrawn
+old = [dict(call, outcome="wrong", priceAfter=73.0, resolvedAt="2026-12-11T08:40:00Z"),
+       dict(call, id="poli-2026-12-10", at="2026-12-10T07:00:00Z", priceAt=74.13, barDate="2026-12-08", outcome="wrong",
+            priceAfter=73.1, resolvedAt="2026-12-10T08:45:00Z")]
+ls11 = [{"id": "l-miss-poli-2026-12-10", "stockId": "poli", "at": "2026-12-10T08:45:00Z", "title": "x"}]
+scan.ADJ.clear(); scan.ADJ.update({"poli": {"macro": 0.85}})
+w11 = {"macro": {"n": 2, "ok": 0, "band": "mid"}}
+n_ch, n_dup, n_gone = scan.rejudge(old, {"poli": (".TA", both)}, w11, ls11, fri9 + timedelta(hours=10))
+assert (n_ch, n_dup, n_gone) == (2, 0, 1) and not ls11 and "poli" not in scan.ADJ, (n_ch, n_dup, n_gone)
+assert [f["outcome"] for f in old] == ["correct", "correct"] and old[1]["priceAt"] == 73.1 and old[1]["priceAfter"] == 73.79
+assert w11 == {"macro": {"n": 2, "ok": 2, "band": "mid"}}, w11
+print("judging checks passed")
+
+# the same through a whole scan: Thursday's bar is seen on Thursday, missing on Friday morning
+scan.DATA = tmp / "data11.json"
+scan.STATE = tmp / "state11.json"
+scan.ANALYSIS = tmp / "analysis11.json"
+thu = datetime(2026, 12, 17, 16, 0, tzinfo=timezone.utc)
+scan.fetch_prices = fake_prices(110.0, 106.0, thu)
+scan.run(thu)
+def holed_prices(ticker):
+    series, cur = fake_prices(110.0, 106.0, thu)(ticker)
+    return series[:-1], cur
+scan.fetch_prices = holed_prices
+res, _ = scan.run(thu + timedelta(hours=15, minutes=5))                 # Friday 09:05 in Israel
+f11 = [f for f in res["forecasts"] if f["id"] == "poli-2026-12-18"][0]
+assert f11["priceAt"] == 110.0 and f11["barDate"] == "2026-12-17", f11
+assert json.loads(scan.STATE.read_text(encoding="utf-8"))["judgeV"] == 2
+print("missing-bar scan checks passed")

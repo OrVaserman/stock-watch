@@ -814,7 +814,7 @@ function renderLearn(){var R=resolved(),all=rate(R),p=clear($("accPanel"));
     Object.keys(E).forEach(function(k){var e=E[k],row=el("div","fh");add(row,el("span",null,EN[k]||k),el("span","num mute",(e.items||0)+" כותרות נבדקו"),el("span","num",(e.new||0)+" חדשות"));SP.appendChild(row)});
     if(isNum(SR.lagMedian))SP.appendChild(el("p",null,"זמן גילוי חציוני: "+fmtNum(SR.lagMedian,1)+" שעות מהפרסום"+(isNum(SR.lagImportant)?", ובידיעות חשובות "+fmtNum(SR.lagImportant,1)+" שעות":"")+" ("+SR.lagN+" ידיעות)."));
     SP.appendChild(el("p","note",(SR.aiQueries||0)+" חיפושים ו-"+(SR.aiAliases||0)+" שמות נוספים (מוצרים, חברות בנות, מנהלים) הוצעו על ידי Gemini ונסרקים. "+(SR.promoted||0)+" חיפושים קודמו לסריקה הקבועה אחרי שתפסו ידיעה שהתפספסה. חיפוש שלא מוצא כלום 30 פעמים רץ לעיתים רחוקות יותר."))}
-  var ls=clear($("lessons")),LF=S.lf||"all",CAT_L={miss:"החטאה",search:"חיפוש",weights:"משקלים",tuning:"כוונון",trading:"מסחר דמה",reaction:"תגובת שוק",calibration:"ביטחון"};
+  var ls=clear($("lessons")),LF=S.lf||"all",CAT_L={miss:"החטאה",search:"חיפוש",weights:"משקלים",tuning:"כוונון",trading:"מסחר דמה",fix:"תיקון",reaction:"תגובת שוק",calibration:"ביטחון"};
   ls.appendChild(el("h3",null,"לקחים שהבוט הפיק"));
   var fl=el("div","chips");[["all","הכול"],["sig","משמעותיים"],["miss","החטאות"],["search","חיפוש"]].forEach(function(c){var b=el("button","chip",c[1]);b.type="button";b.setAttribute("aria-pressed",String(LF===c[0]));b.addEventListener("click",function(){S.lf=c[0];renderLearn()});fl.appendChild(b)});ls.appendChild(fl);
   var LL=S.lessons.filter(function(x){return LF==="all"||(LF==="sig"?(x.sig||1)>=2:x.cat===LF)});
