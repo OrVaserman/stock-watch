@@ -1451,7 +1451,7 @@ def merge_bars(closes, intraday, seen):
     forecast is never made from, or judged against, a session older than the real last one."""
     if not closes:
         return closes
-    tz = closes[-1][0].tzinfo
+    tz, stamp = closes[-1][0].tzinfo, closes[-1][0]
     have = {t.date() for t, _ in closes}
     first = closes[0][0].date()
     extra = {}
@@ -1465,7 +1465,9 @@ def merge_bars(closes, intraday, seen):
             extra[day] = c                      # a daily bar seen earlier beats the 15-minute price
     if not extra:
         return closes
-    return sorted(closes + [(datetime(d.year, d.month, d.day, tzinfo=tz), c) for d, c in extra.items()])
+    # the new stamps are copies of a real one with the date changed, so they carry the feed's own time zone
+    filled = closes + [(stamp.replace(year=d.year, month=d.month, day=d.day), c) for d, c in extra.items()]
+    return sorted(filled, key=lambda b: (b[0].date(), b[0].utcoffset() or timedelta(0)))
 
 
 def judge_window(f, closes, suffix, now):
@@ -2592,7 +2594,8 @@ def run(now=None):
                 div = 100.0 if (cur in ("ILA", "ILa") or (cur is None and st["ticker"].endswith(".TA"))) else 1.0
                 closes = [(aware(t), c / div) for t, c in closes]
                 intraday = [(aware(t), c) for t, c in intraday]
-                closes = merge_bars(closes, [(t, c / div) for t, c in intraday], seen_bars.get(st["id"]))
+                closes = safe(merge_bars, closes, [(t, c / div) for t, c in intraday], seen_bars.get(st["id"]),
+                              default=closes)
                 seen_bars[st["id"]] = {t.date().isoformat(): round(c, 4) for t, c in closes[-15:]}
                 base = base_rates(closes)
                 price = closes[-1][1]

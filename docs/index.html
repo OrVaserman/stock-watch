@@ -1025,7 +1025,7 @@ function renderPaper(){var P=S.paper,root=clear($("paperRoot"));
 /* ---------- header, routing ---------- */
 function setStatus(cls,text){$("status").className=cls||"mute";$("statusText").textContent=text}
 function renderHead(){var act=active();$("sStocks").textContent=S.loaded?act.length:"–";
-  var r=rate(resolved());$("sAcc").textContent=r.n?r.p+"%":"–";$("sAccLbl").textContent=r.n?"דיוק ב-"+r.n+" תחזיות שנבדקו":"דיוק התחזיות, עוד לא נבדקו";
+  var r=rate(resolved().filter(function(f){return f.basis!=="base"}));$("sAcc").textContent=r.n?r.p+"%":"–";$("sAccLbl").textContent=r.n?"דיוק ב-"+r.n+" תחזיות שנבדקו":"דיוק התחזיות, עוד לא נבדקו";
   var lim=Date.now()-864e5;$("sImp").textContent=S.loaded?S.updates.filter(function(u){var d=dt(u.at);return u.important&&d&&d>lim&&liveUpdate(u)}).length:"–";
   var mv=clear($("movers")),T=act.filter(function(s){return isNum(px(s).chg)});mv.hidden=T.length<2;
   if(T.length>=2){T.sort(function(a,b){return px(b).chg-px(a).chg});var up=T.filter(function(s){return px(s).chg>0}).length,dn=T.filter(function(s){return px(s).chg<0}).length;

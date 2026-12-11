@@ -577,6 +577,17 @@ m = scan.merge_bars(holed, [(datetime(2026, 12, 10, 13, 0, tzinfo=timezone.utc),
 assert m[-1][0].day == 10 and m[-1][1] == 73.8, "otherwise the 15-minute series does"
 assert scan.merge_bars(full, [], {"2026-12-10": 1.0}) == full, "a bar the feed has is never overridden"
 
+try:                                                         # the price feed stamps its bars with pytz zones
+    import pytz
+    ptz = pytz.timezone("Asia/Jerusalem")
+    pfull = [(ptz.localize(datetime(2026, 12, d)), c) for d, c in ((7, 72.9), (8, 74.13), (9, 73.1))]
+    m = scan.merge_bars(pfull, [(datetime(2026, 12, 10, 15, 15, tzinfo=timezone.utc), 73.8)], {"2026-12-08": 1.0})
+    assert [(t.day, t.utcoffset()) for t, _ in m] == [(d, timedelta(hours=2)) for d in (7, 8, 9, 10)] and m[-1][1] == 73.8, m
+    assert scan.judge_window({"at": "2026-12-10T07:00:00Z", "barDate": "2026-12-08", "priceAt": 74.13, "horizonDays": 1},
+                             m, ".TA", datetime(2026, 12, 10, 16, 0, tzinfo=timezone.utc))[2:] == (73.8, "2026-12-10")
+except ImportError:
+    pass
+
 fri9 = datetime(2026, 12, 11, 7, 0, tzinfo=timezone.utc)   # Friday 09:00 in Israel, before the open
 call = {"id": "poli-2026-12-11", "stockId": "poli", "at": scan.iso(fri9), "dir": "up", "confidence": 60, "horizonDays": 1,
         "priceAt": 73.1, "barDate": "2026-12-09", "outcome": None, "signal": "macro"}      # recorded from the old bar

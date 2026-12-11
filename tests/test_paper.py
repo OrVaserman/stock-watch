@@ -127,6 +127,17 @@ def main():
     acct = {"taxable": {"2026": 800.0 - 300.0}}
     assert paper.tax_due(acct, 2026) == 125.0 and paper.tax_due({"taxable": {"2026": -50.0}}, 2026) == 0.0
 
+    # new year: last year's tax leaves the cash once, and a net loss is carried into the new year
+    ny = datetime(2027, 1, 4, 8, 0, tzinfo=timezone.utc)
+    win = {"cash": 50000.0, "taxable": {"2026": 2000.0}, "taxPaid": 0.0, "ledger": [{"side": "deposit", "d": 50000.0}]}
+    paper._year_end(win, ny)
+    assert win["cash"] == 49500.0 and win["taxPaid"] == 500.0 and win["ledger"][-1]["side"] == "tax" and "2026" not in win["taxable"]
+    paper._year_end(win, ny)
+    assert win["cash"] == 49500.0, "tax is taken once"
+    lose = {"cash": 50000.0, "taxable": {"2026": -800.0}, "taxPaid": 0.0, "ledger": []}
+    paper._year_end(lose, ny)
+    assert lose["cash"] == 50000.0 and lose["taxable"] == {"2027": -800.0}
+
     # an account opened by the first version becomes a full account without losing or inventing money
     old = {"start": paper.iso(T0), "fx": 3.6, "orders": {}, "trades": [], "days": ["2026-12-14"], "strategies": {
         "follow": {"cash": 100000 - 27 * 101 * 3.55 - 250 * 40.0, "fees": {"bank": 97.5, "cheap": 20.0}, "history": [{"d": "2026-12-14", "v": 100010.0}],
