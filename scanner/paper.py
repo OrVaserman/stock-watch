@@ -1,40 +1,47 @@
 """Paper trading on the bot's own forecasts.
 
-A simulation only: no broker, no orders, no real money. Each strategy below starts with the same virtual
-capital in shekels and trades the watched stocks by fixed rules, so the forecasts are judged by what they
-would have earned after costs, not only by how often their direction was right.
+A simulation only: no broker, no orders, no real money. Each strategy below is an account that starts with
+the same virtual capital in shekels and trades the watched stocks by fixed rules, so the forecasts are judged
+by the money they would have made after fees and tax, not only by how often their direction was right.
 
 Rules that keep the simulation honest:
 - A decision is filled only at a price seen after it, at the first scan with a fresh bar for that
   stock's market (never at the forecast's own price, which would be looking ahead).
 - Every order is keyed by strategy, stock, day and side, so a restarted scan never trades twice.
 - It runs forward from its start date; nothing is replayed on past forecasts.
-- Results are reported before and after costs, under two cost profiles (a bank and a low-cost broker).
+- Every shekel is in the ledger: the cash balance always equals the sum of the ledger's cash movements.
+  Fees (bank price list, assumed) leave the cash when the order fills.
+- Tax is accrued the way a bank withholds it: 25% of the year's net realized gain, losses offset gains,
+  fees reduce the gain, and on a dollar stock the part of the gain that only comes from a rise in the dollar
+  is exempt. An estimate, not tax advice.
 - No strategy is tuned or crowned until there are enough trading days and closed trades.
 """
 from datetime import datetime, timedelta, timezone
 
-START_CASH = 100_000.0           # shekels, per strategy
+START_CASH = 100_000.0           # shekels, per account
 MIN_DAYS_TO_JUDGE = 30           # trading days before any strategy is called better than another
 MIN_TRADES_TO_JUDGE = 60
 FRESH_MINUTES = {"ILS": 60, "USD": 30}   # a bar newer than this means that market is trading now
+TAX_RATE = 0.25                  # capital gains tax on an individual's real gain from traded securities
+PRIMARY = "follow"               # the account shown first; the others are comparisons
+LEDGER_KEEP = 400
 
-# cost assumptions per trade (one side): a percentage with a minimum, plus half a spread
+# cost assumptions per order (one side): a percentage with a minimum, plus half a spread
 COSTS = {
     "bank":  {"ILS": (0.0020, 20.0), "USD": (0.0020, 15.0), "spread": 0.0005, "fx": 0.0025},
     "cheap": {"ILS": (0.0008, 5.0),  "USD": (0.0005, 1.5),  "spread": 0.0005, "fx": 0.0010},
 }
 
 STRATEGIES = {
-    "follow":    {"name": "עוקב תחזית", "desc": "קונה כשהתחזית היא עלייה בביטחון 55% ומעלה, מוכר כשהיא כבר לא עלייה. 10% מהתיק לכל מניה.",
+    "follow":    {"name": "עוקב תחזית", "desc": "קונה כשהתחזית היא עלייה בביטחון 55% ומעלה, מוכר כשהיא כבר לא עלייה. 10% מהחשבון לכל מניה.",
                   "min_conf": 55, "size": 0.10, "short": False, "stop": -6.0},
-    "confident": {"name": "רק בביטחון גבוה", "desc": "כמו העוקב, אבל רק בביטחון 62% ומעלה, ו-15% מהתיק לכל מניה.",
+    "confident": {"name": "רק בביטחון גבוה", "desc": "כמו העוקב, אבל רק בביטחון 62% ומעלה, ו-15% מהחשבון לכל מניה.",
                   "min_conf": 62, "size": 0.15, "short": False, "stop": -6.0},
-    "every":     {"name": "כל תחזית כיוון", "desc": "קונה בכל תחזית עלייה ומוכר בחסר בכל תחזית ירידה (ארה\"ב בלבד), בלי סף ביטחון, 8% לכל פוזיציה. אוסף ראיות: ממנו נמדד אם התחזיות על כל מניה מרוויחות.",
+    "every":     {"name": "כל תחזית כיוון", "desc": "קונה בכל תחזית עלייה שנשענת על חדשות ומוכר בחסר בכל תחזית ירידה (ארה\"ב בלבד), בלי סף ביטחון, 8% לכל פוזיציה. אוסף ראיות: ממנו נמדד אם התחזיות על כל מניה מרוויחות.",
                   "min_conf": 0, "size": 0.08, "short": True, "stop": -6.0, "evidence": True},
-    "longshort": {"name": "לונג ושורט", "desc": "קונה בתחזית עלייה ומוכר בחסר בתחזית ירידה (מניות ארה\"ב בלבד), ביטחון 55% ומעלה, 10% לכל פוזיציה.",
+    "longshort": {"name": "קנייה ומכירה בחסר", "desc": "קונה בתחזית עלייה ומוכר בחסר בתחזית ירידה (מניות ארה\"ב בלבד), ביטחון 55% ומעלה, 10% לכל פוזיציה.",
                   "min_conf": 55, "size": 0.10, "short": True, "stop": -6.0},
-    "hold":      {"name": "קנה והחזק (השוואה)", "desc": "קונה את כל המניות הנסחרות בחלקים שווים ביום הראשון ולא נוגע. הבסיס שכל אסטרטגיה צריכה לעבור.",
+    "hold":      {"name": "קנה והחזק", "desc": "קונה את כל המניות הנסחרות בחלקים שווים ביום הראשון ולא נוגע. קו ההשוואה שכל אסטרטגיה צריכה לעבור.",
                   "hold": True},
 }
 
@@ -47,13 +54,19 @@ def parse(s):
     return datetime.fromisoformat(s.replace("Z", "+00:00"))
 
 
+def new_account(now):
+    return {"cash": START_CASH, "held": 0.0, "pos": {}, "fees": 0.0, "feesCheap": 0.0, "realizedGross": 0.0,
+            "taxable": {}, "taxPaid": 0.0, "history": [],
+            "ledger": [{"at": iso(now), "side": "deposit", "d": START_CASH, "cash": START_CASH}]}
+
+
 def new_state(now):
-    return {"start": iso(now), "fx": None, "orders": {}, "trades": [], "days": [],
-            "strategies": {k: {"cash": START_CASH, "pos": {}, "fees": {"bank": 0.0, "cheap": 0.0}, "history": []}
-                           for k in STRATEGIES}}
+    return {"v": 2, "start": iso(now), "fx": None, "orders": {}, "trades": [], "days": [],
+            "strategies": {k: new_account(now) for k in STRATEGIES}}
 
 
 def fee(profile, currency, value):
+    """The cost of one order, in the stock's own currency."""
     pct, minimum = COSTS[profile][currency]
     cost = max(minimum, abs(value) * pct) + abs(value) * COSTS[profile]["spread"]
     if currency == "USD":
@@ -73,64 +86,182 @@ def fresh(quote, now):
 
 
 def equity(st, quotes, fx):
-    total = st["cash"]
+    """What the account is worth now, after the fees already paid and before tax: cash, the collateral held
+    against short sales, and every position at its latest price (a short counts as a debt)."""
+    total = st["cash"] + st.get("held", 0.0)
     for sid, p in st["pos"].items():
-        q = quotes.get(sid) or {}
-        px = q.get("p") or p["last"]
+        px = (quotes.get(sid) or {}).get("p") or p["last"]
         total += to_ils(p["qty"] * px, p["cur"], fx)
     return total
 
 
-def _fill(state, key, strat, sid, side, quote, now, signal=None, conf=None, why=""):
+def _book(st, now, side, d, **more):
+    st["cash"] = round(st["cash"] + d, 2)
+    st["ledger"].append(dict(more, at=iso(now), side=side, d=round(d, 2), cash=st["cash"]))
+    st["ledger"] = st["ledger"][-LEDGER_KEEP:]
+
+
+def _taxable(gain_after_fees, cost, cur, fx_in, fx_out, short):
+    """The part of a closed trade's result that counts for tax. On a long position in a dollar stock the
+    gain that only mirrors a rise in the dollar is exempt; a loss counts in full."""
+    if gain_after_fees <= 0 or short or cur != "USD" or not fx_in:
+        return gain_after_fees
+    return max(0.0, gain_after_fees - max(0.0, cost * (fx_out / fx_in - 1)))
+
+
+def _fill(state, key, strat, sid, side, quote, now, signal=None, conf=None, why="", qty=None):
     """Execute one order at the quote, once. side: buy, sell, short, cover."""
     if key in state["orders"]:
         return None
     st = state["strategies"][strat]
     fx = state["fx"] or 3.7
     cur, px = quote["cur"], quote["p"]
-    out, qty, out_qty = None, 0, 0
+    rate = fx if cur == "USD" else 1.0
+    out = None
     if side in ("buy", "short"):
-        target = (st.get("_equity") or START_CASH) * STRATEGIES[strat].get("size", 0.1)
-        qty = int(target / to_ils(px, cur, fx))
-        if qty <= 0 or (side == "buy" and to_ils(qty * px, cur, fx) > st["cash"]):
+        if qty is None:
+            target = (st.get("_equity") or START_CASH) * STRATEGIES[strat].get("size", 0.1)
+            qty = int(target / (px * rate))
+        value = round(qty * px * rate, 2)
+        cost_fee = round(fee("bank", cur, qty * px) * rate, 2)
+        if qty <= 0 or (value if side == "buy" else 0) + cost_fee > st["cash"]:
             state["orders"][key] = {"at": iso(now), "skipped": "no cash"}
             return None
-        value = to_ils(qty * px, cur, fx)
-        st["cash"] += value if side == "short" else -value
+        if side == "buy":
+            _book(st, now, "buy", -(value + cost_fee), sid=sid, qty=qty, p=px, cur=cur, fx=rate, value=value, fee=cost_fee)
+        else:                                   # the sale's proceeds are held as collateral, not free cash
+            st["held"] = round(st.get("held", 0.0) + value, 2)
+            _book(st, now, "short", -cost_fee, sid=sid, qty=qty, p=px, cur=cur, fx=rate, value=value, fee=cost_fee)
         st["pos"][sid] = {"qty": qty if side == "buy" else -qty, "entry": px, "at": iso(now), "cur": cur, "last": px,
-                          "signal": signal, "conf": conf}
+                          "fxIn": rate, "cost": value, "feeIn": cost_fee, "signal": signal, "conf": conf}
+        traded = qty * px
     else:
         p = st["pos"].pop(sid, None)
         if not p:
             state["orders"][key] = {"at": iso(now), "skipped": "no position"}
             return None
-        out_qty = p["qty"]
-        value = to_ils(p["qty"] * px, cur, fx)
-        st["cash"] += value                       # a short buys back: qty is negative, so this pays out
-        gross = (px / p["entry"] - 1) * 100 * (1 if p["qty"] > 0 else -1)
-        out = {"strategy": strat, "stockId": sid, "side": "long" if p["qty"] > 0 else "short", "entryAt": p["at"],
-               "exitAt": iso(now), "entry": p["entry"], "exit": px, "grossPct": round(gross, 2),
-               "signal": p.get("signal"), "conf": p.get("conf"), "why": why, "cur": cur,
-               "valueIls": round(abs(to_ils(p["qty"] * p["entry"], cur, fx)), 2)}
-        for prof in COSTS:
-            both = fee(prof, cur, abs(p["qty"]) * p["entry"]) + fee(prof, cur, abs(p["qty"]) * px)
-            out[f"net_{prof}"] = round(gross - 100 * both / (abs(p["qty"]) * p["entry"]), 2)
+        n = abs(p["qty"])
+        short = p["qty"] < 0
+        cost = p.get("cost") or round(n * p["entry"] * rate, 2)
+        fee_in = p.get("feeIn", 0.0)
+        value = round(n * px * rate, 2)
+        cost_fee = round(fee("bank", cur, n * px) * rate, 2)
+        if short:                               # buy the shares back out of the collateral
+            st["held"] = round(st.get("held", 0.0) - cost, 2)
+            gross = cost - value
+            _book(st, now, "cover", cost - value - cost_fee, sid=sid, qty=n, p=px, cur=cur, fx=rate, value=value,
+                  fee=cost_fee, pnl=round(gross - cost_fee - fee_in, 2))
+        else:
+            gross = value - cost
+            _book(st, now, "sell", value - cost_fee, sid=sid, qty=n, p=px, cur=cur, fx=rate, value=value,
+                  fee=cost_fee, pnl=round(gross - cost_fee - fee_in, 2))
+        net = gross - cost_fee - fee_in
+        st["realizedGross"] = round(st.get("realizedGross", 0.0) + gross, 2)
+        year = str(now.year)
+        taxable = _taxable(net, cost, cur, p.get("fxIn"), rate, short)
+        st["taxable"][year] = round(st["taxable"].get(year, 0.0) + taxable, 2)
+        cheap = (fee("cheap", cur, n * p["entry"]) + fee("cheap", cur, n * px)) * rate
+        out = {"strategy": strat, "stockId": sid, "side": "short" if short else "long", "entryAt": p["at"],
+               "exitAt": iso(now), "entry": p["entry"], "exit": px, "qty": n, "cur": cur, "why": why,
+               "signal": p.get("signal"), "conf": p.get("conf"), "valueIls": cost, "exitIls": value,
+               "feesIls": round(cost_fee + fee_in, 2), "grossIls": round(gross, 2), "pnlIls": round(net, 2),
+               "taxableIls": round(taxable, 2), "grossPct": round(100 * gross / cost, 2),
+               "net_bank": round(100 * net / cost, 2), "net_cheap": round(100 * (gross - cheap) / cost, 2)}
         state["trades"].append(out)
         state["trades"] = state["trades"][-500:]
-    traded = abs(qty if side in ("buy", "short") else out_qty) * px      # in the stock's own currency
-    for prof in COSTS:
-        st["fees"][prof] = round(st["fees"][prof] + to_ils(fee(prof, cur, traded), cur, fx), 2)
+        traded = n * px
+    st["fees"] = round(st["fees"] + cost_fee, 2)
+    st["feesCheap"] = round(st.get("feesCheap", 0.0) + fee("cheap", cur, traded) * rate, 2)
     state["orders"][key] = {"at": iso(now), "side": side, "sid": sid, "p": px}
     return out
 
 
+def tax_due(st, year):
+    """Tax accrued on this year's closed trades and not yet paid."""
+    return round(TAX_RATE * max(0.0, st["taxable"].get(str(year), 0.0)), 2)
+
+
+def _year_end(st, now):
+    """On the first scan of a new year the old year's tax leaves the cash, and a net loss carries forward."""
+    for year in sorted(y for y in st["taxable"] if int(y) < now.year):
+        amount = st["taxable"].pop(year)
+        tax = round(TAX_RATE * max(0.0, amount), 2)
+        if tax:
+            _book(st, now, "tax", -tax, note=year)
+            st["taxPaid"] = round(st.get("taxPaid", 0.0) + tax, 2)
+        elif amount < 0:
+            st["taxable"][str(now.year)] = round(st["taxable"].get(str(now.year), 0.0) + amount, 2)
+
+
+def migrate(state, now):
+    """Accounts opened by the first version kept fees aside and counted short proceeds as cash. Rebuild each
+    one as a proper account: fees leave the cash, short proceeds are held, and the ledger starts with the
+    deposit and the open positions. A difference left by old exchange rates is booked as one adjustment."""
+    if not state or state.get("v") == 2:
+        return state
+    fx_now = state.get("fx") or 3.7
+    for k, old in state["strategies"].items():
+        fees = old.get("fees") if isinstance(old.get("fees"), dict) else {"bank": 0.0, "cheap": 0.0}
+        st = new_account(parse(state["start"]))
+        st["bought"] = old.get("bought")
+        mine = [t for t in state.get("trades", []) if t["strategy"] == k]
+        # the dollar rate the old cash balance implies for the open positions (none were closed yet)
+        usd = sum(p["qty"] * p["entry"] for p in old["pos"].values() if p["cur"] == "USD")
+        ils = sum(p["qty"] * p["entry"] for p in old["pos"].values() if p["cur"] != "USD")
+        fx = (START_CASH - old["cash"] - ils) / usd if (not mine and abs(usd) > 1) else fx_now
+        if not 0.8 * fx_now < fx < 1.25 * fx_now:
+            fx = fx_now
+        raw = {sid: fee("bank", p["cur"], abs(p["qty"]) * p["entry"]) * (fx if p["cur"] == "USD" else 1.0)
+               for sid, p in old["pos"].items()}
+        scale = fees.get("bank", 0.0) / sum(raw.values()) if (raw and not mine and sum(raw.values())) else 1.0
+        target = old["cash"] - fees.get("bank", 0.0)
+        for sid, p in old["pos"].items():
+            rate = fx if p["cur"] == "USD" else 1.0
+            n = abs(p["qty"])
+            value = round(n * p["entry"] * rate, 2)
+            fee_in = round(raw[sid] * scale, 2)
+            when = parse(p["at"])
+            if p["qty"] > 0:
+                _book(st, when, "buy", -(value + fee_in), sid=sid, qty=n, p=p["entry"], cur=p["cur"], fx=round(rate, 4), value=value, fee=fee_in)
+            else:
+                st["held"] = round(st["held"] + value, 2)
+                target -= value
+                _book(st, when, "short", -fee_in, sid=sid, qty=n, p=p["entry"], cur=p["cur"], fx=round(rate, 4), value=value, fee=fee_in)
+            st["pos"][sid] = dict(p, fxIn=rate, cost=value, feeIn=fee_in)
+        gap = round(target - st["cash"], 2)
+        if abs(gap) >= 1:
+            _book(st, now, "adjust", gap, note="התאמה במעבר לחשבון עם יומן מלא")
+        elif gap and st["pos"]:                 # a few agorot of rounding go into the last order's fee
+            last = st["ledger"][-1]
+            last["fee"] = round(last["fee"] - gap, 2)
+            last["d"] = round(last["d"] + gap, 2)
+            st["cash"] = last["cash"] = round(st["cash"] + gap, 2)
+            st["pos"][last["sid"]]["feeIn"] = last["fee"]
+        mine = [t for t in state.get("trades", []) if t["strategy"] == k]
+        for t in mine:
+            t.setdefault("pnlIls", round(t["net_bank"] * t["valueIls"] / 100, 2))
+            t.setdefault("grossIls", round(t["grossPct"] * t["valueIls"] / 100, 2))
+            t.setdefault("feesIls", round(t["grossIls"] - t["pnlIls"], 2))
+            t.setdefault("taxableIls", t["pnlIls"])
+        st["realizedGross"] = round(sum(t["grossIls"] for t in mine), 2)
+        if mine:
+            st["taxable"][str(now.year)] = round(sum(t["taxableIls"] for t in mine), 2)
+        st["fees"] = round(sum(e.get("fee", 0.0) for e in st["ledger"]), 2) if not mine else round(fees.get("bank", 0.0), 2)
+        st["feesCheap"] = round(fees.get("cheap", 0.0), 2)
+        st["history"] = [{"d": h["d"], "v": h["v"] if h["v"] == START_CASH else round(h["v"] - st["fees"], 2)}
+                         for h in old.get("history", [])]
+        state["strategies"][k] = st
+    state["v"] = 2
+    return state
+
+
 def step(state, stocks, forecasts, quotes, fx, now, avoid=()):
-    """One scan. stocks: [{id, name, currency, traded}]; forecasts: the recorded daily calls; quotes:
+    """One scan. stocks: [{id, name, traded}]; forecasts: the recorded daily calls; quotes:
     {stock id: {p: latest price, t: time of that price, cur}}; fx: shekels per dollar.
-    Returns the closed trades of this step."""
-    state = state if state and state.get("strategies") else new_state(now)
+    Returns (state, the trades closed in this step)."""
+    state = migrate(state, now) if state and state.get("strategies") else new_state(now)
     for k in STRATEGIES:                      # a strategy added later starts with fresh capital
-        state["strategies"].setdefault(k, {"cash": START_CASH, "pos": {}, "fees": {"bank": 0.0, "cheap": 0.0}, "history": []})
+        state["strategies"].setdefault(k, new_account(now))
     if fx:
         state["fx"] = fx
     fx = state["fx"] or 3.7
@@ -141,6 +272,7 @@ def step(state, stocks, forecasts, quotes, fx, now, avoid=()):
                    if int(f.get("horizonDays") or 1) == 1 and parse(f["at"]) >= start and f["at"][:10] == day}
     for k, cfg in STRATEGIES.items():
         st = state["strategies"][k]
+        _year_end(st, now)
         st["_equity"] = equity(st, quotes, fx)
         for sid, p in list(st["pos"].items()):    # mark to market and check stops on every fresh price
             q = quotes.get(sid)
@@ -154,23 +286,15 @@ def step(state, stocks, forecasts, quotes, fx, now, avoid=()):
                         closed.append(t)
         if cfg.get("hold"):
             if not st.get("bought"):
-                live = [s for s in stocks if s.get("traded") and fresh(quotes.get(s["id"]), now)]
-                n = len([s for s in stocks if s.get("traded")]) or 1
-                for s in live:
-                    if s["id"] in st["pos"]:
+                traded = [s for s in stocks if s.get("traded")]
+                n = len(traded) or 1
+                for s in traded:
+                    q = quotes.get(s["id"])
+                    if s["id"] in st["pos"] or not fresh(q, now):
                         continue
-                    key = f"hold|{s['id']}|start|buy"
-                    if key in state["orders"]:
-                        continue
-                    q = quotes[s["id"]]
-                    qty = int((START_CASH / n) / to_ils(q["p"], q["cur"], fx))
-                    if qty > 0:
-                        value = to_ils(qty * q["p"], q["cur"], fx)
-                        st["cash"] -= value
-                        st["pos"][s["id"]] = {"qty": qty, "entry": q["p"], "at": iso(now), "cur": q["cur"], "last": q["p"]}
-                        for prof in COSTS:
-                            st["fees"][prof] = round(st["fees"][prof] + to_ils(fee(prof, q["cur"], qty * q["p"]), q["cur"], fx), 2)
-                        state["orders"][key] = {"at": iso(now), "side": "buy", "sid": s["id"], "p": q["p"]}
+                    rate = fx if q["cur"] == "USD" else 1.0
+                    qty = int((START_CASH * 0.98 / n) / (q["p"] * rate))      # a little is kept for the fees
+                    _fill(state, f"hold|{s['id']}|start|buy", k, s["id"], "buy", q, now, qty=qty)
                 if len(st["pos"]) >= n:
                     st["bought"] = True
             continue
@@ -182,7 +306,8 @@ def step(state, stocks, forecasts, quotes, fx, now, avoid=()):
                 continue                          # stopped out today: no re-entry until tomorrow's call
             pos = st["pos"].get(sid)
             want = 0
-            if (f.get("confidence") or 0) >= cfg["min_conf"]:
+            # a call that only repeats the stock's usual behaviour is not a news forecast: nothing to trade
+            if (f.get("confidence") or 0) >= cfg["min_conf"] and f.get("basis") != "base":
                 if f["dir"] == "up":
                     want = 1
                 elif f["dir"] == "down" and cfg.get("short") and q["cur"] == "USD":
@@ -213,51 +338,89 @@ def step(state, stocks, forecasts, quotes, fx, now, avoid=()):
     return state, closed
 
 
-def summary(state, names):
+def account(st, cfg, names, fx, year, trades):
+    """One account as the site shows it: where the money is and what it earned, in shekels."""
+    hist = st["history"]
+    value = hist[-1]["v"] if hist else START_CASH
+    prev = hist[-2]["v"] if len(hist) >= 2 else START_CASH
+    positions, invested, short_debt, open_pnl, open_taxable, exit_fees = [], 0.0, 0.0, 0.0, 0.0, 0.0
+    for sid, p in st["pos"].items():
+        rate = fx if p["cur"] == "USD" else 1.0
+        n = abs(p["qty"])
+        now_value = round(n * p["last"] * rate, 2)
+        cost = p.get("cost") or round(n * p["entry"] * rate, 2)
+        short = p["qty"] < 0
+        pnl = round((cost - now_value) if short else (now_value - cost), 2)
+        out_fee = fee("bank", p["cur"], n * p["last"]) * rate
+        exit_fees += out_fee
+        open_pnl += pnl
+        open_taxable += _taxable(pnl - out_fee - p.get("feeIn", 0.0), cost, p["cur"], p.get("fxIn"), rate, short)
+        if short:
+            short_debt += now_value
+        else:
+            invested += now_value
+        positions.append({"stockId": sid, "name": names.get(sid, sid), "side": "short" if short else "long", "qty": n,
+                          "entry": p["entry"], "last": p["last"], "cur": p["cur"], "at": p["at"], "costIls": cost,
+                          "valueIls": now_value, "pnlIls": pnl, "pnl": round(100 * pnl / cost, 2) if cost else 0.0})
+    positions.sort(key=lambda x: -x["valueIls"])
+    wins = [t for t in trades if t.get("pnlIls", t.get("net_bank", 0)) > 0]
+    taxable = st["taxable"].get(str(year), 0.0)
+    due = tax_due(st, year)
+    if_sold = round(TAX_RATE * max(0.0, taxable + open_taxable), 2)
+    return {
+        "name": cfg["name"], "desc": cfg["desc"], "start": START_CASH, "value": round(value, 2),
+        "pnlIls": round(value - START_CASH, 2), "ret": round((value / START_CASH - 1) * 100, 2),
+        "retBank": round((value / START_CASH - 1) * 100, 2),
+        "retGross": round(((value + st["fees"]) / START_CASH - 1) * 100, 2),
+        "retCheap": round(((value + st["fees"] - st.get("feesCheap", 0.0)) / START_CASH - 1) * 100, 2),
+        "today": round((value / prev - 1) * 100, 2) if prev else 0.0, "todayIls": round(value - prev, 2),
+        "cash": st["cash"], "held": round(st.get("held", 0.0), 2), "invested": round(invested, 2),
+        "shortDebt": round(short_debt, 2),
+        "realizedGross": round(st.get("realizedGross", 0.0), 2), "openPnl": round(open_pnl, 2),
+        "adjust": round(sum(e["d"] for e in st["ledger"] if e["side"] == "adjust"), 2),
+        "fees": st["fees"], "feesCheap": round(st.get("feesCheap", 0.0), 2),
+        "taxable": round(taxable, 2), "taxDue": due, "taxPaid": round(st.get("taxPaid", 0.0), 2),
+        "afterTax": round(value - due, 2), "afterTaxRet": round(((value - due) / START_CASH - 1) * 100, 2),
+        "ifSold": round(value - exit_fees - if_sold, 2), "ifSoldTax": if_sold, "ifSoldFees": round(exit_fees, 2),
+        "trades": len(trades), "wins": len(wins), "winRate": round(100 * len(wins) / len(trades)) if trades else None,
+        "turnover": round(sum(e.get("value", 0.0) for e in st["ledger"] if e["side"] in ("buy", "sell", "short", "cover")), 2),
+        "positions": positions, "history": hist[-120:],
+        "ledger": [dict(e, name=names.get(e.get("sid"), e.get("sid"))) for e in st["ledger"][-60:]][::-1]}
+
+
+def summary(state, names, now=None):
     """What the site and the daily report show."""
-    if not state or not state.get("strategies"):
+    if not state or not state.get("strategies") or state.get("v") != 2:
         return None
+    fx = state.get("fx") or 3.7
+    year = (now or datetime.now(timezone.utc)).year
     out = {"start": state["start"], "days": len(state["days"]), "fx": state.get("fx"), "strategies": {},
+           "primary": PRIMARY, "taxRate": TAX_RATE, "startCash": START_CASH,
            "judging": len(state["days"]) >= MIN_DAYS_TO_JUDGE and len(state["trades"]) >= MIN_TRADES_TO_JUDGE,
            "needDays": MIN_DAYS_TO_JUDGE, "needTrades": MIN_TRADES_TO_JUDGE, "costs": COSTS}
     for k, cfg in STRATEGIES.items():
-        st = state["strategies"][k]
-        hist = st["history"]
-        value = hist[-1]["v"] if hist else START_CASH
-        prev = hist[-2]["v"] if len(hist) >= 2 else START_CASH
-        tr = [t for t in state["trades"] if t["strategy"] == k]
-        wins = [t for t in tr if t["net_bank"] > 0]
-        out["strategies"][k] = {
-            "name": cfg["name"], "desc": cfg["desc"], "valueGross": round(value, 2),
-            "valueBank": round(value - st["fees"]["bank"], 2), "valueCheap": round(value - st["fees"]["cheap"], 2),
-            "retGross": round((value / START_CASH - 1) * 100, 2),
-            "retBank": round(((value - st["fees"]["bank"]) / START_CASH - 1) * 100, 2),
-            "retCheap": round(((value - st["fees"]["cheap"]) / START_CASH - 1) * 100, 2),
-            "today": round((value / prev - 1) * 100, 2) if prev else 0.0,
-            "trades": len(tr), "winRate": round(100 * len(wins) / len(tr)) if tr else None,
-            "positions": [{"stockId": sid, "name": names.get(sid, sid), "side": "long" if p["qty"] > 0 else "short",
-                           "entry": p["entry"], "last": p["last"], "cur": p["cur"],
-                           "pnl": round((p["last"] / p["entry"] - 1) * 100 * (1 if p["qty"] > 0 else -1), 2)}
-                          for sid, p in st["pos"].items()],
-            "history": hist[-120:], "feesBank": st["fees"]["bank"], "feesCheap": st["fees"]["cheap"]}
+        out["strategies"][k] = account(state["strategies"][k], cfg, names, fx, year,
+                                       [t for t in state["trades"] if t["strategy"] == k])
     # what the forecasts on each stock earn: only the evidence strategy counts, one trade per call, so
     # several strategies taking the same call are not counted as several cases
     by = {}
     for t in state["trades"]:
         if not STRATEGIES.get(t["strategy"], {}).get("evidence"):
             continue
-        b = by.setdefault(t["stockId"], {"n": 0, "win": 0, "sum": 0.0, "gross": 0.0})
+        b = by.setdefault(t["stockId"], {"n": 0, "win": 0, "sum": 0.0, "gross": 0.0, "ils": 0.0})
         b["n"] += 1
         b["win"] += t["net_cheap"] > 0
         b["sum"] += t["net_cheap"]
         b["gross"] += t["grossPct"]
+        b["ils"] += t.get("pnlIls", 0.0)
     out["byStock"] = {sid: {"name": names.get(sid, sid), "n": b["n"], "winRate": round(100 * b["win"] / b["n"]),
-                            "avgNet": round(b["sum"] / b["n"], 2), "avgGross": round(b["gross"] / b["n"], 2)}
+                            "avgNet": round(b["sum"] / b["n"], 2), "avgGross": round(b["gross"] / b["n"], 2),
+                            "pnlIls": round(b["ils"], 2)}
                       for sid, b in by.items()}
     # the cost of one round trip on a typical position, so a small edge is not mistaken for a loss of skill
-    out["feeHurdle"] = {prof: {cur: round(200 * fee(prof, cur, 10000 / (fx_ if cur == "USD" else 1)) /
-                                          (10000 / (fx_ if cur == "USD" else 1)), 2) for cur in ("ILS", "USD")}
-                        for prof, fx_ in ((p, state.get("fx") or 3.7) for p in COSTS)}
+    out["feeHurdle"] = {prof: {cur: round(200 * fee(prof, cur, 10000 / (fx if cur == "USD" else 1)) /
+                                          (10000 / (fx if cur == "USD" else 1)), 2) for cur in ("ILS", "USD")}
+                        for prof in COSTS}
     out["recent"] = [dict(t, name=names.get(t["stockId"], t["stockId"]), strategyName=STRATEGIES[t["strategy"]]["name"])
-                     for t in state["trades"][-15:]][::-1]
+                     for t in state["trades"][-30:]][::-1]
     return out

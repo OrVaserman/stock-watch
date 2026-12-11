@@ -625,3 +625,33 @@ f11 = [f for f in res["forecasts"] if f["id"] == "poli-2026-12-18"][0]
 assert f11["priceAt"] == 110.0 and f11["barDate"] == "2026-12-17", f11
 assert json.loads(scan.STATE.read_text(encoding="utf-8"))["judgeV"] == 2
 print("missing-bar scan checks passed")
+
+
+# ---- part 12: no news signal: the call follows the stock's own usual behaviour, and is tagged as such ----
+def series(moves):
+    out, p = [], 100.0
+    for i, m in enumerate([0.0] + moves):
+        p *= 1 + m / 100
+        out.append((datetime(2026, 9, 1, tzinfo=timezone.utc) + timedelta(days=i), p))
+    return out
+jumpy = scan.base_rates(series([3.0, -2.5, 2.2, 4.0, -3.0, 2.8] * 10))        # rarely within 1.5%, mostly up
+calm = scan.base_rates(series([0.3, -0.2, 0.4, -0.6, 0.1, 0.8] * 10))
+assert jumpy["n"] == 60 and jumpy["up"] > jumpy["flat"] + 0.05 and calm["flat"] > 0.9
+assert scan.base_rates(series([1.0] * 20)) is None, "too little history to speak of a habit"
+t12 = datetime(2026, 12, 14, 7, 0, tzinfo=timezone.utc)
+fj = scan.make_forecast(0.4, [], None, t12, base=jumpy)
+assert fj["dir"] == "up" and fj["basis"] == "base" and fj["confidence"] <= 55 and "ההתנהגות הרגילה" in fj["reason"], fj
+fc12 = scan.make_forecast(0.4, [], None, t12, base=calm)
+assert fc12["dir"] == "flat" and fc12["basis"] == "news" and fc12["confidence"] >= 60, fc12
+fn = scan.make_forecast(9.0, ["חוזה (+)"], None, t12, base=jumpy)
+assert fn["dir"] == "up" and fn["basis"] == "news", "a real signal is never overridden by habit"
+# habit calls teach nothing about news signals and are measured apart
+hab = [{"stockId": "x", "dir": "up", "basis": "base", "score": 0.4, "outcome": "wrong", "horizonDays": 1, "confidence": 48,
+        "priceAt": 100, "priceAfter": 99, "at": "2026-12-10T07:00:00Z", "signal": "momentum"}] * 12
+assert scan.calibration(hab) == {} and scan.accuracy_for(hab, "x") is None
+wts = {}
+scan.rebuild_weights(hab, wts)
+assert wts == {}
+k12 = scan.kpi_snapshot(hab + [dict(hab[0], basis="news", outcome="correct", priceAfter=102)], None, None, [], {}, t12)
+assert k12["n"] == 13 and k12["newsN"] == 1 and k12["newsHit"] == 100 and k12["newsUp"] == 100 and k12["newsEdge"] == 0, k12
+print("habit-call checks passed")

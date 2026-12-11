@@ -41,6 +41,10 @@ def main():
     # a down call is not shorted in a long-only strategy, nor in Tel Aviv
     assert "poli" not in state["strategies"]["longshort"]["pos"]
     cash_after = state["strategies"]["follow"]["cash"]
+    # the buy took its value and the bank's fee out of the cash, and the ledger says so
+    buy = state["strategies"]["follow"]["ledger"][-1]
+    assert buy["side"] == "buy" and buy["value"] == round(pos["amd"]["qty"] * 101 * 3.6, 2) and buy["fee"] >= 15 * 3.6
+    assert cash_after == round(paper.START_CASH - buy["value"] - buy["fee"], 2) == buy["cash"]
 
     # the same scan again (a restart) changes nothing
     state, _ = paper.step(state, STOCKS, f, {"amd": q(101, t1 + timedelta(minutes=5), "USD")}, 3.6,
@@ -63,6 +67,11 @@ def main():
     tr = [t for t in closed if t["strategy"] == "follow"][0]
     assert tr["grossPct"] == round((104 / 101 - 1) * 100, 2)
     assert tr["net_bank"] < tr["net_cheap"] < tr["grossPct"], tr
+    acct = state["strategies"]["follow"]
+    assert tr["pnlIls"] == round(tr["exitIls"] - tr["valueIls"] - tr["feesIls"], 2)
+    assert acct["cash"] == round(paper.START_CASH + tr["pnlIls"], 2), "all cash again: the start plus the trade's net result"
+    # tax: a quarter of the year's net realized gain, accrued and shown apart from the cash
+    assert acct["taxable"]["2026"] == tr["pnlIls"] and paper.tax_due(acct, 2026) == round(0.25 * tr["pnlIls"], 2)
 
     # a stop loss closes a position that falls 6%
     d3 = d2 + timedelta(days=1)
@@ -80,9 +89,11 @@ def main():
     f4 = f3 + [fc("amd", "down", 66, d4)]
     t6 = d4 + timedelta(hours=8)
     state, _ = paper.step(state, STOCKS, f4, {"amd": q(90, t6, "USD")}, 3.6, t6)
-    assert state["strategies"]["longshort"]["pos"]["amd"]["qty"] < 0
-    eq0 = paper.equity(state["strategies"]["longshort"], {"amd": {"p": 90}}, 3.6)
-    eq1 = paper.equity(state["strategies"]["longshort"], {"amd": {"p": 85}}, 3.6)
+    ls = state["strategies"]["longshort"]
+    assert ls["pos"]["amd"]["qty"] < 0
+    assert ls["held"] == ls["pos"]["amd"]["cost"] > 0 and ls["cash"] < paper.START_CASH, "short proceeds are held, not spendable cash"
+    eq0 = paper.equity(ls, {"amd": {"p": 90}}, 3.6)
+    eq1 = paper.equity(ls, {"amd": {"p": 85}}, 3.6)
     assert eq1 > eq0
 
     # the evidence strategy takes every directional call, even a hesitant one, and only it feeds the per-stock record
@@ -93,15 +104,43 @@ def main():
     assert state["strategies"]["every"]["pos"]["amd"]["qty"] > 0, "evidence strategy ignores the avoid list"
     assert "amd" not in state["strategies"]["follow"]["pos"], "45% is under the bar and amd is avoided"
 
-    s = paper.summary(state, {x["id"]: x["name"] for x in STOCKS})
+    s = paper.summary(state, {x["id"]: x["name"] for x in STOCKS}, t7)
     ev = [t for t in state["trades"] if t["strategy"] == "every" and t["stockId"] == "amd"]
     assert s["byStock"]["amd"]["n"] == len(ev), "per-stock record counts each call once"
     assert 0 < s["feeHurdle"]["cheap"]["USD"] < s["feeHurdle"]["bank"]["USD"]
     assert not s["judging"] and s["days"] >= 3
     for k in paper.STRATEGIES:
-        v = s["strategies"][k]
-        assert v["valueBank"] <= v["valueCheap"] <= v["valueGross"], (k, v)
-    assert "amd" in s["byStock"] and s["recent"]
+        v, st = s["strategies"][k], state["strategies"][k]
+        assert v["ret"] <= v["retCheap"] <= v["retGross"], (k, v)
+        # every shekel is accounted for: the ledger reproduces the cash, and the parts add up to the value
+        assert abs(sum(e["d"] for e in st["ledger"]) - st["cash"]) < 0.01, k
+        assert abs(v["start"] + v["realizedGross"] + v["openPnl"] - v["fees"] - v["value"]) < 0.05, (k, v)
+        assert abs(v["cash"] + v["held"] + v["invested"] - v["shortDebt"] - v["value"]) < 0.05, (k, v)
+        assert v["afterTax"] == round(v["value"] - v["taxDue"], 2) and v["ifSold"] <= v["value"]
+    assert "amd" in s["byStock"] and s["recent"] and s["strategies"]["follow"]["ledger"][0]["side"] in ("buy", "sell")
+
+    # a loss offsets a gain within the year; a gain on a dollar stock that only mirrors the dollar is exempt
+    assert paper._taxable(500.0, 10000.0, "USD", 3.5, 3.5, False) == 500.0
+    assert abs(paper._taxable(500.0, 10000.0, "USD", 3.5, 3.6, False) - (500.0 - 10000.0 * (3.6 / 3.5 - 1))) < 1e-6
+    assert paper._taxable(100.0, 10000.0, "USD", 3.5, 3.7, False) == 0.0
+    assert paper._taxable(-300.0, 10000.0, "USD", 3.5, 3.7, False) == -300.0
+    acct = {"taxable": {"2026": 800.0 - 300.0}}
+    assert paper.tax_due(acct, 2026) == 125.0 and paper.tax_due({"taxable": {"2026": -50.0}}, 2026) == 0.0
+
+    # an account opened by the first version becomes a full account without losing or inventing money
+    old = {"start": paper.iso(T0), "fx": 3.6, "orders": {}, "trades": [], "days": ["2026-12-14"], "strategies": {
+        "follow": {"cash": 100000 - 27 * 101 * 3.55 - 250 * 40.0, "fees": {"bank": 97.5, "cheap": 20.0}, "history": [{"d": "2026-12-14", "v": 100010.0}],
+                   "pos": {"amd": {"qty": 27, "entry": 101, "cur": "USD", "at": paper.iso(T0), "last": 102},
+                           "poli": {"qty": 250, "entry": 40.0, "cur": "ILS", "at": paper.iso(T0), "last": 40.1}}},
+        "longshort": {"cash": 100000 + 20 * 101 * 3.55, "fees": {"bank": 60.0, "cheap": 9.0}, "history": [],
+                      "pos": {"amd": {"qty": -20, "entry": 101, "cur": "USD", "at": paper.iso(T0), "last": 102}}}}}
+    new = paper.migrate(old, T0 + timedelta(days=1))
+    f2, l2 = new["strategies"]["follow"], new["strategies"]["longshort"]
+    assert new["v"] == 2 and abs(f2["cash"] - (old_cash := 100000 - 27 * 101 * 3.55 - 250 * 40.0 - 97.5)) < 0.01, f2["cash"]
+    assert abs(f2["pos"]["amd"]["fxIn"] - 3.55) < 1e-6 and abs(f2["fees"] - 97.5) < 0.02
+    assert abs(sum(e["d"] for e in f2["ledger"]) - f2["cash"]) < 0.01 and not [e for e in f2["ledger"] if e["side"] == "adjust"]
+    assert abs(l2["held"] - 20 * 101 * 3.55) < 0.01 and abs(l2["cash"] - (100000 - 60.0)) < 0.01
+    assert f2["history"][-1]["v"] == round(100010.0 - f2["fees"], 2)
     print("paper: all checks passed")
 
 

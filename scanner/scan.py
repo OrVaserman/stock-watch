@@ -1515,7 +1515,8 @@ def rebuild_weights(forecasts, weights):
     bands = {k: v.get("band") for k, v in weights.items()}
     weights.clear()
     for f in forecasts:
-        if f.get("outcome") and f["dir"] != "flat" and int(f.get("horizonDays") or 1) == 1:
+        if (f.get("outcome") and f["dir"] != "flat" and int(f.get("horizonDays") or 1) == 1
+                and f.get("basis") != "base"):
             w = weights.setdefault(f.get("signal") or "other", {"n": 0, "ok": 0})
             w["n"] += 1
             w["ok"] += f["outcome"] == "correct"
@@ -1736,7 +1737,8 @@ def digest(stocks_out, events, now):
         fc = s["forecast"]
         out.append(f"{DIR_ICON.get(fc['dir'], '⚪')} <b>{esc(s['name'])}</b>"
                    + (f" {pct(s['changePct'])} היום" if "changePct" in s else "")
-                   + f" · {DIR_HE[fc['dir']]} ({fc['confidence']}%)")
+                   + f" · {DIR_HE[fc['dir']]} ({fc['confidence']}%)"
+                   + (" · לפי הרגל המניה, בלי חדשות" if fc.get("basis") == "base" else ""))
     out.append(f"\n<i>{len(since)} כותרות חדשות ב-5 השעות האחרונות</i>")
     return "\n".join(out)
 
@@ -1757,7 +1759,8 @@ def post_mortems(forecasts, events, stocks_by_id, lessons, now, budget=2):
     for f in forecasts:
         if f.get("resolvedAt") != iso(now) or f.get("outcome") != "wrong" or f["dir"] == "flat":
             continue
-        if int(f.get("horizonDays") or 1) != 1 or (f.get("confidence") or 0) < 58 or not f.get("priceAt"):
+        if (int(f.get("horizonDays") or 1) != 1 or (f.get("confidence") or 0) < 58 or not f.get("priceAt")
+                or f.get("basis") == "base"):
             continue
         chg = (f["priceAfter"] / f["priceAt"] - 1) * 100
         if abs(chg) < 2:
@@ -1866,33 +1869,66 @@ def calibration(forecasts):
     once a strength band has enough judged calls, so 60% means "right about 6 times in 10"."""
     bins = {}
     for f in forecasts:
-        if f.get("outcome") and f["dir"] != "flat" and int(f.get("horizonDays") or 1) == 1 and "score" in f:
+        if (f.get("outcome") and f["dir"] != "flat" and int(f.get("horizonDays") or 1) == 1 and "score" in f
+                and f.get("basis") != "base"):
             b = bins.setdefault(score_bin(f["score"]), [0, 0])
             b[0] += 1
             b[1] += f["outcome"] == "correct"
     return {k: {"n": n, "hit": round(h / n, 3)} for k, (n, h) in bins.items()}
 
 
-def make_forecast(score, reasons, accuracy, now, cap=None, earnings_in=None):
+BASE_DAYS = 60            # sessions a stock's own usual behaviour is read from
+BASE_MARGIN = 0.05        # a direction must be this much more common than "stays in range" to be called
+
+
+def base_rates(closes):
+    """How this stock's days usually end, by the same bands the forecasts are judged with: the share of the
+    last sessions that rose more than 0.5%, fell more than 0.5%, or stayed within 1.5% either way."""
+    tail = closes[-(BASE_DAYS + 1):]
+    chg = [(b[1] / a[1] - 1) * 100 for a, b in zip(tail, tail[1:]) if a[1]]
+    if len(chg) < 40:
+        return None
+    n = len(chg)
+    return {"n": n, "up": sum(c > 0.5 for c in chg) / n, "down": sum(c < -0.5 for c in chg) / n,
+            "flat": sum(abs(c) <= 1.5 for c in chg) / n}
+
+
+def make_forecast(score, reasons, accuracy, now, cap=None, earnings_in=None, base=None):
     thr = PARAMS["threshold"]
     direction = "up" if score > thr else "down" if score < -thr else "flat"
+    basis, base_text = "news", ""
     # a smooth curve: strong signals approach 70%, never past it, until the record says otherwise
     conf = 40 + 30 * (1 - math.exp(-abs(score) / 5)) if direction != "flat" else 40
+    if direction == "flat" and base:
+        # no news signal: say what this stock most often does, at the rate it actually does it. For a stock
+        # whose ordinary day is bigger than the "no direction" band, "no direction" is the least likely call.
+        lean = max(("up", "down"), key=lambda d: base[d])
+        if base[lean] >= base["flat"] + BASE_MARGIN:
+            direction, basis, conf = lean, "base", max(35, min(55, 100 * base[lean]))
+            base_text = (f"אין אות חדשותי חזק. לפי ההתנהגות הרגילה של המניה: ב-{base['n']} ימי המסחר האחרונים היא "
+                         f"{'עלתה' if lean == 'up' else 'ירדה'} ביותר מחצי אחוז ב-{round(100 * base[lean])}% מהימים, "
+                         f"ונשארה בטווח של אחוז וחצי רק ב-{round(100 * base['flat'])}%.")
+        else:
+            conf = max(35, min(70, 100 * base["flat"]))
+            base_text = f"ב-{base['n']} ימי המסחר האחרונים המניה נשארה בטווח של אחוז וחצי ב-{round(100 * base['flat'])}% מהימים."
     measured = CALIB.get(score_bin(score))
-    if direction != "flat" and measured and measured["n"] >= 12:
+    if direction != "flat" and basis == "news" and measured and measured["n"] >= 12:
         conf = max(35, min(80, 100 * measured["hit"]))
     if earnings_in is not None and 0 <= earnings_in <= 2:
         conf = min(conf, 50)   # results can move the price either way, whatever the news said before
         reasons = list(reasons) + ["דוחות " + ("היום" if earnings_in == 0 else "מחר" if earnings_in == 1 else "בעוד יומיים")
                                    + ": אי ודאות גבוהה"]
-    if accuracy is not None and accuracy < 0.5:
-        conf = min(conf, 45)   # the track record is poor, so do not sound sure
-    if cap:
-        conf = min(conf, cap)  # high-confidence calls have not been earning their confidence
-    if not llm_ready():
-        conf = min(conf, 55)   # headlines were sorted by keywords only, so do not sound sure
-    text = "אותות: " + ", ".join(reasons) + "." if reasons else "אין אותות מספיק חזקים לכיוון כלשהו."
-    return {"dir": direction, "confidence": round(conf), "reason": text, "at": iso(now), "score": round(score, 2)}
+    if direction != "flat" and basis == "news":      # these doubts are about reading the news, not about habit
+        if accuracy is not None and accuracy < 0.5:
+            conf = min(conf, 45)   # the track record is poor, so do not sound sure
+        if cap:
+            conf = min(conf, cap)  # high-confidence calls have not been earning their confidence
+        if not llm_ready():
+            conf = min(conf, 55)   # headlines were sorted by keywords only, so do not sound sure
+    text = "אותות: " + ", ".join(reasons) + "." if reasons else "" if base_text else "אין אותות מספיק חזקים לכיוון כלשהו."
+    text = (text + " " + base_text).strip()
+    return {"dir": direction, "confidence": round(conf), "reason": text, "at": iso(now), "score": round(score, 2),
+            "basis": basis}
 
 
 def resolve_forecasts(forecasts, prices, now, weights, bars=None):
@@ -1910,7 +1946,7 @@ def resolve_forecasts(forecasts, prices, now, weights, bars=None):
         ok = _outcome(f["dir"], (price / ref - 1) * 100, h)
         f.update(outcome="correct" if ok else "wrong", priceAt=round(ref, 2), barDate=ref_date,
                  priceAfter=round(price, 2), targetDate=target, resolvedAt=iso(now))
-        if f["dir"] != "flat" and h == 1:   # a "no clear direction" call teaches nothing about a signal
+        if f["dir"] != "flat" and h == 1 and f.get("basis") != "base":   # only a news call teaches about a signal
             w = weights.setdefault(f.get("signal") or "other", {"n": 0, "ok": 0})
             w["n"] += 1
             w["ok"] += int(ok)
@@ -1920,7 +1956,7 @@ def resolve_forecasts(forecasts, prices, now, weights, bars=None):
 
 def accuracy_for(forecasts, stock_id):
     done = [f for f in forecasts if f["stockId"] == stock_id and f.get("outcome") and f["dir"] != "flat"
-            and int(f.get("horizonDays") or 1) == 1]
+            and int(f.get("horizonDays") or 1) == 1 and f.get("basis") != "base"]
     return sum(f["outcome"] == "correct" for f in done) / len(done) if len(done) >= 10 else None
 
 
@@ -2008,7 +2044,8 @@ def weight_lessons(weights, lessons, now):
 
 def calibrate(forecasts, model, lessons, now):
     """If confident calls are right less often than hesitant ones, stop sounding confident."""
-    done = [f for f in forecasts if f.get("outcome") and f["dir"] != "flat" and int(f.get("horizonDays") or 1) == 1]
+    done = [f for f in forecasts if f.get("outcome") and f["dir"] != "flat" and int(f.get("horizonDays") or 1) == 1
+            and f.get("basis") != "base"]
     hi = [f for f in done if f.get("confidence", 0) >= 55]
     lo = [f for f in done if f.get("confidence", 0) < 55]
     if len(hi) < 10 or len(lo) < 5:
@@ -2183,6 +2220,12 @@ def kpi_snapshot(forecasts, search, paper_sum, lessons, model, now):
             snap["baseMom"] = round(100 * sum(_correct("up" if f["chg"] > 0 else "down", c) for f, c in mom) / len(mom))
         snap["best"] = max(v for k, v in snap.items() if k.startswith("base"))
         snap["edge"] = snap["hit"] - snap["best"]
+        news = [(f, c) for f, c in zip(done, chg) if f["dir"] != "flat" and f.get("basis") != "base"]
+        snap["newsN"] = len(news)
+        if news:                               # does reading the news add anything? the same calls, always "up"
+            snap["newsHit"] = round(100 * sum(f["outcome"] == "correct" for f, _ in news) / len(news))
+            snap["newsUp"] = round(100 * sum(_correct("up", c) for _, c in news) / len(news))
+            snap["newsEdge"] = snap["newsHit"] - snap["newsUp"]
         d = [f for f in done if f["dir"] != "flat"]
         snap["dirN"] = len(d)
         if d:
@@ -2193,19 +2236,27 @@ def kpi_snapshot(forecasts, search, paper_sum, lessons, model, now):
         snap["lag"] = search.get("lagMedian")
     if paper_sum:
         st = paper_sum["strategies"]
-        snap["paper"] = {k: v["retBank"] for k, v in st.items()}
+        snap["paper"] = {k: v["ret"] for k, v in st.items()}
     snap["lessons"] = sum(1 for l in lessons if l["at"][:10] == now.date().isoformat())
     snap["params"] = dict(model.get("params") or {})
     return snap
+
+
+def shekels(x, signed=False):
+    """₪1,234 for messages, with the sign kept next to the number in right-to-left text."""
+    body = f"{abs(x):,.0f} ₪"
+    return ("\u2066" + ("-" if x < 0 else "+" if signed else "") + body + "\u2069")
 
 
 def focus_for(snap):
     """The weakest area today becomes tomorrow's stated goal."""
     if not snap.get("n") or snap["n"] < 15:
         return "לאסוף עוד תחזיות שנבדקו: עד 15 אין מספיק כדי לדעת אם יש שיפור"
+    if snap.get("newsN", 0) >= 10 and snap.get("newsEdge", 0) < 0:
+        return (f"שהתחזיות מחדשות יעקפו את \"תמיד עלייה\" על אותם ימים (עכשיו {snap['newsHit']}% מול "
+                f"{snap['newsUp']}%): לבדוק איזה סוג ידיעה מוביל לטעויות")
     if snap.get("edge", 0) < -5:
-        return (f"לעבור את הכלל הנאיבי הטוב ביותר ({snap['best']}% פגיעה): לפרסם פחות תחזיות כיוון חלשות ולבדוק "
-                f"איזה אות מוביל לטעויות")
+        return f"לעבור את הכלל הנאיבי הטוב ביותר ({snap['best']}% פגיעה) בכלל התחזיות"
     if snap.get("calGap", 0) > 10:
         return f"להוריד ביטחון: התחזיות נשמעות בטוחות ב-{snap['calGap']} נקודות יותר ממה שהן פוגעות"
     if (snap.get("lag") or 0) > 2:
@@ -2234,17 +2285,19 @@ def improvement_report(kpis, lessons, paper_sum, now):
         where = (f"מעל הטוב שבהם ב-{e} נקודות" if e > 0 else f"מתחת לטוב שבהם ב-{-e} נקודות" if e < 0
                  else "בדיוק כמו הטוב שבהם")
         out.append(f"• מול כללים נאיביים ({base}): {where}")
-        if today.get("dirN"):
-            out.append(f"• תחזיות כיוון: {today['dirHit']}% פגיעה מתוך {today['dirN']}, ביטחון ממוצע {today['confAvg']}%")
+        if today.get("newsN"):
+            out.append(f"• תחזיות שנשענות על חדשות: {today['newsHit']}% פגיעה מתוך {today['newsN']}. "
+                       f"\"תמיד עלייה\" על אותן תחזיות בדיוק: {today['newsUp']}%")
     else:
         out.append("• עוד אין תחזיות שנבדקו")
     if today.get("lag") is not None:
         out.append(f"• זמן גילוי חדשות (חציון): {today['lag']} שעות{delta('lag')}")
     if paper_sum:
         st = paper_sum["strategies"]
-        best = max((k for k in st if k != "hold"), key=lambda k: st[k]["retBank"])
-        out.append(f"• תיק דמה (אחרי עמלות בנק): {st[best]['name']} {pct(st[best]['retBank'])}, "
-                   f"קנה והחזק {pct(st['hold']['retBank'])}, {paper_sum['days']} ימי מסחר")
+        main = st[paper_sum.get("primary", "follow")]
+        out.append(f"• חשבון הדמה ({main['name']}): {shekels(main['value'])}, {shekels(main['pnlIls'], True)} "
+                   f"({pct(main['ret'])}) אחרי עמלות של {shekels(main['fees'])}. מס שנצבר: {shekels(main['taxDue'])}")
+        out.append(f"  קנה והחזק באותו זמן: {pct(st['hold']['ret'])} · {paper_sum['days']} ימי מסחר")
         fh = paper_sum.get("feeHurdle", {}).get("bank")
         if fh:
             out.append(f"  עלות קנייה ומכירה בבנק על פוזיציה של 10,000 ₪: כ-{fh['ILS']}% בת\"א, כ-{fh['USD']}% בארה\"ב")
@@ -2529,7 +2582,7 @@ def run(now=None):
             out["muted"] = True
         if st.get("alerts"):
             out["alerts"] = st["alerts"]
-        change = momentum = sentiment = None
+        change = momentum = sentiment = base = None
         if st.get("status") == "traded" and st.get("ticker"):
             got = safe(fetch_prices, st["ticker"])
             if got and len(got[0]) >= 2:
@@ -2541,6 +2594,7 @@ def run(now=None):
                 intraday = [(aware(t), c) for t, c in intraday]
                 closes = merge_bars(closes, [(t, c / div) for t, c in intraday], seen_bars.get(st["id"]))
                 seen_bars[st["id"]] = {t.date().isoformat(): round(c, 4) for t, c in closes[-15:]}
+                base = base_rates(closes)
                 price = closes[-1][1]
                 change = (price / closes[-2][1] - 1) * 100
                 if len(closes) >= 6:
@@ -2633,10 +2687,12 @@ def run(now=None):
                 add_lesson(lessons, f"l-stock-cap-{st['id']}", now, f"הביטחון בתחזיות על {st['name']} הוגבל",
                            f"פחות ממחצית מתחזיות הכיוון על המניה פגעו ({round(acc_st * 100)}%).",
                            "עד שהרקורד ישתפר, תחזיות על המניה הזאת מוצגות בביטחון של 45% לכל היותר.", st["id"], sig=2, cat="calibration")
-            fc = make_forecast(score, reasons, acc_st, now, conf_cap, e_in)
+            fc = make_forecast(score, reasons, acc_st, now, conf_cap, e_in, base)
             out["forecast"] = fc
-            old_dir = (prev.get(st["id"], {}).get("forecast") or {}).get("dir")
-            if old_dir in ("up", "down") and fc["dir"] in ("up", "down") and old_dir != fc["dir"] and not st.get("muted"):
+            old_fc = prev.get(st["id"], {}).get("forecast") or {}
+            old_dir = old_fc.get("dir")
+            if (old_dir in ("up", "down") and fc["dir"] in ("up", "down") and old_dir != fc["dir"] and not st.get("muted")
+                    and fc["basis"] == "news" and old_fc.get("basis", "news") == "news"):
                 alerts.append(f"🔄 <b>{esc(st['name'])}</b>: התחזית התהפכה\n{DIR_ICON[fc['dir']]} עכשיו {DIR_HE[fc['dir']]}"
                               f" (ביטחון {fc['confidence']}%)\n{esc(clip(fc['reason'], 300))}")
             fid = f"{st['id']}-{today_il}"
@@ -2648,7 +2704,8 @@ def run(now=None):
                                       "dir": fc["dir"], "confidence": fc["confidence"], "score": fc["score"],
                                       "priceAt": round(prices[st["id"]][0], 2), "horizonDays": h, "outcome": None,
                                       "signal": dominant, "barDate": prices[st["id"]][1].date().isoformat(),
-                                      "chg": round(change, 2) if change is not None else None})
+                                      "chg": round(change, 2) if change is not None else None,
+                                      "basis": fc["basis"]})
             if change is not None and abs(change) >= BIG_MOVE_PCT and alerted.get(st["id"]) != today_il and not st.get("muted"):
                 alerted[st["id"]] = today_il
                 alerts.append(f"⚡ <b>{esc(st['name'])}</b>: תנועה חריגה היום, {pct(change)}")
@@ -2697,7 +2754,7 @@ def run(now=None):
         {"id": st["id"], "name": st["name"], "traded": st.get("status") == "traded" and bool(st.get("ticker"))}
         for st in watch["stocks"]], forecasts, quotes, fx, now, avoid)
     paper_state = stepped[0] if stepped else state.get("paper")
-    paper_sum = safe(paper.summary, paper_state, names)
+    paper_sum = safe(paper.summary, paper_state, names, now)
     if paper_sum:
         paper_sum["avoid"] = safe(paper_lessons, paper_sum, lessons, avoid, now, default=avoid)
 
