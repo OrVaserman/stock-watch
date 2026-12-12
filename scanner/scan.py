@@ -1113,11 +1113,12 @@ Reason like an analyst: what the company did recently, what that shows about its
 Return only JSON: {"score":<-100..100, overall lean>,"summary":<3-5 sentences>,"bull":[<2-4 specific points>],"bear":[<2-4 specific points>],"watch":[<2-4 concrete things that would change the view>]}"""
 
 
-def refine_with_model(candidates, stocks_by_id):
-    """Let the language model re-read the new headlines. Returns the events to keep."""
+def refine_with_model(candidates, stocks_by_id, allow=None):
+    """Let the language model re-read the new headlines. Returns the events to keep. allow: the number of
+    model calls that may have been used today (default: the paced allowance for live news)."""
     calls = 0
     for start in range(0, len(candidates), CLASSIFY_BATCH):
-        if calls >= CLASSIFY_MAX_CALLS or BUDGET["used"] >= classify_allowance():
+        if calls >= CLASSIFY_MAX_CALLS or BUDGET["used"] >= (classify_allowance() if allow is None else allow):
             break
         chunk = candidates[start:start + CLASSIFY_BATCH]
         payload = []
@@ -2490,68 +2491,84 @@ BACKFILL_DAYS = 180       # how far back old headlines are collected
 BACKFILL_WINDOW = 7       # days searched in one request
 BACKFILL_PER_SCAN = 4     # requests a scan, so the news source is not leaned on
 BACKFILL_SPARE = 8        # model calls left untouched for today's live news
+BACKFILL_KEEP = 12        # stories kept from one stock-week: the best sources, one headline a story
 
 
 def backfill_step(bf, stocks, stocks_by_id, now, today):
     """Old headlines, so the bot can learn how prices behaved after hundreds of past stories instead of
-    waiting for new ones. Each scan searches a few stock-weeks further back, classifies what it finds like
-    live news, and hands it to the archive. Old stories never reach the live list, the alerts or the score.
-    Returns (state, events for the archive)."""
-    bf = dict(bf or {"i": 0, "seen": 0, "inWindow": 0, "kept": 0, "anchor": (now - timedelta(days=3)).date().isoformat()})
+    waiting for new ones. A scan searches a few stock-weeks further back and queues the best headlines; the
+    language model reads the queue as its spare budget allows, and what it read goes to the archive. Nothing
+    moves further back while headlines wait to be read, so no week is skipped unread. Old stories never reach
+    the live list, the alerts or the score. Returns (state, events for the archive)."""
+    bf = dict(bf or {})
+    if bf.get("v") != 2:      # the first version moved on without reading most headlines: start over
+        bf = {"v": 2, "i": 0, "seen": 0, "inWindow": 0, "kept": 0, "queue": [],
+              "anchor": bf.get("anchor") or (now - timedelta(days=3)).date().isoformat()}
     traded = [s for s in stocks if s.get("status") == "traded" and s.get("queries")]
     total = (BACKFILL_DAYS // BACKFILL_WINDOW) * len(traded)
-    if bf.get("done") or not traded or NEWS["paused"]:
-        return bf, []
-    cands, known = [], set()
-    for _ in range(BACKFILL_PER_SCAN):
-        if bf["i"] >= total:
-            bf["done"] = True
-            break
-        st = traded[bf["i"] % len(traded)]
-        week = bf["i"] // len(traded)
-        last = datetime.fromisoformat(bf["anchor"]) - timedelta(days=week * BACKFILL_WINDOW)
-        window = ((last - timedelta(days=BACKFILL_WINDOW - 1)).date().isoformat(), last.date().isoformat())
-        bf["i"] += 1
-        match = [m.lower() for m in st.get("match", []) + st.get("leaders", [])]
-        qs = st.get("queries", [])
-        he = next((q for q in qs if HEB_RE.search(q)), None)
-        for q in dict.fromkeys([qs[0], he]):
-            if not q:
-                continue
-            for item in safe(fetch_news, q, "he" if HEB_RE.search(q) else "en", window, default=[]) or []:
-                title = item["title"]
-                bf["seen"] += 1
-                if not title or not (window[0] <= item["at"].date().isoformat() <= window[1]):
-                    continue
-                bf["inWindow"] += 1
-                if match and not any(m in title.lower() for m in match):
-                    continue
-                eid = hashlib.sha1((st["id"] + re.sub(r"\W+", "", title.lower())[:60]).encode()).hexdigest()[:16]
-                if eid in known:
-                    continue
-                known.add(eid)
-                rule = match_rule(title, COMPANY_RULES, match, st.get("leaders", []))
-                negated = bool(rule) and any(n in title.lower() for n in NEGATIONS) and rule["type"] not in ("management", "delay")
-                cands.append({"id": eid, "stockId": st["id"], "at": iso(item["at"]), "type": "news", "q": q, "via": "backfill",
-                              "foundAt": iso(now), "rule": rule["type"] if rule else "other", "label": rule["label"] if rule else "",
-                              "classifiedBy": "rules", "norule": rule is None, "title": title, "summary": "",
-                              "impact": impact_word(0), "dir": 0 if (negated or not rule) else rule["dir"],
-                              "weight": rule["weight"] if rule else 1, "quality": source_quality(item["source"]),
-                              "important": False, "source": item["source"], "url": ""})
-    # the search must really return the asked dates; if it mostly does not, stop instead of filing live news as old
-    if bf["seen"] >= 40 and bf["inWindow"] < 0.5 * bf["seen"]:
-        bf.update(done=True, unsupported=True)
-        return bf, []
-    if cands and BUDGET["used"] < classify_allowance(now) - BACKFILL_SPARE:
-        cands = refine_with_model(cands, stocks_by_id)
-    else:
-        cands = [e for e in cands if not e.pop("norule", None)]
-    for e in cands:
-        e.pop("norule", None)
-        e.pop("relevant", None)
-    bf["kept"] += len(cands)
     bf["total"], bf["at"] = total, today
-    return bf, cands
+    queue = list(bf.get("queue") or [])
+    if bf.get("unsupported") or not traded or (bf.get("done") and not queue):
+        return bf, []
+    weekend = now.astimezone(IL).weekday() >= 5       # no market is open: the whole day's budget is spare
+    allow = (MODEL_DAILY_CAP - MODEL_RESERVE if weekend else classify_allowance(now)) - BACKFILL_SPARE
+    if not llm_ready() or BUDGET["used"] >= allow:
+        return bf, []                                 # nobody to read them now: wait, do not skip
+    if not queue and not NEWS["paused"]:
+        for _ in range(BACKFILL_PER_SCAN):
+            if bf["i"] >= total:
+                bf["done"] = True
+                break
+            st = traded[bf["i"] % len(traded)]
+            week = bf["i"] // len(traded)
+            last = datetime.fromisoformat(bf["anchor"]) - timedelta(days=week * BACKFILL_WINDOW)
+            window = ((last - timedelta(days=BACKFILL_WINDOW - 1)).date().isoformat(), last.date().isoformat())
+            bf["i"] += 1
+            match = [m.lower() for m in st.get("match", []) + st.get("leaders", [])]
+            qs = st.get("queries", [])
+            he = next((q for q in qs if HEB_RE.search(q)), None)
+            found, stories = [], set()
+            for q in dict.fromkeys([qs[0], he]):
+                if not q:
+                    continue
+                for item in safe(fetch_news, q, "he" if HEB_RE.search(q) else "en", window, default=[]) or []:
+                    title = item["title"]
+                    bf["seen"] += 1
+                    if not title or not (window[0] <= item["at"].date().isoformat() <= window[1]):
+                        continue
+                    bf["inWindow"] += 1
+                    if match and not any(m in title.lower() for m in match):
+                        continue
+                    rule = match_rule(title, COMPANY_RULES, match, st.get("leaders", []))
+                    negated = bool(rule) and any(n in title.lower() for n in NEGATIONS) and rule["type"] not in ("management", "delay")
+                    eid = hashlib.sha1((st["id"] + re.sub(r"\W+", "", title.lower())[:60]).encode()).hexdigest()[:16]
+                    found.append({"id": eid, "stockId": st["id"], "at": iso(item["at"]), "type": "news", "q": q, "via": "backfill",
+                                  "foundAt": iso(now), "rule": rule["type"] if rule else "other", "label": rule["label"] if rule else "",
+                                  "classifiedBy": "rules", "norule": rule is None, "title": title, "summary": "",
+                                  "impact": impact_word(0), "dir": 0 if (negated or not rule) else rule["dir"],
+                                  "weight": rule["weight"] if rule else 1, "quality": source_quality(item["source"]),
+                                  "important": False, "source": item["source"], "url": ""})
+            # one headline a story (the same few leading words on the same day), the best sources first
+            found.sort(key=lambda e: (e["norule"], -e["quality"]))
+            for e in found:
+                key = (e["at"][:10], " ".join(sorted(words(e["title"]))[:4]))
+                if key not in stories and len(stories) < BACKFILL_KEEP:
+                    stories.add(key)
+                    queue.append(e)
+        # the search must really return the asked dates; if it mostly does not, stop instead of filing live news as old
+        if bf["seen"] >= 40 and bf["inWindow"] < 0.5 * bf["seen"]:
+            bf.update(done=True, unsupported=True, queue=[])
+            return bf, []
+    chunk, rest = queue[:CLASSIFY_BATCH * CLASSIFY_MAX_CALLS], queue[CLASSIFY_BATCH * CLASSIFY_MAX_CALLS:]
+    kept = refine_with_model(chunk, stocks_by_id, allow) if chunk else []
+    read = [e for e in kept if e.get("classifiedBy") == "model"]
+    unread = [e for e in chunk if e.get("classifiedBy") != "model"]        # the model stopped early: they wait
+    for e in read:
+        for k in ("titleHe", "effect", "summary", "norule", "relevant"):  # the archive needs the grading, not the prose
+            e.pop(k, None)
+    bf["queue"] = unread + rest
+    bf["kept"] += len(read)
+    return bf, read
 
 
 STUDY_HOUR = 4            # Israel time: by then last night's New York bars are in

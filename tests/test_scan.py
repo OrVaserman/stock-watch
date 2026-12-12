@@ -744,15 +744,40 @@ def old_news(q, lang, window=None):
             {"title": f"{q.split()[0]} wins $2 billion contract with the army", "source": "Globes", "url": "https://y", "at": day}]
 scan.fetch_news = old_news
 scan.NEWS["paused"] = False
-scan.ask_model = lambda *a, **k: None
+read14 = []
+def reader14(kind, system, user, max_tokens=3000):
+    items = json.loads(user)
+    read14.append(len(items))
+    return {"items": [{"i": it["i"], "type": "contract", "dir": 1, "weight": 3, "relevant": True, "size": 2, "horizon": "weeks"} for it in items]}
+scan.ask_model = reader14
+scan.llm_ready = lambda: True
+scan.BUDGET["used"] = 0
 bf14, ev14 = scan.backfill_step(None, w14, by14, now14, "2026-12-12")
 assert bf14["i"] == scan.BACKFILL_PER_SCAN and bf14["anchor"] == "2026-12-09" and asked14[0][1] == ("2026-12-03", "2026-12-09"), (bf14, asked14[0])
-assert bf14["seen"] == bf14["inWindow"] and all(e["via"] == "backfill" and "norule" not in e and e["at"] <= "2026-12-09T23" for e in ev14)
+assert bf14["seen"] == bf14["inWindow"] and ev14 and all(e["via"] == "backfill" and e["classifiedBy"] == "model" and "norule" not in e
+                                                          and e["at"] <= "2026-12-09T23" and e["dir"] == 1 for e in ev14)
+assert len({(e["stockId"], e["title"]) for e in ev14}) == len(ev14) <= len(asked14), "two outlets with one headline are one story"
+n14 = len(ev14)
 bf14b, _ = scan.backfill_step(bf14, w14, by14, now14, "2026-12-12")
 assert bf14b["i"] == 2 * scan.BACKFILL_PER_SCAN and bf14["i"] == scan.BACKFILL_PER_SCAN, "moves on, and never edits the state it was given"
+# no reader, or no spare budget: it waits where it is, and what was queued is read later, before going further back
+scan.BUDGET["used"] = scan.MODEL_DAILY_CAP
+assert scan.backfill_step(bf14b, w14, by14, now14, "2026-12-12")[0]["i"] == bf14b["i"]
+scan.BUDGET["used"] = 0
+scan.ask_model = lambda *a, **k: None                    # the model is down mid-way
+bf14d, ev14d = scan.backfill_step(bf14b, w14, by14, now14, "2026-12-12")
+assert ev14d == [] and len(bf14d["queue"]) >= 1 and bf14d["i"] == bf14b["i"] + scan.BACKFILL_PER_SCAN
+scan.ask_model = reader14
+n_asked = len(asked14)
+bf14e, ev14e = scan.backfill_step(bf14d, w14, by14, now14, "2026-12-12")
+assert len(ev14e) == len(bf14d["queue"]) and bf14e["queue"] == [] and len(asked14) == n_asked and bf14e["i"] == bf14d["i"]
 # a source that ignores the dates is recognised and the backfill stops, instead of filing today's news as old
 scan.fetch_news = lambda q, lang, window=None: [{"title": "AMD news", "source": "x", "url": "", "at": now14}] * 30
 bf14c, ev14c = scan.backfill_step(None, w14, by14, now14, "2026-12-12")
 assert bf14c.get("unsupported") and bf14c["done"] and ev14c == []
-assert scan.backfill_step(bf14c, w14, by14, now14, "2026-12-12") == (bf14c, [])
+assert scan.backfill_step(bf14c, w14, by14, now14, "2026-12-12")[1] == []
+# a state left by the first version starts over
+scan.fetch_news = old_news
+re14 = scan.backfill_step({"i": 44, "kept": 7, "anchor": "2026-12-09"}, w14, by14, now14, "2026-12-12")[0]
+assert re14["v"] == 2 and re14["i"] == scan.BACKFILL_PER_SCAN and re14["kept"] == n14, re14
 print("backfill checks passed")
