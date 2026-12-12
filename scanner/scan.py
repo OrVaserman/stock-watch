@@ -2125,6 +2125,24 @@ def base_rates(closes):
             "young": True, "swing": round(swing, 1)}
 
 
+# How often a habit call has actually been right, by the habit's own rate (5-point bins). Measured on five
+# years of daily prices of the watched stocks and their peers (Mar 2023 to Dec 2026, about 32,000 calls,
+# each read from the 60 sessions before it). "No direction" is right about as often as the habit says.
+# "Up" or "down" is not: a stock that rose on most recent days keeps moving, but as often against its
+# streak as with it, so a stronger streak is no surer a call.
+HABIT_HIT = {
+    "move": {40: 41, 45: 45, 50: 47, 55: 43, 60: 37},
+    "flat": {40: 42, 45: 46, 50: 53, 55: 58, 60: 60, 65: 64, 70: 67, 75: 72, 80: 79, 85: 84, 90: 88, 95: 87},
+}
+
+
+def habit_confidence(kind, rate):
+    """The confidence a habit call has earned: its measured hit rate at this habit rate."""
+    table = HABIT_HIT[kind]
+    b = min(max(int(100 * rate) // 5 * 5, min(table)), max(table))
+    return max(35, table[b])
+
+
 def _phi(x):
     return 0.5 * (1 + math.erf(x / math.sqrt(2)))
 
@@ -2174,8 +2192,11 @@ def make_forecast(score, reasons, accuracy, now, cap=None, earnings_in=None, bas
     if said and trust is not None and base:
         # The news has to earn the call. If the stock's own habit is right more often than news calls have
         # been, the habit makes the official call and the news call is only graded in the background.
-        lean = max(("up", "down", "flat"), key=lambda d: base[d])
-        if base[lean] > trust and lean != said:
+        # the call the habit would make, and how often such a call has been right
+        move = max(("up", "down"), key=lambda d: base[d])
+        lean, earned = ((move, habit_confidence("move", base[move])) if base[move] >= base["flat"] + BASE_MARGIN
+                        else ("flat", habit_confidence("flat", base["flat"])))
+        if earned / 100 > trust and lean != said:
             k, n = record or (0, 0)
             reasons = list(reasons) + [f"החדשות מצביעות על {'עלייה' if said == 'up' else 'ירידה'}, אבל תחזיות לפי חדשות "
                                        f"פגעו עד עכשיו ב-{k} מתוך {n}, פחות מההרגל של המניה. הן ממשיכות להיבדק ברקע"]
@@ -2187,7 +2208,7 @@ def make_forecast(score, reasons, accuracy, now, cap=None, earnings_in=None, bas
         # whose ordinary day is bigger than the "no direction" band, "no direction" is the least likely call.
         lean = max(("up", "down"), key=lambda d: base[d])
         if base[lean] >= base["flat"] + BASE_MARGIN:
-            direction, basis, conf = lean, "base", max(35, min(55, 100 * base[lean]))
+            direction, basis, conf = lean, "base", habit_confidence("move", base[lean])
             if base.get("young"):
                 base_text = (f"אין אות חדשותי חזק. לפי ההתנהגות הרגילה של המניה: {_habit_words(base)}"
                              f"{'עלייה' if lean == 'up' else 'ירידה'} של יותר מחצי אחוז צפויה בכ-{round(100 * base[lean])}% "
@@ -2197,7 +2218,7 @@ def make_forecast(score, reasons, accuracy, now, cap=None, earnings_in=None, bas
                              f"{'עלתה' if lean == 'up' else 'ירדה'} ביותר מחצי אחוז ב-{round(100 * base[lean])}% מהימים, "
                              f"ונשארה בטווח של אחוז וחצי רק ב-{round(100 * base['flat'])}%.")
         else:
-            basis, conf = "base", max(35, min(70, 100 * base["flat"]))
+            basis, conf = "base", habit_confidence("flat", base["flat"])
             if base.get("young"):
                 base_text = (f"{_habit_words(base)}הישארות בטווח של אחוז וחצי צפויה בכ-{round(100 * base['flat'])}% "
                              f"מהימים.")

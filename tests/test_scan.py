@@ -693,6 +693,9 @@ jumpy = scan.base_rates(series([3.0, -2.5, 2.2, 4.0, -3.0, 2.8] * 10))        # 
 calm = scan.base_rates(series([0.3, -0.2, 0.4, -0.6, 0.1, 0.8] * 10))
 assert jumpy["n"] == 60 and jumpy["up"] > jumpy["flat"] + 0.05 and calm["flat"] > 0.9
 scan.YOUNG_MIN = 10
+# the habit's confidence is its measured hit rate: a long streak up is no surer, a quiet stock is surer
+assert scan.habit_confidence("move", 0.58) == 43 and scan.habit_confidence("move", 0.75) == 37
+assert scan.habit_confidence("flat", 0.82) == 79 and scan.habit_confidence("flat", 0.30) == 42
 assert scan.base_rates(series([1.0] * 8)) is None, "too little history to speak of a habit"
 # a new listing: its few sessions are blended with what a stock of its daily swing usually does
 young_jumpy = scan.base_rates(series([6.0, -5.0, 4.5, -7.0, 5.5, 3.0, -4.0, 6.5] * 2))
