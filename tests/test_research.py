@@ -92,6 +92,9 @@ def main():
     assert ns["follow"]["hit"] == 1 and ns["byReader"]["rules"]["n"] == 1 and ns["first"] == "2026-11-10T14:00:00Z"
     assert ns["followDays"] == 2 and ns["byViaC"]["live"]["dir"] == 2, "evidence is counted in sessions, and old headlines apart"
     assert research.news_study([dict(evs[0], via="backfill")], book, {"amd": "AMD"})["byViaC"]["backfill"]["hit"] == 1
+    nk = research.news_study([dict(evs[0], kind="fact"), dict(evs[2], kind="opinion")], book, {"amd": "AMD"})
+    assert nk["byKind"]["fact"]["hit"] == 1 and nk["byKindC"]["fact"]["hit"] == 1 and nk["byKind"]["opinion"]["opp"] == 1, nk["byKind"]
+    assert ns["byKind"] == {} and ns["byKindC"] == {}, "headlines read before the model named their kind are not counted by kind"
 
     # one scan's step writes both files and reports what there is
     info = research.step(STOCKS, ev, {"AMD": 2488}, datetime(2026, 12, 12, 19, 0, tzinfo=timezone.utc), lambda t: bars(), get)

@@ -43,6 +43,10 @@
       ],
       "leaders": [
         "Dario Amodei"
+      ],
+      "x": [
+        "AnthropicAI",
+        "DarioAmodei"
       ]
     },
     {
@@ -98,6 +102,10 @@
       ],
       "leaders": [
         "Palmer Luckey"
+      ],
+      "x": [
+        "anduriltech",
+        "PalmerLuckey"
       ]
     },
     {
@@ -141,6 +149,10 @@
       ],
       "leaders": [
         "Lisa Su"
+      ],
+      "x": [
+        "AMD",
+        "LisaSu"
       ]
     },
     {
@@ -244,6 +256,9 @@
       ],
       "leaders": [
         "Eric DeMarco"
+      ],
+      "x": [
+        "KratosDefense"
       ]
     },
     {
@@ -265,6 +280,9 @@
       ],
       "leaders": [
         "Wahid Nawabi"
+      ],
+      "x": [
+        "aerovironment"
       ]
     },
     {
@@ -305,6 +323,9 @@
       ],
       "leaders": [
         "Alex Karp"
+      ],
+      "x": [
+        "PalantirTech"
       ]
     }
   ],

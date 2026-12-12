@@ -102,7 +102,7 @@ def refresh_bars(bars, tickers, today, fetch=fetch_daily, per_scan=BARS_PER_SCAN
 
 
 ARCHIVE_FIELDS = ("id", "stockId", "at", "foundAt", "type", "rule", "dir", "weight", "size", "horizon", "quality",
-                  "source", "via", "classifiedBy", "effects", "label")
+                  "source", "via", "classifiedBy", "effects", "label", "kind", "subject")
 
 
 def archive_events(archive, events):
@@ -182,7 +182,8 @@ def news_study(events, book, ticker_of):
     is the only part a forecast made after the news can still catch. One story counts once per stock, kind,
     direction and day, however many outlets carried it."""
     cache, seen = {}, set()
-    out = {"byType": {}, "byTypeC": {}, "byReader": {}, "byReaderC": {}, "byViaC": {}, "stories": 0, "first": None}
+    out = {"byType": {}, "byTypeC": {}, "byReader": {}, "byReaderC": {}, "byViaC": {}, "byKind": {}, "byKindC": {},
+           "stories": 0, "first": None}
     follow_days = set()
 
     def series(t):
@@ -225,12 +226,16 @@ def news_study(events, book, ticker_of):
         reader = e.get("classifiedBy") or "?"
         _tally(out["byType"], kind, d * d1 if d else None, d1)
         _tally(out["byReader"], reader, d * d1 if d else None, d1)
+        if e.get("kind"):       # a new fact, an opinion, a report of a move that already happened: do they differ?
+            _tally(out["byKind"], e["kind"], d * d1 if d else None, d1)
         if i + 1 < len(days) and abs(c[i + 1] / c[i] - 1) <= 0.6:
             c1 = move(i, i + 1)
             _tally(out["byTypeC"], kind, d * c1 if d else None, c1)
             _tally(out["byReaderC"], reader, d * c1 if d else None, c1)
             # old headlines read today are kept apart: the reader may know how those stories ended
             _tally(out["byViaC"], "backfill" if e.get("via") == "backfill" else "live", d * c1 if d else None, c1)
+            if e.get("kind"):
+                _tally(out["byKindC"], e["kind"], d * c1 if d else None, c1)
             if d:
                 follow_days.add(days[i + 1])
     out["followDays"] = len(follow_days)       # stocks move together: the evidence is counted in sessions

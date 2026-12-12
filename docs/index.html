@@ -193,6 +193,7 @@ svg.spark{width:96px;height:30px;flex:none}
 .st.ok i{background:var(--up)}.st.warn i{background:var(--warn)}.st.bad i{background:var(--down)}
 .st b{display:block;font-weight:700}.st span{color:var(--mute)}
 .tag.imp{background:var(--warnbg);color:var(--warn);font-weight:700}
+.tag.soft{background:transparent;border:1px solid var(--line);color:var(--mute)}
 </style>
 <section class="view" id="v-feed" hidden>
   <div class="chips" id="types"></div>
@@ -538,6 +539,7 @@ function expectBox(u){var ex=u.expect,box=el("div","exrow");
   var R=u.react;if(R&&isNum(R.d1)){var r=el("span","pill "+(R.d1>0.15?"up":R.d1<-0.15?"down":""));r.appendChild(document.createTextNode("בפועל: "));r.appendChild(el("span","num",fmtPct(R.d1)));r.appendChild(document.createTextNode(" ביום שאחרי"+(isNum(R.d3)?", ":"")));
     if(isNum(R.d3))r.appendChild(el("span","num",fmtPct(R.d3)+" אחרי 3"));r.title=R.adj?"בניכוי תנועת המדד":"תנועת המניה";box.appendChild(r)}
   return box.firstChild?box:null}
+var KIND={plan:"תוכנית לעתיד",opinion:"דעה או ניתוח",move:"מסביר תנועה שכבר קרתה",recap:"חזרה על ידיעה ישנה"},KIND_ALL={fact:"עובדה חדשה",plan:"תוכנית לעתיד",opinion:"דעה או ניתוח",move:"הסבר לתנועה שכבר קרתה",recap:"חזרה על ידיעה ישנה"};
 function rankU(a,b){return (+!!b.important)-(+!!a.important)||(b.weight||1)-(a.weight||1)||(+(b.classifiedBy==="model"||b.classifiedBy==="filing"))-(+(a.classifiedBy==="model"||a.classifiedBy==="filing"))||(b.quality||0)-(a.quality||0)||byAt(a,b)}
 function stories(list){var m={},out=[];list.forEach(function(u){var k=u.stockId+"|"+(u.story||u.id);if(!m[k]){m[k]={at:u.at,all:[]};out.push(m[k])}m[k].all.push(u)});
   out.forEach(function(g){g.all.sort(rankU);g.main=g.all[0];g.more=g.all.slice(1)});return out}
@@ -545,6 +547,8 @@ function updCard(u,withStock,more){var d=dirOf(u.impact),c=el("article","upd "+(
   if(withStock){var n=stockName(u.stockId);if(n)m.appendChild(el("span","who",n))}
   if(u.live)m.appendChild(el("span","tag live","⚡ חי"));else m.appendChild(el("span","tag",u.label||TYPE[u.type]||"עדכון"));
   if(u.important)m.appendChild(el("span","tag imp","חשוב"));
+  if(KIND[u.kind])m.appendChild(el("span","tag soft",KIND[u.kind]));
+  if(u.subject===0||u.subject===1)m.appendChild(el("span","tag soft",u.subject===0?"המניה רק מוזכרת":"המניה לא לבדה בכותרת"));
   if(isNum(u.weight))m.appendChild(el("span",null,"משמעות "+(u.weight>=4?"גבוהה":u.weight>=3?"בינונית":"נמוכה")));
   if(d!=="flat")m.appendChild(el("span",d==="up"?"c-up":"c-down",d==="up"?"▲ חיובי למניה":"▼ שלילי למניה"));
   var t=ago(u.at);if(t)m.appendChild(el("span","num",t));
@@ -841,7 +845,11 @@ function renderStudy(){var T=S.study,R=S.research||{},p=clear($("studyPanel"));p
     p.appendChild(el("p","note","50% הוא הטלת מטבע. התגובה ביום הידיעה כבר במחיר כשהתחזית ניתנת, ולכן רק היום שאחרי קובע כמה משקל סוג של ידיעה מקבל בתחזית. הספירה היא מעבר לתנועת השוק, וסיפור שדווח בכמה אתרים נספר פעם אחת."+(B.total&&!B.unsupported?" החיפוש לאחור בחדשות ישנות (חצי שנה) הושלם ב-"+Math.min(100,Math.round(100*(B.i||0)/B.total))+"%, ונוספו ממנו "+(B.kept||0).toLocaleString("en-US")+" ידיעות.":"")+(B.unsupported?" חיפוש לאחור בחדשות ישנות לא אפשרי במקור החדשות, ולכן הארכיון נבנה רק מהיום והלאה.":"")));
     var tk=Object.keys(N.byTypeC||{}).filter(function(k){var x=N.byTypeC[k];return x.hit+x.opp>=8}).sort(function(a,b){var x=N.byTypeC[a],y=N.byTypeC[b];return (y.hit+y.opp)-(x.hit+x.opp)});
     if(tk.length){var tb=el("table","ptab"),hr=el("tr");[["סוג ידיעה",""],["מקרים","n"],["המשיך באותו כיוון","n"]].forEach(function(x){hr.appendChild(el("th",x[1]||null,x[0]))});tb.appendChild(hr);
-      tk.slice(0,8).forEach(function(k){var x=N.byTypeC[k],dd=x.hit+x.opp,tr=el("tr");add(tr,el("td",null,SIGNAL[k]||k),el("td","n",String(dd)),el("td","n num",Math.round(100*x.hit/dd)+"%"));tb.appendChild(tr)});p.appendChild(tb)}}}
+      tk.slice(0,8).forEach(function(k){var x=N.byTypeC[k],dd=x.hit+x.opp,tr=el("tr");add(tr,el("td",null,SIGNAL[k]||k),el("td","n",String(dd)),el("td","n num",Math.round(100*x.hit/dd)+"%"));tb.appendChild(tr)});p.appendChild(tb)}
+    var kk=Object.keys(N.byKindC||{}).filter(function(k){var x=N.byKindC[k];return x.hit+x.opp>=8});
+    if(kk.length){var tb2=el("table","ptab"),hr2=el("tr");[["אופי הכותרת",""],["מקרים","n"],["המשיך באותו כיוון","n"]].forEach(function(x){hr2.appendChild(el("th",x[1]||null,x[0]))});tb2.appendChild(hr2);
+      kk.forEach(function(k){var x=N.byKindC[k],dd=x.hit+x.opp,tr=el("tr");add(tr,el("td",null,KIND_ALL[k]||k),el("td","n",String(dd)),el("td","n num",Math.round(100*x.hit/dd)+"%"));tb2.appendChild(tr)});p.appendChild(tb2);
+      p.appendChild(el("p","note","המשקלים של אופי הכותרת (עובדה חדשה מלא, דעה חצי, הסבר לתנועה שכבר קרתה חמישית) הם הנחת פתיחה. הטבלה הזאת היא הבדיקה שלה, והמשקלים יתוקנו לפיה."))}}}
   p.appendChild(el("p","note","עודכן ב-"+T.trainedOn+". בארכיון החדשות: "+(R.events||0).toLocaleString("en-US")+" ידיעות, ו-"+(R.secFilings||0).toLocaleString("en-US")+" דיווחים רשמיים של "+(R.secCompanies||0)+" חברות אמריקאיות."))}
 function renderLearn(){renderKpi();renderStudy();setTimeout(renderJump,0);var R=resolved(),all=rate(R),p=clear($("accPanel"));
   var WP=clear($("weeklyPanel")),WK=S.meta&&S.meta.weekly;WP.hidden=!(WK&&WK.text);
@@ -879,7 +887,7 @@ function renderLearn(){renderKpi();renderStudy();setTimeout(renderJump,0);var R=
   if(RL.length){me.appendChild(el("h3",null,"כללים שהבוט גיבש לעצמו מתוך הרקורד"));
     RL.slice(0,15).forEach(function(x){if(!x)return;var d=el("div","lesson");d.appendChild(el("b",null,x.text||""));if(x.evidence)d.appendChild(el("span","note","על סמך: "+x.evidence));me.appendChild(d)})}
   var SP=clear($("searchPanel")),SR=S.search;SP.hidden=!SR;
-  if(SR){SP.appendChild(el("h3",null,"מנוע החיפוש"));var EN={google:"Google News",bing:"Bing News",yahoo:"Yahoo Finance"},E=SR.engines||{};
+  if(SR){SP.appendChild(el("h3",null,"מנוע החיפוש"));var EN={google:"Google News",bing:"Bing News",yahoo:"Yahoo Finance",globes:"גלובס שוק ההון (כל הכתבות)",globenewswire:"הודעות לעיתונות (GlobeNewswire)",finnhub:"Finnhub",x:"X (טוויטר)"},E=SR.engines||{};
     SP.appendChild(el("p","note","בכל סריקה נשאלים כמה מנועים במקביל. \"חדשות\" הן כותרות רלוונטיות שאף מנוע אחר לא הביא קודם. השבוע האחרון:"));
     Object.keys(E).forEach(function(k){var e=E[k],row=el("div","fh");add(row,el("span",null,EN[k]||k),el("span","num mute",(e.items||0)+" כותרות נבדקו"),el("span","num",(e.new||0)+" חדשות"));SP.appendChild(row)});
     if(isNum(SR.lagMedian))SP.appendChild(el("p",null,"זמן גילוי חציוני: "+fmtNum(SR.lagMedian,1)+" שעות מהפרסום"+(isNum(SR.lagImportant)?", ובידיעות חשובות "+fmtNum(SR.lagImportant,1)+" שעות":"")+" ("+SR.lagN+" ידיעות)."));
@@ -915,7 +923,14 @@ function renderConn(){var cp=clear($("connPanel"));cp.hidden=S.mode!=="static";i
   var SR=M.sources||{},sec=SR.sec,my=SR.maya,rd=SR.reddit,when=SR.at?" נבדק "+ago(SR.at)+".":"";
   if(sec)cp.appendChild(connRow(sec==="ok"?"ok":"bad","דיווחים רשמיים בארה\"ב (SEC)",(sec==="ok"?"עובד: דיווחי 8-K, קניות ומכירות של מנהלים, תשקיפים.":(String(SR.secError||"").indexOf("403")>=0?"ה-SEC דוחה את הבקשות. הוא דורש כתובת מייל אמיתית בזיהוי: מוסיפים סוד SEC_CONTACT_EMAIL עם המייל שלך. אם גם אז נדחה, ה-SEC חוסם את השרתים של GitHub.":"לא הצליח להתחבר כרגע."+(SR.secError?" ("+SR.secError+")":"")))+when));
   if(my)cp.appendChild(connRow(my==="ok"||my==="empty"?"ok":"warn","דיווחי מאי\"ה (בורסת תל אביב)",my==="ok"||my==="empty"?"עובד."+when:"מאי\"ה לא עונה לשרתים של GitHub (שנמצאים בחו\"ל). דיווחים של חברות ישראליות מגיעים בינתיים דרך הכתבות בגלובס, כלכליסט ודומיהם."+when));
-  if(rd)cp.appendChild(connRow(rd==="ok"?"ok":"warn","רדיט",rd==="ok"?"עובד: סופר אזכורים של המניות האמריקאיות ומזהה קפיצות."+when:rd==="no-key"?"Reddit סגר את הגישה החופשית למפתחים, ואפליקציה חדשה דורשת אישור ידני שכמעט לא ניתן לאנשים פרטיים. במקום זה הבוט מזהה קפיצות בדיון ב-Stocktwits. מי שיש לו כבר מפתח יכול להוסיף REDDIT_CLIENT_ID ו-REDDIT_CLIENT_SECRET.":"רדיט דחה את החיבור ("+rd+"). בודקים שהסודות הועתקו נכון."))}
+  if(rd)cp.appendChild(connRow(rd==="ok"?"ok":"warn","רדיט",rd==="ok"?"עובד: סופר אזכורים של המניות האמריקאיות ומזהה קפיצות."+when:rd==="no-key"?"Reddit סגר את הגישה החופשית למפתחים, ואפליקציה חדשה דורשת אישור ידני שכמעט לא ניתן לאנשים פרטיים. במקום זה הבוט מזהה קפיצות בדיון ב-Stocktwits. מי שיש לו כבר מפתח יכול להוסיף REDDIT_CLIENT_ID ו-REDDIT_CLIENT_SECRET.":"רדיט דחה את החיבור ("+rd+"). בודקים שהסודות הועתקו נכון."));renderMore(cp,SR)}
+function renderMore(cp,SR){var M2=SR.more||{},when=SR.at?" נבדק "+ago(SR.at)+".":"";
+  function feed(k,name,what){var x=M2[k];if(!x)return;cp.appendChild(connRow(x.s==="ok"?"ok":"warn",name,x.s==="ok"?what+" בסריקה האחרונה: "+(x.items||0)+" פריטים נקראו, "+(x.new||0)+" חדשים על המניות שלך."+when:"המקור לא ענה לשרת של הסריקה ("+(x.why||"שגיאה")+"). הסריקה ממשיכה בלעדיו ומנסה שוב בכל סריקה רחבה."+when))}
+  feed("globes","גלובס שוק ההון","כל כתבה במדור נקראת, לא רק מה שעולה בחיפוש.");
+  feed("globenewswire","הודעות לעיתונות של חברות","ההודעה המקורית של החברה, לפני שהעיתונות כותבת עליה.");
+  var f=M2.finnhub;if(f)cp.appendChild(connRow(f.s==="ok"?"ok":f.s==="no-key"?"off":"warn","Finnhub (חדשות חברות אמריקאיות)",f.s==="ok"?"עובד: כותרת ותקציר של כל כתבה על המניות האמריקאיות. "+(f.new||0)+" חדשות בסריקה האחרונה."+when:f.s==="no-key"?"לא מחובר. המפתח החינמי שכבר יש לך ב-Finnhub מתאים: מוסיפים אותו ב-GitHub כסוד בשם FINNHUB_API_KEY. הבוט יקבל גם את תקציר הכתבה ולא רק את הכותרת.":"Finnhub דחה את הבקשה ("+(f.why||"שגיאה")+"). בודקים שהמפתח הועתק נכון."+when));
+  var x=M2.x;if(x){var acc=Object.keys(x.accounts||{}).map(function(h){return "@"+h+" ("+x.accounts[h]+")"}),bad=Object.keys(x.bad||{}).map(function(h){return "@"+h});
+    cp.appendChild(connRow(x.s==="ok"?(bad.length?"warn":"ok"):x.s==="no-key"?"off":"warn","X (טוויטר)",x.s==="ok"?"עובד: פוסטים של החברות והמנהלים שלהן. היום נקראו "+(x.used||0)+" פוסטים."+(acc.length?" חשבונות שזוהו: "+acc.join(", ")+".":"")+(bad.length?" לא נמצאו: "+bad.join(", ")+". כדאי לבדוק את שם החשבון.":"")+when:x.s==="no-key"?"לא מחובר. X גובה תשלום על קריאה (בערך חצי סנט לפוסט), ואין מסלול חינמי. מי שרוצה: פותחים חשבון מפתחים ב-X, קונים קרדיט, ומוסיפים את ה-Bearer Token ב-GitHub כסוד בשם X_BEARER_TOKEN. הבוט מוגבל ל-150 פוסטים ביום.":"X דחה את הבקשה ("+(x.why||"שגיאה")+"). בודקים שהטוקן הועתק נכון ושיש קרדיט בחשבון."+when))}}
 function renderManage(){var can=S.mode==="db",tg=S.mode==="static"&&!!(S.meta&&S.meta.bot);renderConn();
   $("addForm").hidden=!(can||tg);$("suggest").hidden=!(can||tg);
   if(tg)$("addNote").textContent="אחרי \"הוספה\" נפתח טלגרם: לוחצים Start, והבוט מוסיף את המניה בסריקה הקרובה (עד 5 דקות), עם מחיר, תחזית וניתוח.";

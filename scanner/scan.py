@@ -22,6 +22,7 @@ import requests
 import model as fmodel
 import paper
 import research
+import sources
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "docs" / "data.json"
@@ -1082,7 +1083,7 @@ BUDGET = {"used": 0}   # model calls made today, kept in data.json between runs
 
 CLASSIFY_SYSTEM = """You classify financial news headlines for a personal stock watchlist. Headlines are in Hebrew or English.
 For every item decide how the news is likely to affect that company's share price. Think about what actually happened, not about which words appear: a denial, a cancelled deal, a rumor, or bad news phrased politely must be read correctly.
-Return only JSON: {"items":[{"i":<index>,"relevant":<true|false>,"type":<one of: earnings, deal, contract, legal, dilution, analyst, management, statement, ipo, product, macro, geopolitics, other>,"dir":<1 up, -1 down, 0 unclear or neutral>,"weight":<1-5>,"he":<the headline translated into natural Hebrew; if it is already Hebrew, copy it>,"why":<1-2 short Hebrew sentences: what happened and why it matters for this company's business>,"effect":<1 short Hebrew sentence: the likely effect on the share price and what it depends on>,"size":<expected price effect: 0 none, 1 small under 1%, 2 medium 1-3%, 3 large over 3%>,"horizon":<"days", "weeks" or "months": when the effect is likely to show>,"effects":{"banks":<-1|0|1>,"ai":<-1|0|1>,"defense":<-1|0|1>,"tech":<-1|0|1>,"chips":<-1|0|1>,"aviation":<-1|0|1>}}]}
+Return only JSON: {"items":[{"i":<index>,"relevant":<true|false>,"type":<one of: earnings, deal, contract, legal, dilution, analyst, management, statement, ipo, product, macro, geopolitics, other>,"dir":<1 up, -1 down, 0 unclear or neutral>,"weight":<1-5>,"he":<the headline translated into natural Hebrew; if it is already Hebrew, copy it>,"why":<1-2 short Hebrew sentences: what happened and why it matters for this company's business>,"effect":<1 short Hebrew sentence: the likely effect on the share price and what it depends on>,"size":<expected price effect: 0 none, 1 small under 1%, 2 medium 1-3%, 3 large over 3%>,"horizon":<"days", "weeks" or "months": when the effect is likely to show>,"kind":<"fact" a new event, decision or number | "plan" something announced for the future | "opinion" analysis, a forecast, a recommendation or commentary | "move" a report or explanation of a share-price move that already happened | "recap" old news repeated or summarised>,"subject":<2 the company is the main subject, 1 one of several, 0 only mentioned>,"effects":{"banks":<-1|0|1>,"ai":<-1|0|1>,"defense":<-1|0|1>,"tech":<-1|0|1>,"chips":<-1|0|1>,"aviation":<-1|0|1>}}]}
 Rules:
 - relevant=false when the headline is not really about this company (a person with the same name, another firm), is a duplicate rewording of general chatter, or has no bearing on its value. For company "macro", relevant=true only for real events that move markets: central bank decisions, inflation data, war or ceasefire, export rules, large government budgets.
 - weight is materiality relative to company size: 1 routine mention, 2 minor, 3 meaningful, 4 major (large contract, results far from expectations, IPO date or price set), 5 exceptional.
@@ -1091,7 +1092,10 @@ Rules:
 - For private or pre-IPO companies dir describes the effect on the company's value and IPO prospects.
 - "effects" is required only for company "macro": the likely direction for each sector. Example: an interest-rate cut is -1 for banks (narrower margins) and 1 for ai, tech and chips; a security escalation in Israel is 1 for defense and -1 for aviation and banks.
 - "why" and "effect" must be specific to this company and this news, in plain Hebrew a non-expert understands. Name company names in their usual form.
-- Never invent facts beyond the headline.
+- An item may carry "snippet" (the article's opening lines) and "marketCap" (the company's market value). Use both. Judge weight and size against marketCap: a $50 million contract is 4 for a $1 billion company and 1 for a $200 billion one.
+- kind matters as much as dir. "X shares jump after...", "Why X stock is falling today", "X hits record high": the price already moved, so kind is "move" (dir is the direction of the cause). A price target, a rating, a "should you buy" piece, a prediction: "opinion". A weekly summary or a story from days ago told again: "recap". Only something that newly happened or was newly disclosed is "fact".
+- subject: 2 only when the headline is about this company itself; 1 when it shares the headline with others (a sector story, a list); 0 when it is merely mentioned.
+- Never invent facts beyond the headline and the snippet.
 Hebrew style for "he", "why" and "effect":
 - "he" is a headline as an Israeli financial newspaper (Globes, Calcalist, TheMarker) would write it: short, natural
   word order, active verbs, no word-for-word translation, no added facts. Drop the outlet's name and clickbait
@@ -1128,6 +1132,10 @@ def refine_with_model(candidates, stocks_by_id, allow=None):
             payload.append({"i": i, "company": st.get("nameEn") or st.get("name") or "macro",
                             "sector": st.get("category", "macro"), "status": st.get("status", ""),
                             "headline": bare_title(e["title"], e.get("source", "")), "source": e["source"]})
+            if e.get("snippet"):
+                payload[-1]["snippet"] = e["snippet"]
+            if CAPS.get(e["stockId"]):
+                payload[-1]["marketCap"] = cap_text(e["stockId"])
         calls += 1
         got = ask_model(CLASSIFY_MODELS, CLASSIFY_SYSTEM, json.dumps(payload, ensure_ascii=False), max_tokens=8000)
         if not got:
@@ -1158,6 +1166,11 @@ def refine_with_model(candidates, stocks_by_id, allow=None):
                 pass
             if item.get("horizon") in HORIZON_HE:
                 e["horizon"] = item["horizon"]
+            e.pop("snippet", None)       # the opening lines were for this reading only
+            if item.get("kind") in KIND_MULT:
+                e["kind"] = item["kind"]
+            if item.get("subject") in (0, 1, 2):
+                e["subject"] = item["subject"]
             if is_macro:
                 fx = item.get("effects") or {}
                 e["effects"] = {c: max(-1, min(1, int(fx.get(c, 0) or 0))) for c in CATEGORIES}
@@ -1165,8 +1178,9 @@ def refine_with_model(candidates, stocks_by_id, allow=None):
     for e in candidates:
         if e.get("relevant") is False or (e["stockId"] == "macro" and e.get("norule")):
             continue   # judged irrelevant, or a macro headline nobody could classify
-        if e.get("norule") and e.get("classifiedBy") == "rules" and e.get("quality", 0) < 0.9:
-            continue   # no model read it and no rule matched: only major press is worth keeping
+        if e.get("norule") and e.get("classifiedBy") == "rules" and (e.get("quality", 0) < 0.9 or e.get("via") in SOURCE_NAMES):
+            continue   # no model read it and no rule matched: only major press found by a search on the company is
+                       # worth keeping. A feed read whole matches on a name alone ("רפאל" is also a first name)
         e.pop("norule", None)
         e.pop("relevant", None)
         keep.append(e)
@@ -1260,6 +1274,149 @@ def safe(fn, *args, default=None):
         return default
 
 
+def build_event(stock, item, eid, q, via, now, rules, match, quality=None):
+    """A headline from any source as an event, classified by the keyword rules until the model reads it."""
+    is_macro = stock["id"] == "macro"
+    title = item["title"]
+    rule = match_rule(title, rules, match, stock.get("leaders", []))
+    quality = source_quality(item.get("source", "")) if quality is None else quality
+    weight = rule["weight"] if rule else 1
+    direction = 0 if is_macro or not rule else rule["dir"]
+    if rule and AMOUNT_RE.search(title):          # a deal measured in billions is more material
+        weight = min(5, weight + 1)
+    negated = bool(rule) and not is_macro and any(n in title.lower() for n in NEGATIONS) and rule["type"] not in ("management", "delay")
+    if negated:
+        direction, weight = 0, max(1, weight - 1)  # "denies / cancels / not": direction unclear
+    url = item.get("url") or ""
+    out = {
+        "id": eid, "stockId": stock["id"], "at": iso(item["at"]),
+        "type": "macro" if is_macro else (rule["type"] if rule and rule["type"] in ("analyst", "statement") else "news"),
+        "q": q, "via": via, "foundAt": iso(now),
+        "rule": rule["type"] if rule else "other", "label": rule["label"] if rule else "", "classifiedBy": "rules",
+        "norule": rule is None,
+        "title": title,
+        "summary": (NEGATED_HE if negated else why_for(rule)) if rule else "",
+        "impact": impact_word(direction), "dir": direction, "weight": weight, "quality": quality,
+        "important": bool(rule) and weight >= 4 and quality >= 0.6 and not (rule["type"] == "statement" and direction == 0),
+        "source": item.get("source", ""), "url": url if url.startswith("https://") else "",
+    }
+    snippet = clip(item.get("summary") or "", 240)       # the article's opening lines, for the model to read
+    if len(snippet) >= 40 and snippet.lower()[:50] != title.lower()[:50]:
+        out["snippet"] = snippet
+    return out
+
+
+def event_id(stock_id, title):
+    return hashlib.sha1((stock_id + re.sub(r"\W+", "", title.lower())[:60]).encode()).hexdigest()[:16]
+
+
+SOURCE_CAP = 10              # new items one extra source may add in one scan; the rest wait for the next
+SOURCE_FIRST_HOURS = 3       # a source read for the first time brings only what is this fresh, not days of backlog
+SOURCE_NAMES = {"globes": "גלובס שוק ההון", "globenewswire": "GlobeNewswire", "finnhub": "Finnhub", "x": "X"}
+
+
+def cap_text(sid):
+    """A company's market value as the model should read it, in the currency it is reported in."""
+    cap = CAPS.get(sid)
+    if not cap:
+        return ""
+    v, sign = cap
+    return f"{sign}{v / 1e9:,.1f} billion" if v >= 1e9 else f"{sign}{v / 1e6:,.0f} million"
+
+
+def extra_sources(stocks, known, now, book, today, hour, get=None):
+    """Sources that are read whole rather than searched, and the ones that need a key: Globes' market feed,
+    company press releases, Finnhub company news, posts on X. A story is new only if no other source brought
+    it (same id as the searched news). Returns (new candidates, ids to remember, state, status per source)."""
+    book = dict(book or {})
+    started = book.setdefault("started", {})          # source -> the day it was first read
+    out, skip, status = [], [], {}
+    get = get or (lambda url, headers=None, **kw: requests.get(url, headers=dict(UA, **(headers or {})), timeout=20, **kw))
+    terms = {s["id"]: [m for m in s.get("match", []) if len(m) >= 3] for s in stocks}
+    us = {s["id"]: s["ticker"].upper() for s in stocks
+          if s.get("status") == "traded" and s.get("ticker") and "." not in s["ticker"]}
+
+    def take(src, pairs, quality=None, shape=None):
+        """pairs: (stock, item), newest first. Adds what is new, within the cap; returns how many."""
+        first, n = src not in started, 0
+        for st, it in sorted(pairs, key=lambda p: p[1]["at"], reverse=True):
+            eid = event_id(st["id"], it["title"])
+            if eid in known:
+                continue
+            if first and now - it["at"] > timedelta(hours=SOURCE_FIRST_HOURS):
+                known.add(eid)                        # backlog from before the source was connected: not news
+                skip.append(eid)
+                continue
+            if n >= SOURCE_CAP:
+                continue                              # left unseen: the next scan takes it
+            known.add(eid)
+            match = [m.lower() for m in st.get("match", []) + st.get("leaders", [])]
+            e = build_event(st, it, eid, "", src, now, COMPANY_RULES, match, quality)
+            if shape:
+                shape(e)
+            out.append(e)
+            n += 1
+        started.setdefault(src, today)
+        rec = SEARCH["engines"].setdefault(src, {"items": 0, "new": 0})
+        rec["items"] += len(pairs)
+        rec["new"] += n
+        return n
+
+    fresh = lambda it: it.get("title") and it.get("at") is not None and now - timedelta(days=3) <= it["at"] <= now + timedelta(hours=1)
+    for feed in sources.FEEDS:
+        try:
+            items = [it for it in sources.fetch_feed(feed, get) if fresh(it)]
+            pairs = [(s, dict(it, source=feed["source"])) for it in items for s in stocks
+                     if (feed.get("tickers") and us.get(s["id"]) in it["tickers"]) or sources.mentions(it["title"], terms[s["id"]])]
+            status[feed["id"]] = {"s": "ok", "items": len(items), "new": take(feed["id"], pairs, feed["quality"])}
+        except sources.SourceError as exc:            # a feed that moved or refuses us is reported, not fatal
+            status[feed["id"]] = {"s": "error", "why": str(exc)}
+        except Exception as exc:
+            status[feed["id"]] = {"s": "error", "why": type(exc).__name__}
+    key = secret("FINNHUB_API_KEY")
+    if not key:
+        status["finnhub"] = {"s": "no-key"}
+    else:
+        try:
+            pairs = []
+            for s in stocks:
+                if s["id"] in us:
+                    pairs += [(s, it) for it in sources.finnhub_news(us[s["id"]], key, (now - timedelta(days=2)).date().isoformat(),
+                                                                     now.date().isoformat(), get)
+                              if fresh(it) and sources.mentions(it["title"] + " " + it["summary"][:200], terms[s["id"]])]
+            status["finnhub"] = {"s": "ok", "items": len(pairs), "new": take("finnhub", pairs)}
+        except sources.SourceError as exc:
+            status["finnhub"] = {"s": "error", "why": str(exc)}
+        except Exception as exc:
+            status["finnhub"] = {"s": "error", "why": type(exc).__name__}
+    token = secret("X_BEARER_TOKEN")
+    xb = book.setdefault("x", {})
+    if not token:
+        status["x"] = {"s": "no-key"}
+    elif hour >= 7:                                   # X bills every post read: not through the night
+        def statement(e):                             # what a company or its leader says in public is a statement
+            if e["norule"]:
+                e.update(rule="statement", label=TYPE_LABELS["statement"], type="statement", weight=2, norule=False)
+        pairs, fatal = [], ""
+        for s, handle in [(s, h) for s in stocks for h in s.get("x", [])]:
+            try:
+                pairs += [(s, it) for it in sources.x_posts(handle, xb, token, get, today) if fresh(it)]
+            except Exception as exc:
+                if handle.lower() in xb.get("bad", {}):
+                    continue                          # this account only: the others are still read
+                fatal = str(exc) if isinstance(exc, sources.SourceError) else type(exc).__name__
+                break                                 # the token or the service: no point asking for the rest
+        n = take("x", pairs, 1.0, statement)
+        handles = {h.lower() for s in stocks for h in s.get("x", [])}
+        status["x"] = {"s": "error" if fatal else "ok", "new": n, "used": xb.get("used", 0), "why": fatal,
+                       "accounts": {h: v["name"] for h, v in xb.get("ids", {}).items() if h in handles},
+                       "bad": {h: v["why"] for h, v in xb.get("bad", {}).items() if h in handles}}
+    elif book.get("status", {}).get("x"):
+        status["x"] = book["status"]["x"]            # through the night: last reading stands
+    book["status"] = status
+    return out, skip, book, status
+
+
 # ---- core logic ------------------------------------------------------------
 def queries_for(stock, full, extra, ai=(), qstats=None, scan_n=0):
     """Search phrases for one stock. The first is used every run; the rest every third run. A phrase that
@@ -1322,35 +1479,13 @@ def collect_events(stock, known_ids, now, full=True, extra=(), ai=None, qstats=N
                 continue
             if match and not any(m in title.lower() for m in match):
                 continue
-            rule = match_rule(title, rules, match, stock.get("leaders", []))
-            eid = hashlib.sha1((stock["id"] + re.sub(r"\W+", "", title.lower())[:60]).encode()).hexdigest()[:16]
+            eid = event_id(stock["id"], title)
             if eid in known_ids:
                 continue
             known_ids.add(eid)
             st_e["new"] += 1
             qrec[1] += 1
-            quality = source_quality(item["source"])
-            weight = rule["weight"] if rule else 1
-            direction = 0 if is_macro or not rule else rule["dir"]
-            label = rule["label"] if rule else ""
-            low = title.lower()
-            if rule and AMOUNT_RE.search(title):          # a deal measured in billions is more material
-                weight = min(5, weight + 1)
-            negated = bool(rule) and not is_macro and any(n in low for n in NEGATIONS) and rule["type"] not in ("management", "delay")
-            if negated:
-                direction, weight = 0, max(1, weight - 1)  # "denies / cancels / not": direction unclear
-            new.append({
-                "id": eid, "stockId": stock["id"], "at": iso(item["at"]),
-                "type": "macro" if is_macro else (rule["type"] if rule and rule["type"] in ("analyst", "statement") else "news"),
-                "q": q, "via": engine, "foundAt": iso(now),
-                "rule": rule["type"] if rule else "other", "label": label, "classifiedBy": "rules",
-                "norule": rule is None,
-                "title": title,
-                "summary": (NEGATED_HE if negated else why_for(rule)) if rule else "",
-                "impact": impact_word(direction), "dir": direction, "weight": weight, "quality": quality,
-                "important": bool(rule) and weight >= 4 and quality >= 0.6 and not (rule["type"] == "statement" and direction == 0),
-                "source": item["source"], "url": item["url"] if item["url"].startswith("https://") else "",
-            })
+            new.append(build_event(stock, item, eid, q, engine, now, rules, match))
     return new
 
 
@@ -1378,6 +1513,11 @@ def adj_mult(sid, kind):
 
 
 HORIZON_SPAN = {"days": 1.0, "weeks": 2.5, "months": 5.0}   # how much slower news of each horizon fades
+# What kind of headline it is decides how much it can say about tomorrow. A report of a move that already
+# happened explains the price, it does not predict it; an opinion is one voice; only a new fact is news.
+KIND_MULT = {"fact": 1.0, "plan": 0.8, "opinion": 0.5, "move": 0.2, "recap": 0.2}
+SUBJECT_MULT = {2: 1.0, 1: 0.6, 0: 0.2}                     # the company is the story, shares it, or is only mentioned
+CAPS = {}                                                   # stock id -> (market value, currency sign), set each run
 SIZE_MULT = {0: 0.3, 1: 0.7, 2: 1.0, 3: 1.4}                # the model's estimate of how big the effect is
 
 
@@ -1408,7 +1548,8 @@ def score_stock(stock, events, change_pct, momentum_pct, sentiment, now, weights
         if e["stockId"] != "macro":     # blend the forecast record with how prices really reacted to such news
             learned = (learned + reaction_mult(e["stockId"], kind)) / 2 * source_mult(e.get("source"))
         val = (d * e.get("weight", 1) * e.get("quality", DEFAULT_QUALITY) * 0.5 ** (age / (P["half_life"] * span))
-               * learned * SIZE_MULT.get(e.get("size"), 1.0) * adj_mult(stock["id"], kind))
+               * learned * SIZE_MULT.get(e.get("size"), 1.0) * adj_mult(stock["id"], kind)
+               * KIND_MULT.get(e.get("kind"), 1.0) * SUBJECT_MULT.get(e.get("subject"), 1.0))
         parts.append((val, e.get("label") or e["title"][:40], kind))
     parts.sort(key=lambda p: -abs(p[0]))
     # Ten outlets reporting one story are one signal, not ten: within each signal type and direction
@@ -2731,6 +2872,9 @@ def run(now=None):
         if len(series) >= 6:
             market_mom[suffix] = round((series[-1] / series[-6] - 1) * 100, 2)
     fund = state.get("fund") or {}
+    CAPS.clear()
+    CAPS.update({k: (v["marketCap"], "₪" if str(v.get("currency", "")).upper() in ("ILS", "ILA") else "$")
+                 for k, v in fund.items() if isinstance(v, dict) and v.get("marketCap")})
     fund_budget = 4                              # company facts are refreshed once a day, a few per scan
     hist_by_id = {}
     seen_bars = dict(state.get("bars") or {})    # the latest daily bars each scan saw, to fill holes in the feed
@@ -2757,6 +2901,13 @@ def run(now=None):
             en, word = st.get("nameEn") or st["name"], "falls" if mv["changePct"] < 0 else "jumps"
             extra += [f"{en} stock {word}", f"{en} shares why", f"מניית {st['name']}"]
         new_events += collect_events(st, known, now, full or bool(mv), extra, ai_terms.get(st["id"]), qstats, scan_n)
+    more_status = (state.get("more") or {}).get("status") or {}
+    if full:        # the feeds read whole and the sources that need a key (Finnhub, X)
+        got_more = safe(extra_sources, watch["stocks"], known, now, state.get("more"), today_il, hour_il)
+        if got_more:
+            new_events += got_more[0]
+            seen = seen + got_more[1]
+            state["more"], more_status = got_more[2], got_more[3]
     for k, (runs, hits) in SEARCH["queries"].items():          # each phrase's record: runs, finds
         rec = qstats.setdefault(k, [0, 0])
         rec[0] += runs
@@ -2848,7 +2999,7 @@ def run(now=None):
                                                  "https://www.reddit.com/search/?q=" + quote_plus(st.get("display") or st["name"]),
                                                  "Reddit", etype="social", important=w >= 3))
             state["reddit"] = rd
-        sources_state = dict(SOURCES, at=iso(now))
+        sources_state = dict(SOURCES, at=iso(now), more=more_status)
     reddit_now = {sid: dict(h.get("now") or {}, base=h.get("base")) for sid, h in (state.get("reddit") or {}).items()}
     events = sorted(events + new_events, key=lambda e: e["at"], reverse=True)[:MAX_EVENTS]
     names = {s["id"]: s["name"] for s in watch["stocks"]}
@@ -2866,7 +3017,7 @@ def run(now=None):
                     and q not in learned.get(st["id"], [])
                 if promoted:
                     learned[st["id"]] = (learned.get(st["id"], []) + [q])[-3:]
-                eng_he = {"google": "Google News", "bing": "Bing News", "yahoo": "Yahoo Finance"}.get(e["via"], e["via"])
+                eng_he = dict({"google": "Google News", "bing": "Bing News", "yahoo": "Yahoo Finance"}, **SOURCE_NAMES).get(e["via"], e["via"])
                 add_lesson(lessons, f"l-late-{e['id']}", now, f"ידיעה חשובה על {st['name']} נמצאה באיחור של {round(h)} שעות",
                            f"\"{e.get('titleHe') or e['title']}\" פורסמה ב-{e.get('source', '')} ונמצאה דרך {eng_he}"
                            + (f" בחיפוש \"{q}\"." if q and e["via"] != "yahoo" else "."),
@@ -3265,7 +3416,7 @@ def run(now=None):
                        "weekly": state.get("weeklyText"), "bot": bot,
                        "market": {"sp500_5d": market_mom.get(""), "ta125_5d": market_mom.get(".TA"),
                                   "sp500": day_change(bench.get("^GSPC")), "ta125": day_change(bench.get("^TA125.TA"))}},
-              "stocks": stocks_out, "updates": events, "forecasts": forecasts, "weights": weights, "model": model,
+              "stocks": stocks_out, "updates": [{k: v for k, v in e.items() if k != "snippet"} for e in events], "forecasts": forecasts, "weights": weights, "model": model,
               "reactions": reactions, "lessons": lessons[:80], "adjust": ADJ,
               "search": search_info, "paper": paper_sum, "kpi": kpis[-60:], "research": state.get("research"), "study": state.get("study"),
               "backfill": {k: v for k, v in (state.get("backfill") or {}).items() if k != "queue"}}
@@ -3282,7 +3433,7 @@ def run(now=None):
                "toldStories": state.get("toldStories"), "paper": paper_state, "paperAvoid": avoid, "fx": fx,
                "bars": seen_bars, "judgeV": state.get("judgeV"),
                "kpi": kpis, "research": state.get("research"), "study": state.get("study"),
-               "backfill": state.get("backfill")}
+               "backfill": state.get("backfill"), "more": state.get("more")}
     # a refused key can only be fixed in GitHub's secrets, which a running job does not see: ask the loop
     # to hand over to a fresh run soon, so a corrected key takes effect within about 20 minutes
     flag = Path(os.environ.get("RESTART_FLAG", "/tmp/stock-watch-restart"))
