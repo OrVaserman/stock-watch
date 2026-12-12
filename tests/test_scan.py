@@ -28,6 +28,7 @@ scan.fetch_yahoo = lambda ticker: []
 scan.sec_ciks = lambda: {}                 # outside sources are faked in part 6; the rest of the tests never call them
 scan.fetch_maya = lambda now: []
 scan.extra_sources = lambda *a, **k: ([], [], {}, {})   # the feeds and keyed sources are tested in test_sources.py
+scan.YOUNG_MIN = scan.BASE_MIN   # the made-up 30-session prices below predate the young-listing habit; it is tested in part 12
 scan.reddit_posts = lambda terms: None
 scan.research.BARS = tmp / "bars.json"       # the evidence files and their price source, faked
 scan.research.ARCHIVE = tmp / "archive.json"
@@ -691,7 +692,22 @@ def series(moves):
 jumpy = scan.base_rates(series([3.0, -2.5, 2.2, 4.0, -3.0, 2.8] * 10))        # rarely within 1.5%, mostly up
 calm = scan.base_rates(series([0.3, -0.2, 0.4, -0.6, 0.1, 0.8] * 10))
 assert jumpy["n"] == 60 and jumpy["up"] > jumpy["flat"] + 0.05 and calm["flat"] > 0.9
-assert scan.base_rates(series([1.0] * 20)) is None, "too little history to speak of a habit"
+scan.YOUNG_MIN = 10
+assert scan.base_rates(series([1.0] * 8)) is None, "too little history to speak of a habit"
+# a new listing: its few sessions are blended with what a stock of its daily swing usually does
+young_jumpy = scan.base_rates(series([6.0, -5.0, 4.5, -7.0, 5.5, 3.0, -4.0, 6.5] * 2))
+assert young_jumpy["young"] and young_jumpy["n"] == 16 and young_jumpy["flat"] < 0.2, young_jumpy
+young_calm = scan.base_rates(series([0.2, -0.3, 0.1, 0.4, -0.2] * 3))
+assert young_calm["young"] and young_calm["flat"] > 0.9 and young_calm["up"] < 0.15, young_calm
+assert "young" not in scan.base_rates(series([0.2] * 40)), "40 sessions: the stock's own days alone"
+t_y = datetime(2026, 12, 14, 7, 0, tzinfo=timezone.utc)
+fy = scan.make_forecast(0.2, [], None, t_y, base=young_jumpy, trust=0.43)
+assert fy["basis"] == "base" and fy["dir"] in ("up", "down") and "נסחרת רק 16 ימי מסחר" in fy["reason"], fy
+fyc = scan.make_forecast(0.2, [], None, t_y, base=young_calm, trust=0.43)
+assert fyc["basis"] == "base" and fyc["dir"] == "flat" and "נסחרת רק 15 ימי מסחר" in fyc["reason"], fyc
+# with a habit to compare against, an unproven news call no longer speaks for a young stock
+fyn = scan.make_forecast(9.0, ["חוזה (+)"], None, t_y, base=young_calm, trust=0.43, record=(11, 27))
+assert fyn["basis"] == "base" and fyn["newsDir"] == "up" and fyn["dir"] == "flat", fyn
 t12 = datetime(2026, 12, 14, 7, 0, tzinfo=timezone.utc)
 fj = scan.make_forecast(0.4, [], None, t12, base=jumpy)
 assert fj["dir"] == "up" and fj["basis"] == "base" and fj["confidence"] <= 55 and "ההתנהגות הרגילה" in fj["reason"], fj
