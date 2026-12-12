@@ -69,6 +69,8 @@ def get(url, headers=None, params=None, **kw):
         return R(content=GNW)
     if "globes" in url:
         return R(content=GLOBES)
+    if "prnewswire" in url:
+        return R(403)                       # a wire that refuses: reported, the others still read
     if "finnhub" in url:
         assert (headers or {}).get("X-Finnhub-Token") == "fh-secret" and "token" not in (params or {})
         if params["symbol"] == "AMD":
@@ -101,6 +103,7 @@ by = {(e["stockId"], e["via"]): e for e in out}
 # no keys: the two feeds only, and the keyed sources say so
 assert status["finnhub"] == {"s": "no-key"} and status["x"] == {"s": "no-key"}
 assert status["globenewswire"]["s"] == "ok" and status["globes"]["s"] == "ok"
+assert status["prnewswire"] == {"s": "error", "why": "HTTP 403"}
 assert set(by) == {("ktos", "globenewswire"), ("poli", "globes")}, set(by)
 k = by[("ktos", "globenewswire")]
 assert k["rule"] == "contract" and k["dir"] == 1 and k["q"] == "" and k["source"] == "GlobeNewswire" and k["quality"] == 0.9

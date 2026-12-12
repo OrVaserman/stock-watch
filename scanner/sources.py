@@ -1,7 +1,8 @@
 """More places to hear news first, each read in its own format and handed on as plain items:
 {title, summary, source, url, at}.
 
-- news feeds read whole (not searched): Globes' market section and company press releases on GlobeNewswire,
+- news feeds read whole (not searched): Globes' market section and company press releases on GlobeNewswire
+  and PR Newswire,
 - Finnhub's company news for US tickers (needs a free key, FINNHUB_API_KEY),
 - posts by companies and their leaders on X (needs a paid token, X_BEARER_TOKEN; X charges per post read).
 
@@ -18,6 +19,10 @@ FEEDS = [
      "url": "https://www.globes.co.il/webservice/rss/rssfeeder.asmx/FeederNode?iID=585"},
     {"id": "globenewswire", "name": "הודעות לעיתונות של חברות ציבוריות", "source": "GlobeNewswire", "quality": 0.9, "tickers": True,
      "url": "https://www.globenewswire.com/RssFeed/orgclass/1/feedTitle/GlobeNewswire%20-%20News%20about%20Public%20Companies"},
+    # a second wire, in case one refuses the scanner (GlobeNewswire answered 403 in December 2026); the
+    # all-releases feed listed on PR Newswire's own RSS page
+    {"id": "prnewswire", "name": "הודעות לעיתונות (PR Newswire)", "source": "PR Newswire", "quality": 0.9, "tickers": True,
+     "url": "https://www.prnewswire.com/rss/news-releases-list.rss"},
 ]
 X_API = "https://api.x.com/2"
 X_DAILY_POSTS = 150          # posts read a day at most; at X's price of half a cent a post that is under a dollar
