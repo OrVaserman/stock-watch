@@ -1,0 +1,354 @@
+"""A forecasting model that learns from years of graded days instead of a dozen calls a day.
+
+What it predicts is exactly what the bot's calls are judged on: will the next session close more than 0.5%
+above the last close, more than 0.5% below it, or within 1.5% of it. For each stock and day it estimates the
+probability of each, from things known before the session opens:
+
+- how jumpy the stock has been lately (a calm stock mostly "stays in range", a jumpy one rarely does),
+- its own last day, week and month,
+- what its market did yesterday, and for Tel Aviv what New York did after Tel Aviv closed,
+- with the "at the open" variant, the gap between the opening price and the last close.
+
+The model is a ridge regression on returns scaled by each stock's own volatility, pooled over all the stocks of
+a market, with the spread around its estimate taken from what actually happened. It is graded walk-forward:
+every month is predicted by a model that saw only earlier months.
+
+Only the "morning" variant may ever replace the live call, and only if on those unseen months it beats the
+simple "what does this stock usually do" rule by a margin that survives resampling whole days, and still
+beats it on the latest months, which are kept aside and never used for choosing anything. The "open" variant
+is a study, not a candidate: a call judged from yesterday's close already contains the opening gap, so its
+high hit rate is the gap itself, and the rest of the session, the only part that could be traded, is graded
+separately.
+"""
+import math
+from datetime import date
+
+import numpy as np
+
+UP, FLAT = 0.5, 1.5              # the bands the calls are judged with, in percent
+VOL_SPAN = 20                    # sessions in the moving estimate of a stock's daily swing
+VOL_FLOOR = 0.25
+MIN_HISTORY = 60                 # sessions a stock needs before its days are used
+BAD_MOVE = 60.0                  # a one-day "move" this large is a break in the price feed, not a market day
+MIN_TRAIN = 2500                 # stock-days needed before the first test month
+RIDGE = 25.0
+HABIT_DAYS = 60                  # the live "usual behaviour" rule looks this far back
+PROMOTE_EDGE = 2.0               # points of hit rate a variant must gain over the habit rule ...
+PROMOTE_LOW = 0.0                # ... with the lower end of its 90% interval above this
+HOLDOUT_SESSIONS = 120           # the latest sessions, graded apart and never used to choose a variant
+PROMOTABLE = ("morning",)
+BOOT = 400
+QUANTILES = 201
+
+FEATURES = ["const", "r1", "r5", "r20", "big1", "mkt1", "lead", "sector", "dual", "gap"]
+VARIANTS = {"morning": [f for f in FEATURES if f != "gap"], "open": FEATURES}
+GAP_RULE = 0.25                  # the naive rule at the open: follow a gap larger than this, in percent
+DUAL = {"ESLT.TA": "ESLT"}       # the same company traded in New York after Tel Aviv closes
+INDEX = {"ta": "^TA125.TA", "us": "^GSPC"}
+SECTOR = {  # the fund or index whose overnight move says most about each stock
+    "defense": "ITA", "banks": "XLF", "chips": "SOXX", "ai": "^IXIC", "tech": "^IXIC",
+}
+PEER_SECTOR = {"LMT": "defense", "RTX": "defense", "NOC": "defense", "GD": "defense", "LHX": "defense", "RKLB": "defense",
+               "ESLT": "defense", "NVDA": "chips", "INTC": "chips", "MSFT": "tech", "GOOGL": "tech", "META": "tech",
+               "JPM": "banks", "LUMI.TA": "banks", "DSCT.TA": "banks", "MZTF.TA": "banks", "FIBI.TA": "banks",
+               "NICE.TA": "tech", "TSEM.TA": "chips"}
+
+
+def market_of(ticker):
+    return "ta" if ticker.endswith(".TA") else "us"
+
+
+def _days(b):
+    return np.array([date.fromisoformat(d).toordinal() for d in b["d"]], dtype=np.int64)
+
+
+def _ret(c):
+    r = np.zeros(len(c))
+    r[1:] = (c[1:] / c[:-1] - 1) * 100
+    return r
+
+
+def ewma_vol(r):
+    """The stock's typical daily swing as known before each session: v[i] uses returns up to i-1."""
+    a = 2.0 / (VOL_SPAN + 1)
+    v = np.zeros(len(r))
+    acc = float(np.mean(r[1:VOL_SPAN + 1] ** 2)) if len(r) > VOL_SPAN else 1.0
+    for i in range(len(r)):
+        v[i] = math.sqrt(acc)
+        if i >= 1:
+            acc = (1 - a) * acc + a * r[i] ** 2
+    return np.maximum(v, VOL_FLOOR)
+
+
+def _since(days, other_days, other_ret):
+    """For each session, the other market's total move over its sessions dated from this stock's previous
+    session up to the day before this one: what happened there after this market last closed."""
+    cum = np.concatenate([[0.0], np.cumsum(np.log1p(other_ret / 100))])
+    lo = np.searchsorted(other_days, np.concatenate([[days[0] - 1], days[:-1]]), side="left")
+    hi = np.searchsorted(other_days, days, side="left")
+    return (np.exp(cum[hi] - cum[lo]) - 1) * 100
+
+
+def _prev(days, other_days, other_ret):
+    """The other series' last session strictly before each day."""
+    idx = np.searchsorted(other_days, days, side="left") - 1
+    return np.where(idx >= 0, other_ret[np.maximum(idx, 0)], 0.0)
+
+
+def build(bars, sectors=None):
+    """One row per stock and session with everything known before it opens. Returns a dict of arrays:
+    X (features), r (the session's move in percent), vol, day (ordinal), market, ticker index, plus names."""
+    book = bars.get("t", bars)
+    sectors = dict(PEER_SECTOR, **(sectors or {}))
+    series = {}
+    for t, b in book.items():
+        if len(b.get("d", [])) >= MIN_HISTORY:
+            c = np.array(b["c"], dtype=float)
+            o = np.array(b["o"], dtype=float)
+            r = _ret(c)
+            bad = np.abs(r) > BAD_MOVE          # e.g. a feed that switched between agorot and shekels
+            series[t] = {"days": _days(b), "r": np.where(bad, 0.0, r), "c": c, "o": o, "bad": bad}
+    rows = {k: [] for k in ("X", "r", "vol", "day", "mkt", "tk", "gap", "rest")}
+    names = []
+    for t, s in series.items():
+        if b_role(book[t]) == "bench" or t.startswith("^") or "=" in t:
+            continue
+        m = market_of(t)
+        idx = series.get(INDEX[m])
+        if idx is None:
+            continue
+        days, r = s["days"], s["r"]
+        n = len(r)
+        vol = ewma_vol(r)
+        z = r / vol
+        ivol_prev = _prev(days, idx["days"], ewma_vol(idx["r"]))
+        f = {k: np.zeros(n) for k in FEATURES}
+        f["const"][:] = 1.0
+        f["r1"][1:] = z[:-1]
+        logc = np.concatenate([[0.0], np.cumsum(np.log1p(r[1:] / 100))])        # built from the cleaned moves
+        c5 = np.concatenate([np.zeros(5), (np.exp(logc[5:] - logc[:-5]) - 1) * 100])
+        c20 = np.concatenate([np.zeros(20), (np.exp(logc[20:] - logc[:-20]) - 1) * 100])
+        f["r5"][1:] = (c5 / (vol * math.sqrt(5)))[:-1]
+        f["r20"][1:] = (c20 / (vol * math.sqrt(20)))[:-1]
+        f["big1"][1:] = np.where(np.abs(z[:-1]) > 2, np.sign(z[:-1]), 0.0)
+        f["mkt1"] = _prev(days, idx["days"], idx["r"]) / np.maximum(ivol_prev, VOL_FLOOR)
+        if m == "ta":                           # New York trades on after Tel Aviv closes
+            us = series.get(INDEX["us"])
+            if us is not None:
+                f["lead"] = _since(days, us["days"], us["r"]) / np.maximum(_prev(days, us["days"], ewma_vol(us["r"])), VOL_FLOOR)
+        sec = series.get(SECTOR.get(sectors.get(t, ""), ""))
+        if sec is not None:
+            move = _since(days, sec["days"], sec["r"]) if m == "ta" else _prev(days, sec["days"], sec["r"])
+            f["sector"] = move / np.maximum(_prev(days, sec["days"], ewma_vol(sec["r"])), VOL_FLOOR)
+        gap = np.zeros(n)
+        gap[1:] = (s["o"][1:] / s["c"][:-1] - 1) * 100
+        gap = np.where(s["bad"] | (np.abs(gap) > BAD_MOVE), 0.0, gap)
+        f["gap"] = gap / vol
+        twin = series.get(DUAL.get(t, ""))
+        if twin is not None:                    # what its New York listing did since Tel Aviv closed, in its own swing
+            f["dual"] = _since(days, twin["days"], twin["r"]) / vol
+        X = np.clip(np.column_stack([f[k] for k in FEATURES]), -5, 5)
+        keep = (np.arange(n) >= max(VOL_SPAN + 2, 22)) & ~s["bad"]
+        # the feed has no Sunday sessions from the years Tel Aviv traded Sunday to Thursday, so a row that
+        # follows a skipped session is a two-session move with a "gap" that contains a whole day: not a day
+        step = np.concatenate([[1], np.diff(days)])
+        if m == "ta":
+            keep &= ~((step >= 3) & (np.array([date.fromordinal(int(d)).weekday() for d in days]) == 0)
+                      & (days < date(2026, 1, 1).toordinal()))
+        rows["X"].append(X[keep])
+        rows["r"].append(r[keep])
+        rows["vol"].append(vol[keep])
+        rows["gap"].append(gap[keep])
+        rows["rest"].append(((s["c"] / s["o"] - 1) * 100)[keep])      # open to close: the part still ahead at the open
+        rows["day"].append(days[keep])
+        rows["mkt"].append(np.full(keep.sum(), 0 if m == "ta" else 1))
+        rows["tk"].append(np.full(keep.sum(), len(names)))
+        names.append(t)
+    if not names:
+        return None
+    out = {k: np.concatenate(v) for k, v in rows.items()}
+    out["names"] = names
+    out["role"] = [b_role(book[t]) for t in names]
+    return out
+
+
+def b_role(b):
+    return b.get("role", "watch")
+
+
+def fit(X, z, cols):
+    """Ridge regression of the scaled return on the chosen features, and the spread of what it leaves over."""
+    A = X[:, cols]
+    pen = RIDGE * np.eye(len(cols))
+    pen[0, 0] = 0.0                                      # the constant is not shrunk
+    beta = np.linalg.solve(A.T @ A + pen, A.T @ z)
+    resid = z - A @ beta
+    return beta, np.quantile(resid, np.linspace(0, 1, QUANTILES))
+
+
+def _cdf(q, x):
+    """P(residual <= x) from stored quantiles."""
+    return np.interp(x, q, np.linspace(0, 1, len(q)), left=0.0, right=1.0)
+
+
+def probs(mu, vol, q):
+    """P(up), P(down), P(in range) for scaled estimate mu and daily swing vol."""
+    a, f = UP / vol, FLAT / vol
+    return 1 - _cdf(q, a - mu), _cdf(q, -a - mu), _cdf(q, f - mu) - _cdf(q, -f - mu)
+
+
+def call(p_up, p_dn, p_flat):
+    """The call with the best chance of being judged right: 0 up, 1 down, 2 no direction."""
+    return np.argmax(np.column_stack([p_up, p_dn, p_flat]), axis=1)
+
+
+def judged(calls, r):
+    return np.where(calls == 0, r > UP, np.where(calls == 1, r < -UP, np.abs(r) <= FLAT))
+
+
+def habit_calls(data):
+    """The live rule the model has to beat: what each stock did most often in its last 60 sessions, a
+    direction only when it is clearly more common than staying in range."""
+    out = np.full(len(data["r"]), 2)
+    for k in range(len(data["names"])):
+        idx = np.where(data["tk"] == k)[0]
+        r = data["r"][idx]
+        up = np.concatenate([[0], np.cumsum(r > UP)])
+        dn = np.concatenate([[0], np.cumsum(r < -UP)])
+        fl = np.concatenate([[0], np.cumsum(np.abs(r) <= FLAT)])
+        for j in range(len(idx)):
+            lo = max(0, j - HABIT_DAYS)
+            n = j - lo
+            if n < 40:
+                continue
+            u, d, f = (up[j] - up[lo]) / n, (dn[j] - dn[lo]) / n, (fl[j] - fl[lo]) / n
+            lean, rate = (0, u) if u >= d else (1, d)
+            out[idx[j]] = lean if rate >= f + 0.05 else 2
+    return out
+
+
+def _boot(day, a, b, rng):
+    """90% interval of mean(a) - mean(b) in points, resampling whole days (stocks move together)."""
+    days = np.unique(day)
+    pos = np.searchsorted(days, day)
+    sa, sb, n = (np.bincount(pos, w, len(days)) for w in (a.astype(float), b.astype(float), np.ones(len(day))))
+    diffs = []
+    for _ in range(BOOT):
+        pick = rng.integers(0, len(days), len(days))
+        tot = n[pick].sum()
+        diffs.append(100 * (sa[pick].sum() - sb[pick].sum()) / tot)
+    return float(np.percentile(diffs, 5)), float(np.percentile(diffs, 95))
+
+
+def walk_forward(data, market, variant, watch_only=True, seed=7):
+    """Predict each month with a model that saw only earlier months. Returns the grades on those unseen
+    months, or None when there is not enough history."""
+    cols = [FEATURES.index(f) for f in VARIANTS[variant]]
+    m = data["mkt"] == (0 if market == "ta" else 1)
+    if m.sum() < MIN_TRAIN + 500:
+        return None
+    X, r, vol, day, tk, gap, rest = (data[k][m] for k in ("X", "r", "vol", "day", "tk", "gap", "rest"))
+    z = r / vol
+    habit = habit_calls(data)[m]
+    months = np.array([date.fromordinal(int(d)).year * 12 + date.fromordinal(int(d)).month for d in day])
+    order = np.sort(np.unique(months))
+    p_up, p_dn, p_fl = (np.full(len(r), np.nan) for _ in range(3))
+    for mo in order:
+        train = months < mo
+        if train.sum() < MIN_TRAIN:
+            continue
+        test = months == mo
+        beta, q = fit(X[train], z[train], cols)
+        p_up[test], p_dn[test], p_fl[test] = probs(X[test][:, cols] @ beta, vol[test], q)
+    done = ~np.isnan(p_up)
+    role = np.array(data["role"])[tk]
+    if watch_only:
+        done &= role == "watch"
+    if done.sum() < 300:
+        return None
+    r, day, habit, gap, rest = r[done], day[done], habit[done], gap[done], rest[done]
+    # the naive rule with the same information as the "open" variant: just follow the opening gap
+    naive = np.where(gap > GAP_RULE, 0, np.where(gap < -GAP_RULE, 1, habit)) if variant == "open" else habit
+    hit_naive = judged(naive, r)
+    nlo, nhi = _boot(day, judged(call(p_up[done], p_dn[done], p_fl[done]), r), hit_naive, np.random.default_rng(seed + 1))
+    p_up, p_dn, p_fl = p_up[done], p_dn[done], p_fl[done]
+    hit_model = judged(call(p_up, p_dn, p_fl), r)
+    hit_habit = judged(habit, r)
+    rng = np.random.default_rng(seed)
+    lo, hi = _boot(day, hit_model, hit_habit, rng)
+    y_up, y_dn = (r > UP).astype(float), (r < -UP).astype(float)
+    # how good the probabilities are: squared error against saying each stock's long-run rate every day
+    brier = float(np.mean((p_up - y_up) ** 2 + (p_dn - y_dn) ** 2))
+    brier_base = float(np.mean((y_up.mean() - y_up) ** 2 + (y_dn.mean() - y_dn) ** 2))
+    calls = call(p_up, p_dn, p_fl)
+    conf = np.max(np.column_stack([p_up, p_dn, p_fl]), axis=1)
+    bands = []
+    for a, b in ((0, .45), (.45, .55), (.55, .65), (.65, 1.01)):
+        k = (conf >= a) & (conf < b)
+        if k.sum() >= 30:
+            bands.append({"from": round(a * 100), "to": round(min(b, 1) * 100), "n": int(k.sum()),
+                          "said": round(100 * float(conf[k].mean())), "hit": round(100 * float(hit_model[k].mean()))})
+    pct = lambda v: round(100 * float(np.mean(v)), 1)
+    edge = pct(hit_model) - pct(hit_habit)
+    days_sorted = np.unique(day)
+    hold = day >= days_sorted[-min(HOLDOUT_SESSIONS, len(days_sorted) // 4)]
+    dev_edge = pct(hit_model[~hold]) - pct(hit_habit[~hold])
+    dlo, dhi = _boot(day[~hold], hit_model[~hold], hit_habit[~hold], np.random.default_rng(seed + 2))
+    hold_edge = pct(hit_model[hold]) - pct(hit_habit[hold])
+    out = {"market": market, "variant": variant, "n": int(len(r)), "sessions": int(len(days_sorted)),
+           "from": date.fromordinal(int(day.min())).isoformat(), "to": date.fromordinal(int(day.max())).isoformat(),
+           "hit": pct(hit_model), "habit": pct(hit_habit), "alwaysUp": pct(r > UP), "alwaysFlat": pct(np.abs(r) <= FLAT),
+           "edge": round(edge, 1), "edgeLow": round(lo, 1), "edgeHigh": round(hi, 1),
+           "naive": pct(hit_naive), "naiveEdge": round(pct(hit_model) - pct(hit_naive), 1),
+           "naiveLow": round(nlo, 1), "naiveHigh": round(nhi, 1),
+           "devEdge": round(dev_edge, 1), "devLow": round(dlo, 1), "devHigh": round(dhi, 1),
+           "holdEdge": round(hold_edge, 1), "holdN": int(hold.sum()), "holdSessions": int(len(np.unique(day[hold]))),
+           "brier": round(brier, 4), "brierBase": round(brier_base, 4),
+           "skill": round(100 * (1 - brier / brier_base), 1) if brier_base else 0.0,
+           "mix": {"up": pct(calls == 0), "down": pct(calls == 1), "flat": pct(calls == 2)}, "bands": bands,
+           "promote": bool(variant in PROMOTABLE and dev_edge >= PROMOTE_EDGE and dlo > PROMOTE_LOW and hold_edge > 0)}
+    if variant == "open":
+        # after the open only the rest of the session can still be caught: does it go the gap's way?
+        g = np.abs(gap) > GAP_RULE
+        same = (np.sign(rest[g]) == np.sign(gap[g])) & (rest[g] != 0)
+        out["rest"] = {"n": int(g.sum()), "same": pct(same), "avg": round(float(np.mean(rest[g] * np.sign(gap[g]))), 3)}
+    return out
+
+
+def train(bars, sectors=None, today=None):
+    """Grade every variant walk-forward, then fit each on everything for live use. Returns the model file."""
+    data = build(bars, sectors)
+    if data is None:
+        return None
+    out = {"v": 1, "trainedOn": today, "features": FEATURES, "stockDays": int(len(data["r"])),
+           "stocks": len(data["names"]), "fits": {}, "grades": []}
+    for market in ("ta", "us"):
+        m = data["mkt"] == (0 if market == "ta" else 1)
+        if m.sum() < MIN_TRAIN:
+            continue
+        for variant, feats in VARIANTS.items():
+            grade = walk_forward(data, market, variant)
+            if grade:
+                grade["all"] = {k: v for k, v in (walk_forward(data, market, variant, watch_only=False) or {}).items()
+                                if k in ("n", "sessions", "hit", "habit", "edge", "edgeLow", "edgeHigh", "skill", "naive",
+                                         "naiveEdge", "naiveLow", "naiveHigh", "rest")}
+                out["grades"].append(grade)
+            cols = [FEATURES.index(f) for f in feats]
+            beta, q = fit(data["X"][m], (data["r"] / data["vol"])[m], cols)
+            out["fits"][f"{market}:{variant}"] = {"features": feats, "beta": [round(float(b), 5) for b in beta],
+                                                  "q": [round(float(x), 4) for x in q], "n": int(m.sum()),
+                                                  "promote": bool(grade and grade["promote"])}
+    return out
+
+
+def predict(model, market, variant, feats, vol):
+    """Live use: probabilities for one stock from its features (a dict by name). Returns
+    {up, down, flat, mu} or None when there is no fit for that market and variant."""
+    fit_ = (model or {}).get("fits", {}).get(f"{market}:{variant}")
+    if not fit_:
+        return None
+    x = np.clip(np.array([1.0 if f == "const" else float(feats.get(f, 0.0)) for f in fit_["features"]]), -5, 5)
+    mu = float(x @ np.array(fit_["beta"]))
+    v = max(float(vol), VOL_FLOOR)
+    up, dn, fl = probs(np.array([mu]), np.array([v]), np.array(fit_["q"]))
+    return {"up": float(up[0]), "down": float(dn[0]), "flat": float(fl[0]), "mu": round(mu * v, 3), "vol": round(v, 3)}

@@ -19,6 +19,7 @@ from zoneinfo import ZoneInfo
 
 import requests
 
+import model as fmodel
 import paper
 import research
 
@@ -1349,12 +1350,19 @@ def learned_mult(weights, kind):
     """How much a signal type counts, from its own track record (1.0 until there is enough of one)."""
     w = (weights or {}).get(kind) or {}
     n = w.get("n", 0)
-    if n < MIN_SAMPLES:
+    if not n:
         return 1.0
-    return max(0.5, min(1.4, 0.4 + 1.2 * w.get("ok", 0) / n))
+    # a few calls say little: start from "as good as a coin" worth ten calls and move as the record grows.
+    # A signal that keeps missing fades all the way to nothing; there is no floor that keeps it pushing.
+    post = (w.get("ok", 0) + 5) / (n + 10)
+    return max(0.0, min(1.4, 1 + (post - 0.5) * 2))
 
 
 ADJ = {}          # per-stock signal multipliers written by post-mortems of confident misses
+
+
+ADJ_MIN_CASES = 3   # post-mortems of the same stock and signal that must agree before its weight moves
+ADJ_VOTES = {}      # "stock|signal" -> how many post-mortems said raise (+) or lower (-) since the last change
 
 
 def adj_mult(sid, kind):
@@ -1500,6 +1508,15 @@ def judge_window(f, closes, suffix, now):
     return ref, t1.date().isoformat(), p2, t2.date().isoformat()
 
 
+def grade_extras(f, ref, price, h):
+    """Two more grades on a judged call: was the direction the news named right (also when habit made the
+    official call), and how far the price went from where one could actually have bought to the close."""
+    if "newsDir" in f and f["newsDir"]:
+        f["newsOk"] = bool(_outcome(f["newsDir"], (price / ref - 1) * 100, h))
+    if f.get("fillPrice"):
+        f["trd"] = round((price / f["fillPrice"] - 1) * 100, 2)
+
+
 def _outcome(direction, chg, h):
     band = 0.5 if h == 1 else 1.0
     return chg > band if direction == "up" else chg < -band if direction == "down" else abs(chg) <= 1.5 * h ** 0.5
@@ -1525,11 +1542,10 @@ def rebuild_weights(forecasts, weights):
     bands = {k: v.get("band") for k, v in weights.items()}
     weights.clear()
     for f in forecasts:
-        if (f.get("outcome") and f["dir"] != "flat" and int(f.get("horizonDays") or 1) == 1
-                and f.get("basis") != "base"):
+        if f.get("outcome") and int(f.get("horizonDays") or 1) == 1 and news_dir(f):
             w = weights.setdefault(f.get("signal") or "other", {"n": 0, "ok": 0})
             w["n"] += 1
-            w["ok"] += f["outcome"] == "correct"
+            w["ok"] += bool(news_ok(f))
     for k, w in weights.items():
         if bands.get(k):
             w["band"] = bands[k]
@@ -1556,6 +1572,7 @@ def rejudge(forecasts, bars, weights, lessons, now):
         ok = _outcome(f["dir"], (price / ref - 1) * 100, h)
         f.update(outcome="correct" if ok else "wrong", priceAt=round(ref, 2), barDate=ref_date,
                  priceAfter=round(price, 2), targetDate=target)
+        grade_extras(f, ref, price, h)
         changed += old != (f["outcome"], f["priceAfter"])
     dups = drop_duplicates(forecasts)
     rebuild_weights(forecasts, weights)
@@ -1569,12 +1586,23 @@ def rejudge(forecasts, bars, weights, lessons, now):
 
 
 def _stat_add(bucket, key, signed, move):
-    b = bucket.setdefault(key, {"n": 0, "hit": 0, "sum": 0.0, "abs": 0.0})
+    """n counts every case (for the typical size of the move); dir, hit and opp count only news that named a
+    direction: how many, how many times the price went that way, how many times the other way."""
+    b = bucket.setdefault(key, {"n": 0, "dir": 0, "hit": 0, "opp": 0, "sum": 0.0, "abs": 0.0})
     b["n"] += 1
     b["abs"] = round(b["abs"] + abs(move), 3)
     if signed is not None:
+        b["dir"] = b.get("dir", 0) + 1
         b["hit"] += int(signed > 0.15)
+        b["opp"] = b.get("opp", 0) + int(signed < -0.15)
         b["sum"] = round(b["sum"] + signed, 3)
+
+
+def hit_rate(st, prior=10):
+    """Of the times the price moved after such news, how often it moved the news's way: shrunk toward a coin
+    by `prior` imaginary cases, so a handful of cases cannot swing it. Returns (rate, decided cases)."""
+    decided = st.get("hit", 0) + st.get("opp", 0)
+    return (st.get("hit", 0) + prior / 2) / (decided + prior), decided
 
 
 def update_reactions(events, hist_by_id, bench, react, now):
@@ -1604,18 +1632,25 @@ def update_reactions(events, hist_by_id, bench, react, now):
 
         d1, adj = ret(*after[0])
         rec = {"d1": round(d1, 2), "adj": adj}
+        if len(after) >= 2:
+            # the first close after the news already holds the announcement move. What a call made the next
+            # morning can still catch is the session after it: measured apart, from that close on.
+            t1, c1 = after[0]
+            t2, c2 = after[1]
+            m1, m2 = mk.get(t1.date().isoformat()), mk.get(t2.date().isoformat())
+            rec["c1"] = round((c2 / c1 - 1) * 100 - ((m2 / m1 - 1) * 100 if m1 and m2 else 0.0), 2)
         if len(after) >= 3:
             rec["d3"] = round(ret(*after[2])[0], 2)
             rec["final"] = True
         e["react"] = rec
         kind, d = e.get("rule") or "other", e.get("dir", 0)
         story = f"{sid}|{kind}|{d}|{after[0][0].date().isoformat()}"
-        for horizon, val in (("d1", rec["d1"]), ("d3", rec.get("d3"))):
+        for horizon, val in (("d1", rec["d1"]), ("d3", rec.get("d3")), ("c1", rec.get("c1"))):
             if val is None or f"{story}|{horizon}" in counted:
                 continue
             counted.add(f"{story}|{horizon}")
             signed = d * val if d else None
-            tag = "" if horizon == "d1" else "3"
+            tag = {"d1": "", "d3": "3", "c1": "C"}[horizon]
             _stat_add(react.setdefault("byType" + tag, {}), kind, signed, val)
             _stat_add(react.setdefault("byStock" + tag, {}).setdefault(sid, {}), kind, signed, val)
             if horizon == "d1":
@@ -1639,24 +1674,21 @@ def reaction_for(sid, kind, horizon=""):
 
 
 def reaction_mult(sid, kind):
-    """How much a kind of news should count, from how often the price really moved its way."""
-    st, _ = reaction_for(sid, kind)
-    if not st or not st.get("n"):
+    """How much a kind of news should count in a forecast: from how often the price kept moving its way in
+    the session after the announcement day, which is the only part a forecast can still catch."""
+    st, _ = reaction_for(sid, kind, "C")
+    if not st:
         return 1.0
-    directional = st["n"] if st.get("sum") or st.get("hit") else 0
-    if not directional:
-        return 1.0
-    hit = st["hit"] / st["n"]
-    trust = min(1.0, st["n"] / 25)               # move toward the record as the cases add up
-    return max(0.4, min(1.6, 1 + (hit - 0.5) * 2 * trust))
+    rate, decided = hit_rate(st, prior=20)
+    return max(0.0, min(1.6, 1 + (rate - 0.5) * 2)) if decided else 1.0
 
 
 def source_mult(source):
     st = (REACT.get("bySource") or {}).get(source or "?")
-    if not st or st.get("n", 0) < 12:
+    if not st:
         return 1.0
-    hit = st["hit"] / st["n"]
-    return max(0.6, min(1.3, 1 + (hit - 0.5) * min(1.0, st["n"] / 40)))
+    rate, decided = hit_rate(st, prior=30)
+    return max(0.6, min(1.3, 1 + (rate - 0.5))) if decided else 1.0
 
 
 def expectation(e):
@@ -1665,11 +1697,12 @@ def expectation(e):
     kind, d = e.get("rule") or "other", e.get("dir", 0)
     st, scope = reaction_for(e["stockId"], kind)
     st3, _ = reaction_for(e["stockId"], kind, "3")
-    if st and d:
-        out = {"src": "learned", "scope": scope, "n": st["n"], "hit": round(100 * st["hit"] / st["n"]),
-               "avg": round(d * st["sum"] / st["n"], 2), "absAvg": round(st["abs"] / st["n"], 2)}
+    if st and d and (st.get("hit", 0) + st.get("opp", 0)):
+        decided = st["hit"] + st["opp"]
+        out = {"src": "learned", "scope": scope, "n": decided, "hit": round(100 * st["hit"] / decided),
+               "avg": round(d * st["sum"] / max(1, st.get("dir", decided)), 2), "absAvg": round(st["abs"] / st["n"], 2)}
         if st3 and st3.get("n"):
-            out["avg3"] = round(d * st3["sum"] / st3["n"], 2)
+            out["avg3"] = round(d * st3["sum"] / max(1, st3.get("dir", st3["n"])), 2)
         return out
     if st:
         return {"src": "learned", "scope": scope, "n": st["n"], "absAvg": round(st["abs"] / st["n"], 2)}
@@ -1681,19 +1714,21 @@ def expectation(e):
 def reaction_lessons(lessons, now):
     """A lesson whenever a kind of news turns out to move prices much less, or much more, than assumed."""
     for kind, st in (REACT.get("byType") or {}).items():
-        if st.get("n", 0) < 15 or not (st.get("sum") or st.get("hit")):
+        decided = st.get("hit", 0) + st.get("opp", 0)
+        if decided < 15:
             continue
-        hit = st["hit"] / st["n"]
+        hit = st["hit"] / decided                # of the times the price moved, how often it moved the news's way
         band = "weak" if hit < 0.42 else "strong" if hit > 0.62 else "mid"
         bands = REACT.setdefault("bands", {})
         if band != bands.get(kind):
             if band != "mid":
                 label = TYPE_LABELS.get(kind, kind)
-                add_lesson(lessons, f"l-react-{kind}-{band}-{st['n']}", now,
+                add_lesson(lessons, f"l-react-{kind}-{band}-{decided}", now,
                            f"ידיעות מסוג \"{label}\" {'הזיזו את המחיר פחות מהצפוי' if band == 'weak' else 'הזיזו את המחיר בעקביות'}",
-                           f"מתוך {st['n']} ידיעות כאלה, המניה זזה בכיוון הצפוי (מעבר לתנועת השוק) ב-{round(hit * 100)}% מהמקרים, "
-                           f"ובממוצע {st['sum'] / st['n']:+.2f}% ביום המסחר שאחרי.",
-                           "המשקל של הסוג הזה בתחזית עודכן לפי הרקורד, וההערכה ליד כל ידיעה כזאת מוצגת לפי התגובות שנמדדו.", sig=2, cat="reaction")
+                           f"מתוך {decided} ידיעות כאלה שאחריהן המחיר זז (מעבר לתנועת השוק), ב-{round(hit * 100)}% הוא זז בכיוון "
+                           f"הצפוי, ובממוצע {st['sum'] / max(1, st.get('dir', decided)):+.2f}% עד הסגירה הראשונה שאחרי הידיעה.",
+                           "ההערכה ליד כל ידיעה כזאת מוצגת לפי התגובות שנמדדו. המשקל בתחזית נקבע בנפרד, לפי מה שקרה ביום "
+                           "המסחר שאחרי יום הידיעה, כי רק את זה תחזית עוד יכולה לתפוס.", sig=2, cat="reaction")
             bands[kind] = band
 
 
@@ -1792,9 +1827,14 @@ def post_mortems(forecasts, events, stocks_by_id, lessons, now, budget=2):
         adj = (got or {}).get("adjust") or {}
         kind = adj.get("signal") if adj.get("signal") in kinds else (f.get("signal") or "other")
         up = adj.get("change") == "up"
-        cur = ADJ.setdefault(f["stockId"], {}).get(kind, 1.0)
-        new = round(max(0.5, min(1.5, cur * (1.15 if up else 0.85))), 2)
-        ADJ[f["stockId"]][kind] = new
+        cur = (ADJ.get(f["stockId"]) or {}).get(kind, 1.0)
+        vkey = f"{f['stockId']}|{kind}"
+        ADJ_VOTES[vkey] = ADJ_VOTES.get(vkey, 0) + (1 if up else -1)
+        new = cur
+        if abs(ADJ_VOTES[vkey]) >= ADJ_MIN_CASES:    # one miss is noise; several the same way are a reason
+            new = round(max(0.5, min(1.5, cur * (1.15 if ADJ_VOTES[vkey] > 0 else 0.85))), 2)
+            ADJ.setdefault(f["stockId"], {})[kind] = new
+            ADJ_VOTES[vkey] = 0
         label = TYPE_LABELS.get(kind, "מומנטום" if kind == "momentum" else kind)
         try:
             sig = max(1, min(3, int((got or {}).get("significance") or (3 if abs(chg) >= 5 else 2))))
@@ -1802,11 +1842,13 @@ def post_mortems(forecasts, events, stocks_by_id, lessons, now, budget=2):
             sig = 2
         if got and got.get("cause"):
             what = f"{got['cause']} {got.get('missed', '')}".strip()
-            fix = f"{got.get('lesson', '')} המשקל של \"{label}\" {b_(st['name'])} עודכן לפי {new:.2f}.".strip()
+            fix = (f"{got.get('lesson', '')} " + (f"המשקל של \"{label}\" {b_(st['name'])} עודכן לפי {new:.2f}." if new != cur else
+                   f"המשקל של \"{label}\" {b_(st['name'])} ישתנה רק אחרי {ADJ_MIN_CASES} מקרים דומים; החטאה אחת אינה ראיה.")).strip()
         else:
             tops = "; ".join((e.get("titleHe") or e["title"])[:80] for e in around[:2])
             what = f"האות שהכריע את התחזית היה \"{label}\"." + (f" ידיעות באותו זמן: {tops}." if tops else "")
-            fix = f"המשקל של \"{label}\" {b_(st['name'])} ירד לפי {new:.2f}, עד שהרקורד ישתפר."
+            fix = (f"המשקל של \"{label}\" {b_(st['name'])} ירד לפי {new:.2f}, עד שהרקורד ישתפר." if new != cur else
+                   f"המשקל של \"{label}\" {b_(st['name'])} ישתנה רק אחרי {ADJ_MIN_CASES} מקרים דומים; החטאה אחת אינה ראיה.")
         add_lesson(lessons, f"l-miss-{f['id']}", now,
                    f"החטאה {b_(st['name'])}: צפינו ש{DIR_HE.get(f['dir'], '')} ({f.get('confidence')}%), המניה זזה {chg:+.1f}%",
                    what, fix, f["stockId"], sig=sig, cat="miss")
@@ -1850,8 +1892,8 @@ def weekly_report(stocks_out, forecasts, events, lessons, hist_by_id, now):
         lines.append("🔴 ירדו הכי הרבה: " + ", ".join(f"{esc(n)} {pct(m)}" for m, n in moves[:3]))
     imp = [e for e in events if e.get("important") and parse_iso(e["at"]) >= week]
     lines.append(f"עדכונים חשובים השבוע: {len(imp)}.")
-    good = [(st["hit"] / st["n"], k, st["n"]) for k, st in (REACT.get("byType") or {}).items()
-            if st.get("n", 0) >= REACT_MIN and (st.get("sum") or st.get("hit"))]
+    good = [(st["hit"] / (st["hit"] + st["opp"]), k, st["hit"] + st["opp"]) for k, st in (REACT.get("byType") or {}).items()
+            if st.get("hit", 0) + st.get("opp", 0) >= REACT_MIN]
     if good:
         good.sort()
         best, worst = good[-1], good[0]
@@ -1903,10 +1945,48 @@ def base_rates(closes):
             "flat": sum(abs(c) <= 1.5 for c in chg) / n}
 
 
-def make_forecast(score, reasons, accuracy, now, cap=None, earnings_in=None, base=None):
+NEWS_PRIOR = 30           # how many imaginary calls the starting belief about news calls is worth
+NEWS_P0 = 0.45            # that belief: a direction named for a stock is right about this often (years of bars)
+
+
+def news_dir(f):
+    """The direction the news score named in this recorded call, whether or not it became the official call."""
+    if "newsDir" in f:
+        return f["newsDir"]
+    return f["dir"] if f.get("basis", "news") != "base" and f["dir"] != "flat" else None
+
+
+def news_ok(f):
+    return f["newsOk"] if "newsOk" in f else f.get("outcome") == "correct"
+
+
+def news_record(forecasts):
+    """(right, judged) over the next-day calls in which the news score named a direction."""
+    done = [f for f in forecasts if f.get("outcome") and int(f.get("horizonDays") or 1) == 1 and news_dir(f)]
+    return sum(bool(news_ok(f)) for f in done), len(done)
+
+
+def news_trust(forecasts):
+    """How often a direction named by the news should be expected to be right: the bot's own record, pulled
+    toward the long-run rate until there are enough judged calls to speak for themselves."""
+    k, n = news_record(forecasts)
+    return (NEWS_PRIOR * NEWS_P0 + k) / (NEWS_PRIOR + n)
+
+
+def make_forecast(score, reasons, accuracy, now, cap=None, earnings_in=None, base=None, trust=None, record=None):
     thr = PARAMS["threshold"]
     direction = "up" if score > thr else "down" if score < -thr else "flat"
+    said = direction if direction != "flat" else None          # what the news score says, kept for grading
     basis, base_text = "news", ""
+    if said and trust is not None and base:
+        # The news has to earn the call. If the stock's own habit is right more often than news calls have
+        # been, the habit makes the official call and the news call is only graded in the background.
+        lean = max(("up", "down", "flat"), key=lambda d: base[d])
+        if base[lean] > trust and lean != said:
+            k, n = record or (0, 0)
+            reasons = list(reasons) + [f"החדשות מצביעות על {'עלייה' if said == 'up' else 'ירידה'}, אבל תחזיות לפי חדשות "
+                                       f"פגעו עד עכשיו ב-{k} מתוך {n}, פחות מההרגל של המניה. הן ממשיכות להיבדק ברקע"]
+            direction = "flat"                                  # falls through to the habit call below
     # a smooth curve: strong signals approach 70%, never past it, until the record says otherwise
     conf = 40 + 30 * (1 - math.exp(-abs(score) / 5)) if direction != "flat" else 40
     if direction == "flat" and base:
@@ -1922,13 +2002,16 @@ def make_forecast(score, reasons, accuracy, now, cap=None, earnings_in=None, bas
             conf = max(35, min(70, 100 * base["flat"]))
             base_text = f"ב-{base['n']} ימי המסחר האחרונים המניה נשארה בטווח של אחוז וחצי ב-{round(100 * base['flat'])}% מהימים."
     measured = CALIB.get(score_bin(score))
-    if direction != "flat" and basis == "news" and measured and measured["n"] >= 12:
+    if direction != "flat" and basis == "news" and trust is not None:
+        # confidence is what the record supports, nudged a little by how strong the signal is
+        conf = max(30, min(75, 100 * trust + 4 * (1 - math.exp(-abs(score) / 5))))
+    elif direction != "flat" and basis == "news" and measured and measured["n"] >= 12:
         conf = max(35, min(80, 100 * measured["hit"]))
     if earnings_in is not None and 0 <= earnings_in <= 2:
         conf = min(conf, 50)   # results can move the price either way, whatever the news said before
         reasons = list(reasons) + ["דוחות " + ("היום" if earnings_in == 0 else "מחר" if earnings_in == 1 else "בעוד יומיים")
                                    + ": אי ודאות גבוהה"]
-    if direction != "flat" and basis == "news":      # these doubts are about reading the news, not about habit
+    if direction != "flat" and basis == "news" and trust is None:   # older caps, used only without a measured trust
         if accuracy is not None and accuracy < 0.5:
             conf = min(conf, 45)   # the track record is poor, so do not sound sure
         if cap:
@@ -1938,7 +2021,7 @@ def make_forecast(score, reasons, accuracy, now, cap=None, earnings_in=None, bas
     text = "אותות: " + ", ".join(reasons) + "." if reasons else "" if base_text else "אין אותות מספיק חזקים לכיוון כלשהו."
     text = (text + " " + base_text).strip()
     return {"dir": direction, "confidence": round(conf), "reason": text, "at": iso(now), "score": round(score, 2),
-            "basis": basis}
+            "basis": basis, "newsDir": said}
 
 
 def resolve_forecasts(forecasts, prices, now, weights, bars=None):
@@ -1956,10 +2039,11 @@ def resolve_forecasts(forecasts, prices, now, weights, bars=None):
         ok = _outcome(f["dir"], (price / ref - 1) * 100, h)
         f.update(outcome="correct" if ok else "wrong", priceAt=round(ref, 2), barDate=ref_date,
                  priceAfter=round(price, 2), targetDate=target, resolvedAt=iso(now))
-        if f["dir"] != "flat" and h == 1 and f.get("basis") != "base":   # only a news call teaches about a signal
+        grade_extras(f, ref, price, h)
+        if news_dir(f) and h == 1:                # only a direction named by the news teaches about a signal
             w = weights.setdefault(f.get("signal") or "other", {"n": 0, "ok": 0})
             w["n"] += 1
-            w["ok"] += int(ok)
+            w["ok"] += int(bool(news_ok(f)))
     if drop_duplicates(forecasts):
         rebuild_weights(forecasts, weights)
 
@@ -2230,12 +2314,19 @@ def kpi_snapshot(forecasts, search, paper_sum, lessons, model, now):
             snap["baseMom"] = round(100 * sum(_correct("up" if f["chg"] > 0 else "down", c) for f, c in mom) / len(mom))
         snap["best"] = max(v for k, v in snap.items() if k.startswith("base"))
         snap["edge"] = snap["hit"] - snap["best"]
-        news = [(f, c) for f, c in zip(done, chg) if f["dir"] != "flat" and f.get("basis") != "base"]
+        news = [(f, c) for f, c in zip(done, chg) if news_dir(f)]
         snap["newsN"] = len(news)
         if news:                               # does reading the news add anything? the same calls, always "up"
-            snap["newsHit"] = round(100 * sum(f["outcome"] == "correct" for f, _ in news) / len(news))
+            snap["newsHit"] = round(100 * sum(bool(news_ok(f)) for f, _ in news) / len(news))
             snap["newsUp"] = round(100 * sum(_correct("up", c) for _, c in news) / len(news))
             snap["newsEdge"] = snap["newsHit"] - snap["newsUp"]
+        # what could have been caught: from the first price after the call to the close, in the news's direction
+        trd = [f["trd"] * (1 if news_dir(f) == "up" else -1) for f, _ in news if f.get("trd") is not None]
+        snap["trdN"] = len(trd)
+        if trd:
+            snap["trdAvg"] = round(sum(trd) / len(trd), 2)
+            snap["trdPos"] = round(100 * sum(t > 0 for t in trd) / len(trd))
+        snap["trust"] = round(100 * news_trust(forecasts))
         d = [f for f in done if f["dir"] != "flat"]
         snap["dirN"] = len(d)
         if d:
@@ -2274,7 +2365,24 @@ def focus_for(snap):
     return "לשמור על היתרון מול הכללים הנאיביים ולהגדיל את מספר התחזיות שנבדקו"
 
 
-def improvement_report(kpis, lessons, paper_sum, now):
+def study_lines(study):
+    """What the nightly study of years of bars found, in two plain lines."""
+    if not study or not study.get("grades"):
+        return []
+    g = {(x["market"], x["variant"]): x for x in study["grades"]}
+    out = [f"• נבדקו {study['stockDays']:,} ימי מסחר של {study['stocks']} מניות, כל חודש רק לפי מה שהיה ידוע לפניו"]
+    parts = []
+    for m, name in (("ta", "ת\"א"), ("us", "ארה\"ב")):
+        x = g.get((m, "morning"))
+        if x:
+            parts.append(f"{name} {x['hit']}% מול {x['habit']}% להרגל של המניה")
+    if parts:
+        won = [k for k in study.get("promoted") or []]
+        out.append("  לפני הפתיחה, מחירי העבר " + ("נתנו יתרון: " if won else "לא נתנו יתרון: ") + ", ".join(parts))
+    return out
+
+
+def improvement_report(kpis, lessons, paper_sum, now, study=None):
     """The nightly line-up: today against yesterday, what changed, tomorrow's goal. No model needed."""
     today = kpis[-1]
     prev = kpis[-2] if len(kpis) >= 2 else None
@@ -2298,8 +2406,14 @@ def improvement_report(kpis, lessons, paper_sum, now):
         if today.get("newsN"):
             out.append(f"• תחזיות שנשענות על חדשות: {today['newsHit']}% פגיעה מתוך {today['newsN']}. "
                        f"\"תמיד עלייה\" על אותן תחזיות בדיוק: {today['newsUp']}%")
+            if today.get("trust") is not None:
+                out.append(f"  לכן הביטחון בתחזית חדשות עומד עכשיו על {today['trust']}%, והוא יעלה רק אם הן יפגעו יותר")
+        if today.get("trdN"):
+            out.append(f"• מה אפשר היה לתפוס בפועל, מהמחיר הראשון אחרי התחזית עד הסגירה: {pct(today['trdAvg'])} בממוצע "
+                       f"ב-{today['trdN']} תחזיות חדשות, {today['trdPos']}% מהן ברווח")
     else:
         out.append("• עוד אין תחזיות שנבדקו")
+    out += study_lines(study)
     if today.get("lag") is not None:
         out.append(f"• זמן גילוי חדשות (חציון): {today['lag']} שעות{delta('lag')}")
     if paper_sum:
@@ -2348,6 +2462,28 @@ def paper_lessons(paper_sum, lessons, avoid, now):
     return avoid
 
 
+STUDY_HOUR = 4            # Israel time: by then last night's New York bars are in
+
+
+def study_step(prev, res_info, stocks, today, hour):
+    """Once a day, grade the forecasting model walk-forward on all the collected bars and keep the grades for
+    the site and the nightly report. The fitted model itself goes to the research branch."""
+    if not res_info or res_info.get("tickers", 0) < 0.9 * max(1, res_info.get("wanted", 1)):
+        return None                                   # the bars are still being collected
+    if prev and (prev.get("trainedOn") == today or hour < STUDY_HOUR) and prev.get("tickers") == res_info.get("tickers"):
+        return None
+    bars = research.load(research.BARS, None)
+    if not bars:
+        return None
+    m = fmodel.train(bars, {s["ticker"]: s.get("category") for s in stocks if s.get("ticker")}, today)
+    if not m:
+        return None
+    research.save(research.MODEL, m)
+    return {"trainedOn": today, "tickers": res_info.get("tickers"), "stockDays": m["stockDays"], "stocks": m["stocks"],
+            "firstBar": res_info.get("firstBar"), "grades": m["grades"],
+            "promoted": sorted(k for k, f in m["fits"].items() if f["promote"])}
+
+
 def run(now=None):
     now = now or datetime.now(timezone.utc)
     CLOCK["start"] = time.monotonic()
@@ -2390,6 +2526,8 @@ def run(now=None):
     PARAMS.update(DEFAULT_PARAMS)
     PARAMS.update({k: v for k, v in (model.get("params") or {}).items() if k in DEFAULT_PARAMS})
     conf_cap = model.get("confCap")
+    trust_record = news_record(state.get("forecasts", []))
+    trust = news_trust(state.get("forecasts", []))
     hist = []
     prev = {s["id"]: s for s in state.get("stocks", [])}
     alerted = state.get("alerted", {})
@@ -2406,8 +2544,20 @@ def run(now=None):
     LLM["v"] = 2
     REACT.clear()
     REACT.update(state.get("reactions") or {})
+    if REACT.get("v") != 2:      # the old tallies mixed news without a direction into the hit rate: count again
+        REACT.clear()
+        REACT["v"] = 2
+        for e in events:
+            e.pop("react", None)
     ADJ.clear()
     ADJ.update(state.get("adjust") or {})
+    ADJ_VOTES.clear()
+    ADJ_VOTES.update(state.get("adjustVotes") or {})
+    if state.get("adjV") != 2:   # weights that were moved by a single miss each go back; the miss stays as one vote
+        for sid, kinds_ in ADJ.items():
+            for kind, v in kinds_.items():
+                ADJ_VOTES[f"{sid}|{kind}"] = 1 if v > 1 else -1
+        ADJ.clear()
     CALIB.clear()
     CALIB.update(calibration(state.get("forecasts", [])))
     scan_n = int(state.get("scanN", 0)) + 1
@@ -2592,7 +2742,7 @@ def run(now=None):
             out["muted"] = True
         if st.get("alerts"):
             out["alerts"] = st["alerts"]
-        change = momentum = sentiment = base = None
+        change = momentum = sentiment = habit_rates = None
         if st.get("status") == "traded" and st.get("ticker"):
             got = safe(fetch_prices, st["ticker"])
             if got and len(got[0]) >= 2:
@@ -2605,7 +2755,7 @@ def run(now=None):
                 closes = safe(merge_bars, closes, [(t, c / div) for t, c in intraday], seen_bars.get(st["id"]),
                               default=closes)
                 seen_bars[st["id"]] = {t.date().isoformat(): round(c, 4) for t, c in closes[-15:]}
-                base = base_rates(closes)
+                habit_rates = base_rates(closes)
                 price = closes[-1][1]
                 change = (price / closes[-2][1] - 1) * 100
                 if len(closes) >= 6:
@@ -2698,7 +2848,7 @@ def run(now=None):
                 add_lesson(lessons, f"l-stock-cap-{st['id']}", now, f"הביטחון בתחזיות על {st['name']} הוגבל",
                            f"פחות ממחצית מתחזיות הכיוון על המניה פגעו ({round(acc_st * 100)}%).",
                            "עד שהרקורד ישתפר, תחזיות על המניה הזאת מוצגות בביטחון של 45% לכל היותר.", st["id"], sig=2, cat="calibration")
-            fc = make_forecast(score, reasons, acc_st, now, conf_cap, e_in, base)
+            fc = make_forecast(score, reasons, acc_st, now, conf_cap, e_in, habit_rates, trust, trust_record)
             out["forecast"] = fc
             old_fc = prev.get(st["id"], {}).get("forecast") or {}
             old_dir = old_fc.get("dir")
@@ -2716,7 +2866,7 @@ def run(now=None):
                                       "priceAt": round(prices[st["id"]][0], 2), "horizonDays": h, "outcome": None,
                                       "signal": dominant, "barDate": prices[st["id"]][1].date().isoformat(),
                                       "chg": round(change, 2) if change is not None else None,
-                                      "basis": fc["basis"]})
+                                      "basis": fc["basis"], "newsDir": fc.get("newsDir")})
             if change is not None and abs(change) >= BIG_MOVE_PCT and alerted.get(st["id"]) != today_il and not st.get("muted"):
                 alerted[st["id"]] = today_il
                 alerts.append(f"⚡ <b>{esc(st['name'])}</b>: תנועה חריגה היום, {pct(change)}")
@@ -2734,6 +2884,11 @@ def run(now=None):
     update_reactions(events, hist_by_id, bench, REACT, now)
     reaction_lessons(lessons, now)
     judge_bars = {st["id"]: (".TA" if st["ticker"].endswith(".TA") else "", closes) for st, closes in hist}
+    for f in forecasts:          # where could this call first have been acted on? the first live price after it
+        q = quotes.get(f["stockId"])
+        if (not f.get("outcome") and "fillPrice" not in f and q and paper.fresh(q, now)
+                and parse_iso(q["t"]) > parse_iso(f["at"])):
+            f["fillPrice"], f["fillAt"] = q["p"], q["t"]
     if state.get("judgeV") != 2 and judge_bars:
         if any(f.get("outcome") for f in forecasts):
             n_ch, n_dup, n_gone = rejudge(forecasts, judge_bars, weights, lessons, now)
@@ -2775,6 +2930,9 @@ def run(now=None):
                     research.fetch_daily, fetch_sec_recent if secret("SEC_CONTACT_EMAIL") else None, today_il)
     if res_info:
         state["research"] = res_info
+    study = safe(study_step, state.get("study"), res_info, watch["stocks"], today_il, hour_il)
+    if study:
+        state["study"] = study
 
     # full written analysis per company, refreshed once a day (or supplied by Claude in analysis.json)
     if daily_thesis(watch["stocks"], stocks_out, events, forecasts, analysis, now):
@@ -2916,7 +3074,7 @@ def run(now=None):
         if hour_il in DIGEST_HOURS and state.get("lastDigest") != digest_key:
             parts_msg.append(digest(stocks_out, events, now))
             if hour_il == DIGEST_HOURS[-1] and kpis:   # the evening digest carries the day's improvement report
-                report = safe(improvement_report, kpis, lessons, paper_sum, now)
+                report = safe(improvement_report, kpis, lessons, paper_sum, now, state.get("study"))
                 if report:
                     parts_msg.append(report)
     message = "\n\n".join(parts_msg) if parts_msg else None
@@ -2937,7 +3095,7 @@ def run(now=None):
     elif not NEWS["paused"]:
         state.pop("newsPauseUntil", None)
     top_sources = dict(sorted((REACT.get("bySource") or {}).items(), key=lambda kv: -kv[1]["n"])[:15])
-    reactions = {k: REACT.get(k) or {} for k in ("byType", "byType3", "byStock", "byReader")}
+    reactions = {k: REACT.get(k) or {} for k in ("byType", "byType3", "byTypeC", "byStock", "byReader")}
     reactions["bySource"] = top_sources
     public = {"meta": {"lastRun": iso(now), "newEvents": len(new_events), "alertSent": sent,
                        "telegram": telegram_state(), "newsPaused": NEWS["paused"], "sources": sources_state,
@@ -2946,7 +3104,7 @@ def run(now=None):
                                   "sp500": day_change(bench.get("^GSPC")), "ta125": day_change(bench.get("^TA125.TA"))}},
               "stocks": stocks_out, "updates": events, "forecasts": forecasts, "weights": weights, "model": model,
               "reactions": reactions, "lessons": lessons[:80], "adjust": ADJ,
-              "search": search_info, "paper": paper_sum, "kpi": kpis[-60:], "research": state.get("research")}
+              "search": search_info, "paper": paper_sum, "kpi": kpis[-60:], "research": state.get("research"), "study": state.get("study")}
     private = {"unexplained": unexplained[-60:], "learnedQueries": learned, "alerted": alerted,
                "lastDigest": state.get("lastDigest"), "seen": seen, "tgOffset": state.get("tgOffset", 0),
                "tgChat": TG["chat"],
@@ -2954,12 +3112,12 @@ def run(now=None):
                "reactions": REACT, "scanN": scan_n, "bench": bench, "fund": fund,
                "newsPauseUntil": state.get("newsPauseUntil"), "sources": sources_state, "cik": state.get("cik"),
                "qstats": dict(sorted(qstats.items(), key=lambda kv: -kv[1][0])[:600]), "aiSearch": ai_terms,
-               "engines": eng, "lags": state.get("lags"), "adjust": ADJ,
+               "engines": eng, "lags": state.get("lags"), "adjust": ADJ, "adjustVotes": ADJ_VOTES, "adjV": 2,
                "reddit": state.get("reddit"), "earn": state.get("earn"), "weeklySent": state.get("weeklySent"),
                "weeklyText": state.get("weeklyText"), "tgBot": state.get("tgBot"),
                "toldStories": state.get("toldStories"), "paper": paper_state, "paperAvoid": avoid, "fx": fx,
                "bars": seen_bars, "judgeV": state.get("judgeV"),
-               "kpi": kpis, "research": state.get("research")}
+               "kpi": kpis, "research": state.get("research"), "study": state.get("study")}
     # a refused key can only be fixed in GitHub's secrets, which a running job does not see: ask the loop
     # to hand over to a fresh run soon, so a corrected key takes effect within about 20 minutes
     flag = Path(os.environ.get("RESTART_FLAG", "/tmp/stock-watch-restart"))

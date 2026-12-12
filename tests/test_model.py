@@ -1,0 +1,98 @@
+"""Checks for the forecasting model and its grading. Run: python tests/test_model.py"""
+import os
+import sys
+from datetime import date, timedelta
+
+import numpy as np
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scanner"))
+import model  # noqa: E402
+
+
+def make(n_stocks=14, n_days=900, signal=0.0, seed=1, market="us"):
+    """Synthetic bars: every stock is noise around its market, plus `signal` times yesterday's move of the
+    sector fund (a planted, learnable effect)."""
+    rng = np.random.default_rng(seed)
+    days, d = [], date(2022, 1, 3)
+    while len(days) < n_days:
+        if d.weekday() < 5:
+            days.append(d.isoformat())
+        d += timedelta(days=1)
+    def series(r, role, gap=None):
+        c = 100 * np.cumprod(1 + r / 100)
+        o = np.concatenate([[c[0]], c[:-1]]) * (1 + (gap if gap is not None else np.zeros(len(c))) / 100)
+        return {"d": days, "o": [float(x) for x in o], "h": [float(x) for x in c], "l": [float(x) for x in c],
+                "c": [float(x) for x in c], "v": [1] * len(c), "role": role}
+    idx = rng.normal(0, 1.0, n_days)
+    fund = rng.normal(0, 1.2, n_days)
+    book = {model.INDEX["us"]: series(idx, "bench"), model.INDEX["ta"]: series(rng.normal(0, 1, n_days), "bench"),
+            "ITA": series(fund, "bench")}
+    sectors = {}
+    for k in range(n_stocks):
+        vol = 1.0 + 0.25 * k
+        lead = np.concatenate([[0.0], fund[:-1]])
+        gap = rng.normal(0, 0.4 * vol, n_days)                       # the day opens somewhere, then goes its own way
+        r = gap + rng.normal(0, vol, n_days) + signal * vol * lead / 1.2
+        name = f"S{k}" + (".TA" if market == "ta" else "")
+        book[name] = series(r, "watch", gap)
+        sectors[name] = "defense"
+    return {"t": book}, sectors
+
+
+def main():
+    bars, sectors = make()
+    data = model.build(bars, sectors)
+    assert data["X"].shape[1] == len(model.FEATURES) and len(data["names"]) == 14
+
+    # nothing in a row may come from that day or later: cutting the future off leaves earlier rows unchanged
+    cut = {"t": {t: {k: (v[:700] if isinstance(v, list) else v) for k, v in b.items()} for t, b in bars["t"].items()}}
+    short = model.build(cut, sectors)
+    k = short["day"].max()
+    for name in short["names"]:
+        a = data["X"][(data["tk"] == data["names"].index(name)) & (data["day"] <= k)]
+        b = short["X"][short["tk"] == short["names"].index(name)]
+        morning = [model.FEATURES.index(f) for f in model.VARIANTS["morning"]]
+        assert a.shape == b.shape and np.allclose(a[:, morning], b[:, morning]), name
+    # and the features of a day do not move when that day's own close changes
+    bumped = {"t": {t: dict(b, c=b["c"][:-1] + [b["c"][-1] * 1.3]) for t, b in bars["t"].items()}}
+    last = model.build(bumped, sectors)
+    assert np.allclose(last["X"][:, morning], data["X"][:, morning])
+
+    # pure noise: no variant is ever promoted, whatever the seed
+    for seed in (1, 2, 3):
+        m = model.train(make(seed=seed)[0], sectors, "2026-12-12")
+        assert m["grades"] and not any(g["promote"] for g in m["grades"]), [(g["variant"], g["devEdge"]) for g in m["grades"]]
+        assert not any(f["promote"] for f in m["fits"].values())
+        g = [g for g in m["grades"] if g["variant"] == "morning"][0]
+        assert abs(g["edge"]) < 3 and abs(g["skill"]) < 3, g
+
+    # a real, learnable effect is found, graded as better than habit out of sample, and promoted
+    bars2, _ = make(signal=0.5, seed=5)
+    m = model.train(bars2, sectors, "2026-12-12")
+    g = [g for g in m["grades"] if g["variant"] == "morning"][0]
+    beta = dict(zip(m["fits"]["us:morning"]["features"], m["fits"]["us:morning"]["beta"]))
+    assert beta["sector"] > 0.3 and g["devEdge"] >= model.PROMOTE_EDGE and g["devLow"] > 0 and g["holdEdge"] > 0 and g["promote"], (beta, g)
+    assert m["fits"]["us:morning"]["promote"] and not m["fits"]["us:open"]["promote"], "the open variant is a study only"
+    op = [g for g in m["grades"] if g["variant"] == "open"][0]
+    assert 40 < op["rest"]["same"] < 60, "with random gaps the rest of the session is a coin flip"
+
+    # live use: probabilities add up sensibly and lean the way the features point
+    calm = model.predict(m, "us", "morning", {"sector": 0.0}, 0.6)
+    jumpy = model.predict(m, "us", "morning", {"sector": 0.0}, 3.0)
+    pushed = model.predict(m, "us", "morning", {"sector": 2.0}, 3.0)
+    assert calm["flat"] > 0.9 > jumpy["flat"] and pushed["up"] > jumpy["up"] + 0.1 and pushed["down"] < jumpy["down"]
+    assert model.predict(m, "ta", "morning", {}, 1.0) is None and model.predict(None, "us", "morning", {}, 1.0) is None
+
+    # a break in the feed (prices jumping a hundredfold) is dropped, not learned from
+    broken = {"t": dict(bars["t"])}
+    b = dict(broken["t"]["S0"])
+    b["c"] = b["c"][:400] + [x * 100 for x in b["c"][400:]]
+    b["o"] = b["o"][:400] + [x * 100 for x in b["o"][400:]]
+    broken["t"]["S0"] = b
+    d2 = model.build(broken, sectors)
+    assert np.abs(d2["r"]).max() < model.BAD_MOVE and np.abs(d2["X"]).max() <= 5
+    print("model: all checks passed")
+
+
+if __name__ == "__main__":
+    main()

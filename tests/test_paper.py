@@ -104,6 +104,13 @@ def main():
     assert state["strategies"]["every"]["pos"]["amd"]["qty"] > 0, "evidence strategy ignores the avoid list"
     assert "amd" not in state["strategies"]["follow"]["pos"], "45% is under the bar and amd is avoided"
 
+    # habit made the official call but the news named a direction: only the evidence account acts on it
+    d6 = d5 + timedelta(days=1)
+    f6 = f5 + [dict(fc("poli", "flat", 60, d6), basis="base", newsDir="up")]
+    t8 = d6 + timedelta(hours=3)
+    state, _ = paper.step(state, STOCKS, f6, {"poli": q(41, t8, "ILS")}, 3.6, t8)
+    assert "poli" in state["strategies"]["every"]["pos"] and "poli" not in state["strategies"]["follow"]["pos"]
+
     s = paper.summary(state, {x["id"]: x["name"] for x in STOCKS}, t7)
     ev = [t for t in state["trades"] if t["strategy"] == "every" and t["stockId"] == "amd"]
     assert s["byStock"]["amd"]["n"] == len(ev), "per-stock record counts each call once"

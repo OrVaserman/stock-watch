@@ -30,6 +30,7 @@ scan.fetch_maya = lambda now: []
 scan.reddit_posts = lambda terms: None
 scan.research.BARS = tmp / "bars.json"       # the evidence files and their price source, faked
 scan.research.ARCHIVE = tmp / "archive.json"
+scan.research.MODEL = tmp / "model.json"
 scan.research.fetch_daily = lambda ticker: {"d": [f"2026-{m:02d}-{d:02d}" for m in (9, 10) for d in range(1, 29)],
                                              "o": [100.0] * 56, "h": [101.0] * 56, "l": [99.0] * 56, "c": [100.5] * 56, "v": [1000] * 56}
 
@@ -288,9 +289,11 @@ assert u.get("explainedBy"), u
 assert res["lessons"][0]["stockId"] == "ktos" and "stock falls" in res["learnedQueries"]["ktos"][0]
 
 # learned weights: a signal type that keeps missing counts for less, one that keeps hitting counts for more
-assert scan.learned_mult({"deal": {"n": 3, "ok": 0}}, "deal") == 1.0
-assert scan.learned_mult({"deal": {"n": 10, "ok": 2}}, "deal") < 0.7
-assert scan.learned_mult({"deal": {"n": 10, "ok": 8}}, "deal") > 1.3
+assert scan.learned_mult({}, "deal") == 1.0
+assert 0.7 < scan.learned_mult({"deal": {"n": 3, "ok": 0}}, "deal") < 0.85, "three misses say little"
+assert scan.learned_mult({"deal": {"n": 10, "ok": 2}}, "deal") < 0.75
+assert scan.learned_mult({"deal": {"n": 10, "ok": 8}}, "deal") > 1.25
+assert scan.learned_mult({"deal": {"n": 200, "ok": 20}}, "deal") < 0.25, "a signal that keeps missing fades out; no floor keeps it alive"
 
 # Telegram: add, remove, list
 scan.DATA = tmp / "data5.json"
@@ -376,14 +379,21 @@ n_before = st["n"]
 scan.update_reactions(evs, {"x": ("X", closes)}, bench, react, now5)
 assert react["byType"]["contract"]["n"] == n_before, "a reaction is counted once"
 scan.REACT.update(react)
-assert scan.reaction_mult("x", "contract") > 1.2
+# the +2% came on the announcement day and nothing followed: a call made the next morning has nothing left
+# to catch, so this kind of news earns no extra weight in forecasts, however reliable the first reaction is
+assert react["byTypeC"]["contract"]["hit"] == 0 and scan.reaction_mult("x", "contract") == 1.0, react.get("byTypeC")
 ex = scan.expectation({"stockId": "x", "rule": "contract", "dir": 1})
 assert ex["src"] == "learned" and ex["hit"] == 100 and abs(ex["avg"] - 2.0) < 0.05, ex
 # a kind of news that keeps being followed by the opposite move loses weight
-bad = {"byType": {"deal": {"n": 30, "hit": 6, "sum": -21.0, "abs": 40.0}}}
+bad = {"byType": {"deal": {"n": 40, "dir": 30, "hit": 6, "opp": 20, "sum": -21.0, "abs": 40.0}},
+       "byTypeC": {"deal": {"n": 30, "dir": 30, "hit": 6, "opp": 24, "sum": -15.0, "abs": 30.0},
+                   "contract": {"n": 30, "dir": 30, "hit": 24, "opp": 6, "sum": 15.0, "abs": 30.0},
+                   "product": {"n": 3, "dir": 3, "hit": 0, "opp": 3, "sum": -2.0, "abs": 2.0}}}
 scan.REACT.clear()
 scan.REACT.update(bad)
-assert scan.reaction_mult("y", "deal") < 0.7
+assert scan.reaction_mult("y", "deal") < 0.7 and scan.reaction_mult("y", "contract") > 1.3
+assert scan.reaction_mult("y", "product") == 1.0, "three cases do not move the weight"
+assert scan.hit_rate({"n": 50, "hit": 0, "opp": 0})[0] == 0.5, "news without a direction says nothing about direction"
 lessons = []
 scan.reaction_lessons(lessons, now5)
 assert lessons and "פחות מהצפוי" in lessons[0]["title"], lessons
@@ -516,14 +526,21 @@ assert pub["search"]["engines"]["bing"]["new"] >= 1 and pub["search"]["lagN"] >=
 qs = scan.queries_for({"id": "x", "name": "X", "queries": ["a", "b"]}, True, [], (), {"x|b": [40, 0]}, scan_n=4)
 assert qs == ["a", "X CEO", 'מנכ"ל X'], qs
 
-# a confident miss is examined, writes a significant lesson and weighs the misleading signal down for that stock
+# a confident miss is examined and writes a significant lesson; the misleading signal is weighed down for that
+# stock only when several misses agree, because one miss is not evidence
 scan.ADJ.clear()
+scan.ADJ_VOTES.clear()
 lessons = []
 f = {"id": "amd-2026-12-10", "stockId": "amd", "at": scan.iso(sat - timedelta(days=1)), "dir": "up", "confidence": 64,
      "priceAt": 100.0, "priceAfter": 94.0, "outcome": "wrong", "resolvedAt": scan.iso(sat), "horizonDays": 1, "signal": "contract"}
 scan.post_mortems([f], [], {"amd": {"name": "AMD"}}, lessons, sat)
-assert lessons and lessons[0]["cat"] == "miss" and lessons[0]["sig"] == 3 and scan.ADJ["amd"]["contract"] == 0.85, (lessons, scan.ADJ)
+assert lessons and lessons[0]["cat"] == "miss" and lessons[0]["sig"] == 3 and not scan.ADJ, (lessons, scan.ADJ)
+assert scan.ADJ_VOTES == {"amd|contract": -1} and "החטאה אחת אינה ראיה" in lessons[0]["fix"]
+for k in (11, 12):
+    scan.post_mortems([dict(f, id=f"amd-2026-12-{k}")], [], {"amd": {"name": "AMD"}}, lessons, sat)
+assert scan.ADJ["amd"]["contract"] == 0.85 and scan.ADJ_VOTES["amd|contract"] == 0 and len(lessons) == 3, (scan.ADJ, scan.ADJ_VOTES)
 scan.ADJ.clear()
+scan.ADJ_VOTES.clear()
 print("search and post-mortem checks passed")
 
 
@@ -670,3 +687,46 @@ assert wts == {}
 k12 = scan.kpi_snapshot(hab + [dict(hab[0], basis="news", outcome="correct", priceAfter=102)], None, None, [], {}, t12)
 assert k12["n"] == 13 and k12["newsN"] == 1 and k12["newsHit"] == 100 and k12["newsUp"] == 100 and k12["newsEdge"] == 0, k12
 print("habit-call checks passed")
+
+
+# ---- part 13: the news has to earn the official call; it is graded in the background meanwhile ----
+t13 = datetime(2026, 12, 14, 7, 0, tzinfo=timezone.utc)
+def judged13(n, k):
+    return [{"stockId": "x", "dir": "up", "basis": "news", "outcome": "correct" if i < k else "wrong", "horizonDays": 1,
+             "at": f"2026-11-{1 + i % 28:02d}T07:00:00Z", "signal": "contract"} for i in range(n)]
+assert abs(scan.news_trust([]) - scan.NEWS_P0) < 1e-9, "no record yet: the long-run rate"
+assert scan.news_trust(judged13(27, 11)) < 0.45 < scan.news_trust(judged13(200, 130)), "the record takes over as it grows"
+habit13 = {"n": 60, "up": 0.48, "down": 0.40, "flat": 0.30}
+weak = scan.make_forecast(9.0, ["חוזה (+)"], None, t13, base=dict(habit13, up=0.40, down=0.48), trust=0.43, record=(11, 27))
+assert weak["basis"] == "base" and weak["dir"] == "down" and weak["newsDir"] == "up", weak
+assert "11 מתוך 27" in weak["reason"] and weak["confidence"] <= 55
+same = scan.make_forecast(9.0, ["חוזה (+)"], None, t13, base=habit13, trust=0.43, record=(11, 27))
+assert same["dir"] == "up" and same["basis"] == "news" and same["confidence"] <= 47, "habit agrees: the news call stands, at the trust it has earned"
+strong = scan.make_forecast(9.0, ["חוזה (+)"], None, t13, base=dict(habit13, up=0.40, down=0.48), trust=0.62, record=(130, 200))
+assert strong["dir"] == "up" and strong["basis"] == "news" and 62 <= strong["confidence"] <= 66, strong
+quiet = scan.make_forecast(0.2, [], None, t13, base=habit13, trust=0.43)
+assert quiet["newsDir"] is None and quiet["basis"] == "base"
+# when habit made the official call, the news direction is still judged, and so is the part that could be traded
+call13 = {"id": "x-1", "stockId": "x", "at": "2026-12-10T07:00:00Z", "dir": "down", "basis": "base", "newsDir": "up",
+          "confidence": 48, "horizonDays": 1, "priceAt": 100.0, "barDate": "2026-12-09", "outcome": None, "signal": "contract",
+          "fillPrice": 103.0}
+bars13 = [(datetime(2026, 12, d, tzinfo=timezone.utc), p) for d, p in ((8, 99.0), (9, 100.0), (10, 104.0))]
+w13 = {}
+scan.resolve_forecasts([call13], {"x": (104.0, bars13[-1][0])}, datetime(2026, 12, 10, 23, 0, tzinfo=timezone.utc), w13, {"x": ("", bars13)})
+assert call13["outcome"] == "wrong" and call13["newsOk"] is True and call13["trd"] == round((104 / 103 - 1) * 100, 2), call13
+assert w13 == {"contract": {"n": 1, "ok": 1}}, "the signal's record follows the news direction, not the habit call"
+k13 = scan.kpi_snapshot([call13], None, None, [], {}, t13)
+assert k13["newsN"] == 1 and k13["newsHit"] == 100 and k13["trdN"] == 1 and k13["trdAvg"] == 0.97 and k13["hit"] == 0, k13
+
+# the daily study: skipped while bars are still arriving, run once a day when they are in
+assert scan.study_step(None, {"tickers": 10, "wanted": 46}, [], "2026-12-14", 9) is None
+sys.path.insert(0, os.path.dirname(__file__))
+import test_model  # noqa: E402
+bars13, sectors13 = test_model.make(n_stocks=8, n_days=700)
+scan.research.save(scan.research.BARS, bars13)
+st13 = scan.study_step(None, {"tickers": 11, "wanted": 11, "firstBar": "2022-01-03"}, [], "2026-12-14", 9)
+assert st13["trainedOn"] == "2026-12-14" and st13["grades"] and st13["promoted"] == [] and scan.research.MODEL.exists()
+assert scan.study_step(st13, {"tickers": 11, "wanted": 11}, [], "2026-12-14", 12) is None, "once a day"
+assert scan.study_step(st13, {"tickers": 11, "wanted": 11}, [], "2026-12-15", 2) is None, "not before the night's bars are in"
+assert scan.study_step(st13, {"tickers": 11, "wanted": 11}, [], "2026-12-15", 5)["trainedOn"] == "2026-12-15"
+print("news-trust and study checks passed")

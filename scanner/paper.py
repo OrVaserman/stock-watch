@@ -306,12 +306,15 @@ def step(state, stocks, forecasts, quotes, fx, now, avoid=()):
                 continue                          # stopped out today: no re-entry until tomorrow's call
             pos = st["pos"].get(sid)
             want = 0
-            # a call that only repeats the stock's usual behaviour is not a news forecast: nothing to trade
-            if (f.get("confidence") or 0) >= cfg["min_conf"] and f.get("basis") != "base":
-                if f["dir"] == "up":
-                    want = 1
-                elif f["dir"] == "down" and cfg.get("short") and q["cur"] == "USD":
-                    want = -1
+            # A call that only repeats the stock's usual behaviour is not a news forecast: nothing to trade.
+            # The evidence account takes every direction the news named, also when habit made the official
+            # call, so there is always a record of what trading the news would have earned.
+            said = f.get("newsDir") if "newsDir" in f else (f["dir"] if f.get("basis") != "base" and f["dir"] != "flat" else None)
+            d = said if cfg.get("evidence") else (f["dir"] if f.get("basis") != "base" and (f.get("confidence") or 0) >= cfg["min_conf"] else None)
+            if d == "up":
+                want = 1
+            elif d == "down" and cfg.get("short") and q["cur"] == "USD":
+                want = -1
             have = 0 if not pos else (1 if pos["qty"] > 0 else -1)
             if have and have != want:
                 t = _fill(state, f"{k}|{sid}|{day}|exit", k, sid, "sell" if have > 0 else "cover", q, now,

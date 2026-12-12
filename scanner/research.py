@@ -18,6 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 BARS = ROOT / "docs" / "bars.json"          # kept on the "research" branch, not in the site's data
 ARCHIVE = ROOT / "docs" / "archive.json"
+MODEL = ROOT / "docs" / "model.json"        # the fitted forecasting model and its walk-forward grades
 
 BAR_PERIOD = "5y"
 BARS_PER_SCAN = 25           # tickers refreshed in one scan at most, and
