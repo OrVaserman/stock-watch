@@ -10,6 +10,7 @@ This module collects much more, from sources that are already dated and graded b
 The studies and the forecasting model built on this evidence are in model.py. Nothing here talks to a
 broker or changes a forecast by itself.
 """
+import bisect
 import json
 import time
 from datetime import datetime, timedelta, timezone
@@ -158,6 +159,81 @@ def refresh_sec(archive, ciks, today, fetch_recent, per_scan=1):
     return done
 
 
+INDEX = {"ta": "^TA125.TA", "us": "^GSPC"}
+CLOSE_HOUR = {"ta": 15.5, "us": 21.0}     # UTC, roughly when a session's close is final
+MOVE = 0.15                               # percent beyond the market that counts as the price having moved
+
+
+def _tally(bucket, key, signed, move):
+    b = bucket.setdefault(key, {"n": 0, "dir": 0, "hit": 0, "opp": 0, "sum": 0.0, "abs": 0.0})
+    b["n"] += 1
+    b["abs"] = round(b["abs"] + abs(move), 3)
+    if signed is not None:
+        b["dir"] += 1
+        b["hit"] += int(signed > MOVE)
+        b["opp"] += int(signed < -MOVE)
+        b["sum"] = round(b["sum"] + signed, 3)
+
+
+def news_study(events, book, ticker_of):
+    """What prices did after every archived story, against the market: on the announcement day (from the
+    close before the news to the first close after it) and, apart, in the session that followed. The second
+    is the only part a forecast made after the news can still catch. One story counts once per stock, kind,
+    direction and day, however many outlets carried it."""
+    cache, seen = {}, set()
+    out = {"byType": {}, "byTypeC": {}, "byReader": {}, "byReaderC": {}, "stories": 0, "first": None}
+
+    def series(t):
+        if t not in cache:
+            b = book.get(t) or {}
+            cache[t] = ([datetime.fromisoformat(d).toordinal() for d in b.get("d", [])], b.get("c", []),
+                        dict(zip(b.get("d", []), b.get("c", []))))
+        return cache[t]
+
+    for e in events:
+        t = ticker_of.get(e.get("stockId"))
+        if not t or not e.get("at"):
+            continue
+        days, c, _ = series(t)
+        if len(days) < 30:
+            continue
+        m = "ta" if t.endswith(".TA") else "us"
+        at = datetime.fromisoformat(e["at"].replace("Z", "+00:00"))
+        key = at.toordinal() + (at.hour + at.minute / 60) / 24
+        i = bisect.bisect_right(days, key - CLOSE_HOUR[m] / 24)       # the first session that closes after the news
+        if i < 1 or i >= len(days):
+            continue
+        idx = series(INDEX[m])[2]
+
+        def move(a, b):
+            r = (c[b] / c[a] - 1) * 100
+            d0 = datetime.fromordinal(days[a]).date().isoformat()
+            d1 = datetime.fromordinal(days[b]).date().isoformat()
+            return r - ((idx[d1] / idx[d0] - 1) * 100 if idx.get(d0) and idx.get(d1) else 0.0)
+
+        kind, d = e.get("rule") or "other", e.get("dir") or 0
+        story = (e["stockId"], kind, d, days[i])
+        if story in seen or abs(c[i] / c[i - 1] - 1) > 0.6:
+            continue
+        seen.add(story)
+        out["stories"] += 1
+        out["first"] = min(out["first"] or e["at"], e["at"])
+        d1 = move(i - 1, i)
+        reader = e.get("classifiedBy") or "?"
+        _tally(out["byType"], kind, d * d1 if d else None, d1)
+        _tally(out["byReader"], reader, d * d1 if d else None, d1)
+        if i + 1 < len(days) and abs(c[i + 1] / c[i] - 1) <= 0.6:
+            c1 = move(i, i + 1)
+            _tally(out["byTypeC"], kind, d * c1 if d else None, c1)
+            _tally(out["byReaderC"], reader, d * c1 if d else None, c1)
+    for name, key in (("announce", "byType"), ("follow", "byTypeC")):
+        hit = sum(v["hit"] for v in out[key].values())
+        opp = sum(v["opp"] for v in out[key].values())
+        out[name] = {"dir": sum(v["dir"] for v in out[key].values()), "hit": hit, "opp": opp,
+                     "rate": round(100 * hit / (hit + opp), 1) if hit + opp else None}
+    return out
+
+
 def step(stocks, events, ciks, now, fetch_bars=fetch_daily, fetch_recent=None, il_date=None):
     """One scan's share of the collecting. Returns a short status for the site and the log."""
     today = il_date or now.date().isoformat()
@@ -172,10 +248,11 @@ def step(stocks, events, ciks, now, fetch_bars=fetch_daily, fetch_recent=None, i
         save(BARS, bars)
     if n_ev or n_sec or not ARCHIVE.exists():
         save(ARCHIVE, archive)
+    news = news_study(archive["events"], bars["t"], {s["id"]: s["ticker"] for s in stocks if s.get("ticker")})
     have = [t for t, b in bars["t"].items() if b.get("d")]
     rows = sum(len(bars["t"][t]["d"]) for t in have)
     ev = archive["events"]
     return {"at": now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "tickers": len(have), "wanted": len(tickers),
             "stockDays": rows, "firstBar": min((bars["t"][t]["d"][0] for t in have), default=None),
-            "events": len(ev), "firstEvent": min((e["at"] for e in ev), default=None),
+            "events": len(ev), "firstEvent": min((e["at"] for e in ev), default=None), "news": news,
             "secCompanies": len(archive.get("sec", {})), "secFilings": sum(len(v["f"]) for v in archive.get("sec", {}).values())}

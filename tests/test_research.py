@@ -71,6 +71,26 @@ def main():
     assert research.refresh_sec(arch, {"AMD": 2488, "PLTR": 1321655}, "2026-12-14", get) == 0
     assert research.refresh_sec(arch, {"AMD": 2488, "PLTR": 1321655}, "2026-12-20", get) == 1
 
+    # the event study: the announcement day and the following session are measured apart, against the market
+    from datetime import date, timedelta
+    days = [d.isoformat() for d in (date(2026, 10, 1) + timedelta(days=i) for i in range(63)) if d.weekday() < 5]
+    px = [100.0] * len(days)
+    k = days.index("2026-11-10")
+    for j in range(k, len(days)):
+        px[j] = 104.0 if j == k else 105.04            # +4% on the day of the news, +1% the day after, then nothing
+    book = {"AMD": {"d": days, "c": px}, "^GSPC": {"d": days, "c": [50.0] * len(days)}}
+    mk = lambda i, at, d, by="model", kind="contract": {"id": i, "stockId": "amd", "at": at, "rule": kind, "dir": d, "classifiedBy": by}
+    evs = [mk("n1", "2026-11-10T14:00:00Z", 1),          # during the session of the 10th
+           mk("n2", "2026-11-10T15:00:00Z", 1),          # the same story from another outlet: counted once
+           mk("n3", "2026-11-10T22:30:00Z", -1, "rules", "analyst"),   # after the close: its day is the 11th
+           mk("n4", "2026-11-12T10:00:00Z", 0, "model", "statement")]  # no direction: size only
+    ns = research.news_study(evs, book, {"amd": "AMD"})
+    assert ns["stories"] == 3 and ns["byType"]["contract"] == {"n": 1, "dir": 1, "hit": 1, "opp": 0, "sum": 4.0, "abs": 4.0}, ns["byType"]
+    assert ns["byTypeC"]["contract"]["hit"] == 1 and abs(ns["byTypeC"]["contract"]["sum"] - 1.0) < 1e-6
+    assert ns["byType"]["analyst"]["opp"] == 1 and ns["byTypeC"]["analyst"]["hit"] == 0 and ns["byTypeC"]["analyst"]["opp"] == 0
+    assert ns["byType"]["statement"]["dir"] == 0 and ns["announce"] == {"dir": 2, "hit": 1, "opp": 1, "rate": 50.0}
+    assert ns["follow"]["hit"] == 1 and ns["byReader"]["rules"]["n"] == 1 and ns["first"] == "2026-11-10T14:00:00Z"
+
     # one scan's step writes both files and reports what there is
     info = research.step(STOCKS, ev, {"AMD": 2488}, datetime(2026, 12, 12, 19, 0, tzinfo=timezone.utc), lambda t: bars(), get)
     assert research.BARS.exists() and research.ARCHIVE.exists()

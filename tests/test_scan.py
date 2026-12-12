@@ -674,7 +674,7 @@ t12 = datetime(2026, 12, 14, 7, 0, tzinfo=timezone.utc)
 fj = scan.make_forecast(0.4, [], None, t12, base=jumpy)
 assert fj["dir"] == "up" and fj["basis"] == "base" and fj["confidence"] <= 55 and "ההתנהגות הרגילה" in fj["reason"], fj
 fc12 = scan.make_forecast(0.4, [], None, t12, base=calm)
-assert fc12["dir"] == "flat" and fc12["basis"] == "news" and fc12["confidence"] >= 60, fc12
+assert fc12["dir"] == "flat" and fc12["basis"] == "base" and fc12["confidence"] >= 60, fc12
 fn = scan.make_forecast(9.0, ["חוזה (+)"], None, t12, base=jumpy)
 assert fn["dir"] == "up" and fn["basis"] == "news", "a real signal is never overridden by habit"
 # habit calls teach nothing about news signals and are measured apart
@@ -730,3 +730,29 @@ assert scan.study_step(st13, {"tickers": 11, "wanted": 11}, [], "2026-12-14", 12
 assert scan.study_step(st13, {"tickers": 11, "wanted": 11}, [], "2026-12-15", 2) is None, "not before the night's bars are in"
 assert scan.study_step(st13, {"tickers": 11, "wanted": 11}, [], "2026-12-15", 5)["trainedOn"] == "2026-12-15"
 print("news-trust and study checks passed")
+
+
+# ---- part 14: old headlines are collected for the archive only, a few stock-weeks a scan ----
+w14 = json.loads(scan.WATCH.read_text(encoding="utf-8"))["stocks"]
+by14 = {s["id"]: s for s in w14}
+now14 = datetime(2026, 12, 12, 19, 0, tzinfo=timezone.utc)
+asked14 = []
+def old_news(q, lang, window=None):
+    asked14.append((q, window))
+    day = datetime.fromisoformat(window[1]).replace(tzinfo=timezone.utc)
+    return [{"title": f"{q.split()[0]} wins $2 billion contract with the army", "source": "Reuters", "url": "https://x", "at": day},
+            {"title": f"{q.split()[0]} wins $2 billion contract with the army", "source": "Globes", "url": "https://y", "at": day}]
+scan.fetch_news = old_news
+scan.NEWS["paused"] = False
+scan.ask_model = lambda *a, **k: None
+bf14, ev14 = scan.backfill_step(None, w14, by14, now14, "2026-12-12")
+assert bf14["i"] == scan.BACKFILL_PER_SCAN and bf14["anchor"] == "2026-12-09" and asked14[0][1] == ("2026-12-03", "2026-12-09"), (bf14, asked14[0])
+assert bf14["seen"] == bf14["inWindow"] and all(e["via"] == "backfill" and "norule" not in e and e["at"] <= "2026-12-09T23" for e in ev14)
+bf14b, _ = scan.backfill_step(bf14, w14, by14, now14, "2026-12-12")
+assert bf14b["i"] == 2 * scan.BACKFILL_PER_SCAN and bf14["i"] == scan.BACKFILL_PER_SCAN, "moves on, and never edits the state it was given"
+# a source that ignores the dates is recognised and the backfill stops, instead of filing today's news as old
+scan.fetch_news = lambda q, lang, window=None: [{"title": "AMD news", "source": "x", "url": "", "at": now14}] * 30
+bf14c, ev14c = scan.backfill_step(None, w14, by14, now14, "2026-12-12")
+assert bf14c.get("unsupported") and bf14c["done"] and ev14c == []
+assert scan.backfill_step(bf14c, w14, by14, now14, "2026-12-12") == (bf14c, [])
+print("backfill checks passed")

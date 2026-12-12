@@ -461,11 +461,17 @@ def fetch_commands(offset):
     return out
 
 
-def fetch_news(query, lang):
-    """Headlines from Google News RSS: list of {title, source, url, at}."""
+def fetch_news(query, lang, window=None):
+    """Headlines from Google News RSS: list of {title, source, url, at}. The last three days, or with
+    window=(first day, last day) the headlines of those dates."""
     import feedparser
     hl, gl, ceid = ("he", "IL", "IL:he") if lang == "he" else ("en-US", "US", "US:en")
-    url = f"https://news.google.com/rss/search?q={quote_plus(query)}+when:3d&hl={hl}&gl={gl}&ceid={ceid}"
+    span = "when:3d"
+    if window:
+        after = (datetime.fromisoformat(window[0]) - timedelta(days=1)).date().isoformat()
+        before = (datetime.fromisoformat(window[1]) + timedelta(days=1)).date().isoformat()
+        span = f"after:{after}+before:{before}"
+    url = f"https://news.google.com/rss/search?q={quote_plus(query)}+{span}&hl={hl}&gl={gl}&ceid={ceid}"
     if NEWS["paused"]:
         return []
     r = requests.get(url, headers=UA, timeout=20)
@@ -475,7 +481,7 @@ def fetch_news(query, lang):
     NEWS["ok"] += 1
     feed = feedparser.parse(r.content)
     out = []
-    for e in feed.entries[:30]:
+    for e in feed.entries[:100 if window else 30]:
         src = (e.get("source") or {}).get("title", "")
         title = e.get("title", "")
         if src and title.endswith(" - " + src):
@@ -1662,8 +1668,16 @@ def update_reactions(events, hist_by_id, bench, react, now):
     return added
 
 
+REACT_ARCH = {}   # the same tallies from the whole archive (years of bars, backfilled headlines), set each run
+
+
 def reaction_for(sid, kind, horizon=""):
-    """The learned reaction to one kind of news: for this stock when it has enough cases, otherwise for all."""
+    """The learned reaction to one kind of news: for this stock when it has enough cases, otherwise for all.
+    For the session after the announcement ("C") the larger of the live tally and the archive's is used."""
+    if horizon == "C":
+        cands = [x for x in (REACT_ARCH.get(kind), (REACT.get("byTypeC") or {}).get(kind)) if x]
+        best = max(cands, key=lambda x: x.get("hit", 0) + x.get("opp", 0), default=None)
+        return (best, "all") if best and best.get("n", 0) >= REACT_MIN else (None, None)
     own = ((REACT.get("byStock" + horizon) or {}).get(sid) or {}).get(kind)
     if own and own.get("n", 0) >= REACT_MIN:
         return own, "stock"
@@ -1999,7 +2013,7 @@ def make_forecast(score, reasons, accuracy, now, cap=None, earnings_in=None, bas
                          f"{'עלתה' if lean == 'up' else 'ירדה'} ביותר מחצי אחוז ב-{round(100 * base[lean])}% מהימים, "
                          f"ונשארה בטווח של אחוז וחצי רק ב-{round(100 * base['flat'])}%.")
         else:
-            conf = max(35, min(70, 100 * base["flat"]))
+            basis, conf = "base", max(35, min(70, 100 * base["flat"]))
             base_text = f"ב-{base['n']} ימי המסחר האחרונים המניה נשארה בטווח של אחוז וחצי ב-{round(100 * base['flat'])}% מהימים."
     measured = CALIB.get(score_bin(score))
     if direction != "flat" and basis == "news" and trust is not None:
@@ -2382,7 +2396,17 @@ def study_lines(study):
     return out
 
 
-def improvement_report(kpis, lessons, paper_sum, now, study=None):
+def news_lines(research_info):
+    """What the archive says about prices after news, in one line."""
+    ns = (research_info or {}).get("news") or {}
+    a, f = ns.get("announce") or {}, ns.get("follow") or {}
+    if not a.get("rate") or not f.get("rate") or f["hit"] + f["opp"] < 20:
+        return []
+    return [f"• {ns['stories']:,} סיפורי חדשות בארכיון: ביום הידיעה המחיר זז בכיוון שלה ב-{a['rate']}% מ-{a['hit'] + a['opp']} "
+            f"המקרים, וביום המסחר שאחרי ב-{f['rate']}% מ-{f['hit'] + f['opp']}. רק החלק השני יכול לעזור לתחזית"]
+
+
+def improvement_report(kpis, lessons, paper_sum, now, study=None, research_info=None):
     """The nightly line-up: today against yesterday, what changed, tomorrow's goal. No model needed."""
     today = kpis[-1]
     prev = kpis[-2] if len(kpis) >= 2 else None
@@ -2413,7 +2437,7 @@ def improvement_report(kpis, lessons, paper_sum, now, study=None):
                        f"ב-{today['trdN']} תחזיות חדשות, {today['trdPos']}% מהן ברווח")
     else:
         out.append("• עוד אין תחזיות שנבדקו")
-    out += study_lines(study)
+    out += study_lines(study) + news_lines(research_info)
     if today.get("lag") is not None:
         out.append(f"• זמן גילוי חדשות (חציון): {today['lag']} שעות{delta('lag')}")
     if paper_sum:
@@ -2460,6 +2484,74 @@ def paper_lessons(paper_sum, lessons, avoid, now):
                        f"{b['winRate']}% רווחיות, ממוצע {b['avgNet']:+.2f}% אחרי עמלות.", "המניה חזרה לסימולציה.",
                        stock_id=sid, sig=1, cat="trading")
     return avoid
+
+
+BACKFILL_DAYS = 180       # how far back old headlines are collected
+BACKFILL_WINDOW = 7       # days searched in one request
+BACKFILL_PER_SCAN = 4     # requests a scan, so the news source is not leaned on
+BACKFILL_SPARE = 8        # model calls left untouched for today's live news
+
+
+def backfill_step(bf, stocks, stocks_by_id, now, today):
+    """Old headlines, so the bot can learn how prices behaved after hundreds of past stories instead of
+    waiting for new ones. Each scan searches a few stock-weeks further back, classifies what it finds like
+    live news, and hands it to the archive. Old stories never reach the live list, the alerts or the score.
+    Returns (state, events for the archive)."""
+    bf = dict(bf or {"i": 0, "seen": 0, "inWindow": 0, "kept": 0, "anchor": (now - timedelta(days=3)).date().isoformat()})
+    traded = [s for s in stocks if s.get("status") == "traded" and s.get("queries")]
+    total = (BACKFILL_DAYS // BACKFILL_WINDOW) * len(traded)
+    if bf.get("done") or not traded or NEWS["paused"]:
+        return bf, []
+    cands, known = [], set()
+    for _ in range(BACKFILL_PER_SCAN):
+        if bf["i"] >= total:
+            bf["done"] = True
+            break
+        st = traded[bf["i"] % len(traded)]
+        week = bf["i"] // len(traded)
+        last = datetime.fromisoformat(bf["anchor"]) - timedelta(days=week * BACKFILL_WINDOW)
+        window = ((last - timedelta(days=BACKFILL_WINDOW - 1)).date().isoformat(), last.date().isoformat())
+        bf["i"] += 1
+        match = [m.lower() for m in st.get("match", []) + st.get("leaders", [])]
+        qs = st.get("queries", [])
+        he = next((q for q in qs if HEB_RE.search(q)), None)
+        for q in dict.fromkeys([qs[0], he]):
+            if not q:
+                continue
+            for item in safe(fetch_news, q, "he" if HEB_RE.search(q) else "en", window, default=[]) or []:
+                title = item["title"]
+                bf["seen"] += 1
+                if not title or not (window[0] <= item["at"].date().isoformat() <= window[1]):
+                    continue
+                bf["inWindow"] += 1
+                if match and not any(m in title.lower() for m in match):
+                    continue
+                eid = hashlib.sha1((st["id"] + re.sub(r"\W+", "", title.lower())[:60]).encode()).hexdigest()[:16]
+                if eid in known:
+                    continue
+                known.add(eid)
+                rule = match_rule(title, COMPANY_RULES, match, st.get("leaders", []))
+                negated = bool(rule) and any(n in title.lower() for n in NEGATIONS) and rule["type"] not in ("management", "delay")
+                cands.append({"id": eid, "stockId": st["id"], "at": iso(item["at"]), "type": "news", "q": q, "via": "backfill",
+                              "foundAt": iso(now), "rule": rule["type"] if rule else "other", "label": rule["label"] if rule else "",
+                              "classifiedBy": "rules", "norule": rule is None, "title": title, "summary": "",
+                              "impact": impact_word(0), "dir": 0 if (negated or not rule) else rule["dir"],
+                              "weight": rule["weight"] if rule else 1, "quality": source_quality(item["source"]),
+                              "important": False, "source": item["source"], "url": ""})
+    # the search must really return the asked dates; if it mostly does not, stop instead of filing live news as old
+    if bf["seen"] >= 40 and bf["inWindow"] < 0.5 * bf["seen"]:
+        bf.update(done=True, unsupported=True)
+        return bf, []
+    if cands and BUDGET["used"] < classify_allowance(now) - BACKFILL_SPARE:
+        cands = refine_with_model(cands, stocks_by_id)
+    else:
+        cands = [e for e in cands if not e.pop("norule", None)]
+    for e in cands:
+        e.pop("norule", None)
+        e.pop("relevant", None)
+    bf["kept"] += len(cands)
+    bf["total"], bf["at"] = total, today
+    return bf, cands
 
 
 STUDY_HOUR = 4            # Israel time: by then last night's New York bars are in
@@ -2553,6 +2645,8 @@ def run(now=None):
     ADJ.update(state.get("adjust") or {})
     ADJ_VOTES.clear()
     ADJ_VOTES.update(state.get("adjustVotes") or {})
+    REACT_ARCH.clear()
+    REACT_ARCH.update((((state.get("research") or {}).get("news")) or {}).get("byTypeC") or {})
     if state.get("adjV") != 2:   # weights that were moved by a single miss each go back; the miss stays as one vote
         for sid, kinds_ in ADJ.items():
             for kind, v in kinds_.items():
@@ -2925,8 +3019,12 @@ def run(now=None):
         paper_sum["avoid"] = safe(paper_lessons, paper_sum, lessons, avoid, now, default=avoid)
 
     # evidence for learning: years of bars, every classified event, dated filings (kept on the research branch)
-    res_info = safe(research.step, watch["stocks"], events, {k: v for k, v in (state.get("cik") or {}).items()
-                                                               if not k.startswith("_")}, now,
+    got_bf = safe(backfill_step, state.get("backfill"), watch["stocks"], stocks_by_id, now, today_il)
+    old_news = []
+    if got_bf:
+        state["backfill"], old_news = got_bf
+    res_info = safe(research.step, watch["stocks"], events + old_news, {k: v for k, v in (state.get("cik") or {}).items()
+                                                                          if not k.startswith("_")}, now,
                     research.fetch_daily, fetch_sec_recent if secret("SEC_CONTACT_EMAIL") else None, today_il)
     if res_info:
         state["research"] = res_info
@@ -3074,7 +3172,7 @@ def run(now=None):
         if hour_il in DIGEST_HOURS and state.get("lastDigest") != digest_key:
             parts_msg.append(digest(stocks_out, events, now))
             if hour_il == DIGEST_HOURS[-1] and kpis:   # the evening digest carries the day's improvement report
-                report = safe(improvement_report, kpis, lessons, paper_sum, now, state.get("study"))
+                report = safe(improvement_report, kpis, lessons, paper_sum, now, state.get("study"), state.get("research"))
                 if report:
                     parts_msg.append(report)
     message = "\n\n".join(parts_msg) if parts_msg else None
@@ -3104,7 +3202,8 @@ def run(now=None):
                                   "sp500": day_change(bench.get("^GSPC")), "ta125": day_change(bench.get("^TA125.TA"))}},
               "stocks": stocks_out, "updates": events, "forecasts": forecasts, "weights": weights, "model": model,
               "reactions": reactions, "lessons": lessons[:80], "adjust": ADJ,
-              "search": search_info, "paper": paper_sum, "kpi": kpis[-60:], "research": state.get("research"), "study": state.get("study")}
+              "search": search_info, "paper": paper_sum, "kpi": kpis[-60:], "research": state.get("research"), "study": state.get("study"),
+              "backfill": state.get("backfill")}
     private = {"unexplained": unexplained[-60:], "learnedQueries": learned, "alerted": alerted,
                "lastDigest": state.get("lastDigest"), "seen": seen, "tgOffset": state.get("tgOffset", 0),
                "tgChat": TG["chat"],
@@ -3117,7 +3216,8 @@ def run(now=None):
                "weeklyText": state.get("weeklyText"), "tgBot": state.get("tgBot"),
                "toldStories": state.get("toldStories"), "paper": paper_state, "paperAvoid": avoid, "fx": fx,
                "bars": seen_bars, "judgeV": state.get("judgeV"),
-               "kpi": kpis, "research": state.get("research"), "study": state.get("study")}
+               "kpi": kpis, "research": state.get("research"), "study": state.get("study"),
+               "backfill": state.get("backfill")}
     # a refused key can only be fixed in GitHub's secrets, which a running job does not see: ask the loop
     # to hand over to a fresh run soon, so a corrected key takes effect within about 20 minutes
     flag = Path(os.environ.get("RESTART_FLAG", "/tmp/stock-watch-restart"))
