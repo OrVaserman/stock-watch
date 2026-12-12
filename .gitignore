@@ -3,3 +3,7 @@ __pycache__/
 docs/data.json
 docs/state.json
 docs/analysis.json
+docs/bars.json
+docs/archive.json
+docs/study.json
+docs/model.json

@@ -20,6 +20,7 @@ from zoneinfo import ZoneInfo
 import requests
 
 import paper
+import research
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "docs" / "data.json"
@@ -554,6 +555,13 @@ def sec_ciks():
     t = requests.get("https://www.sec.gov/include/ticker.txt", headers=SEC_UA, timeout=30)   # the same list as text
     t.raise_for_status()
     return {a.upper(): int(b) for a, b in (ln.split("\t") for ln in t.text.splitlines() if "\t" in ln)}
+
+
+def fetch_sec_recent(cik):
+    """Everything EDGAR lists as recent for one company (about a thousand filings, several years)."""
+    r = requests.get(f"https://data.sec.gov/submissions/CIK{int(cik):010d}.json", headers=SEC_UA, timeout=30)
+    r.raise_for_status()
+    return r.json()["filings"]["recent"]
 
 
 def fetch_sec_filings(cik):
@@ -2761,6 +2769,13 @@ def run(now=None):
     if paper_sum:
         paper_sum["avoid"] = safe(paper_lessons, paper_sum, lessons, avoid, now, default=avoid)
 
+    # evidence for learning: years of bars, every classified event, dated filings (kept on the research branch)
+    res_info = safe(research.step, watch["stocks"], events, {k: v for k, v in (state.get("cik") or {}).items()
+                                                               if not k.startswith("_")}, now,
+                    research.fetch_daily, fetch_sec_recent if secret("SEC_CONTACT_EMAIL") else None, today_il)
+    if res_info:
+        state["research"] = res_info
+
     # full written analysis per company, refreshed once a day (or supplied by Claude in analysis.json)
     if daily_thesis(watch["stocks"], stocks_out, events, forecasts, analysis, now):
         ANALYSIS.write_text(json.dumps(analysis, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -2931,7 +2946,7 @@ def run(now=None):
                                   "sp500": day_change(bench.get("^GSPC")), "ta125": day_change(bench.get("^TA125.TA"))}},
               "stocks": stocks_out, "updates": events, "forecasts": forecasts, "weights": weights, "model": model,
               "reactions": reactions, "lessons": lessons[:80], "adjust": ADJ,
-              "search": search_info, "paper": paper_sum, "kpi": kpis[-60:]}
+              "search": search_info, "paper": paper_sum, "kpi": kpis[-60:], "research": state.get("research")}
     private = {"unexplained": unexplained[-60:], "learnedQueries": learned, "alerted": alerted,
                "lastDigest": state.get("lastDigest"), "seen": seen, "tgOffset": state.get("tgOffset", 0),
                "tgChat": TG["chat"],
@@ -2944,7 +2959,7 @@ def run(now=None):
                "weeklyText": state.get("weeklyText"), "tgBot": state.get("tgBot"),
                "toldStories": state.get("toldStories"), "paper": paper_state, "paperAvoid": avoid, "fx": fx,
                "bars": seen_bars, "judgeV": state.get("judgeV"),
-               "kpi": kpis}
+               "kpi": kpis, "research": state.get("research")}
     # a refused key can only be fixed in GitHub's secrets, which a running job does not see: ask the loop
     # to hand over to a fresh run soon, so a corrected key takes effect within about 20 minutes
     flag = Path(os.environ.get("RESTART_FLAG", "/tmp/stock-watch-restart"))
