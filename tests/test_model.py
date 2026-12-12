@@ -96,3 +96,49 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+def filings():
+    """Results filed after the close are followed by a big move either way; ordinary days are calm."""
+    rng = np.random.default_rng(4)
+    days, d = [], date(2022, 1, 3)
+    while len(days) < 900:
+        if d.weekday() < 5:
+            days.append(d)
+            d += timedelta(days=1)
+        else:
+            d += timedelta(days=1)
+    book, sec = {"^GSPC": {"d": [x.isoformat() for x in days], "c": [100.0] * 900, "o": [100.0] * 900}}, {}
+    for name in ("AAA", "BBB", "CCC"):
+        r = rng.normal(0, 1.0, 900)
+        rows = []
+        for k in range(30, 880, 20):                       # results on day k after the close; day k+1 reacts
+            r[k + 1] = rng.choice([-1, 1]) * 7.0
+            rows.append([days[k].isoformat() + ("T20:05:00Z" if 3 < days[k].month < 11 else "T21:05:00Z"), "8-K", "2.02,9.01"])
+        rows.append([days[100].isoformat() + "T15:00:00Z", "8-K", "5.02"])    # filed in the morning: the same day reacts
+        c = 100 * np.cumprod(1 + r / 100)
+        book[name] = {"d": [x.isoformat() for x in days], "c": [float(x) for x in c], "o": [float(x) for x in c]}
+        sec[name] = {"f": sorted(rows)}
+    return {"t": book}, sec, days
+
+
+def test_filings():
+    bars, sec, days = filings()
+    # 16:05 in New York is after the close in summer and in winter, whatever the clock in London says
+    ords = [x.toordinal() for x in days]
+    july = next(i for i, x in enumerate(days) if x.month == 7 and x.year == 2023)
+    jan = next(i for i, x in enumerate(days) if x.month == 1 and x.year == 2023)
+    assert model.reacting_session(ords, days[july].isoformat() + "T20:05:00Z") == july + 1
+    assert model.reacting_session(ords, days[jan].isoformat() + "T21:05:00Z") == jan + 1
+    assert model.reacting_session(ords, days[jan].isoformat() + "T20:05:00Z") == jan, "15:05 in New York: the same session"
+    f = model.filing_study(bars, sec)
+    e, o = f["kinds"]["earnings"], f["ordinary"]
+    assert e["n"] == 3 * 43 and e["stocks"] == 3 and e["flat"] == 0.0 and e["medianAbs"] == 7.0 and 40 < e["up"] < 60, e
+    assert o["flat"] > 80 and "management" not in f["kinds"], "too few cases of a kind are not reported"
+    assert model.filing_kind("8-K", "1.01, 9.01") == "agreement" and model.filing_kind("424B5", "") == "offering"
+    assert model.filing_kind("4", "") is None and model.filing_study(bars, {}) is None
+    print("model: filing checks passed")
+
+
+if __name__ == "__main__":
+    test_filings()

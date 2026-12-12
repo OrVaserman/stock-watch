@@ -15,6 +15,7 @@ import json
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parent.parent
 BARS = ROOT / "docs" / "bars.json"          # kept on the "research" branch, not in the site's data
@@ -160,7 +161,7 @@ def refresh_sec(archive, ciks, today, fetch_recent, per_scan=1):
 
 
 INDEX = {"ta": "^TA125.TA", "us": "^GSPC"}
-CLOSE_HOUR = {"ta": 15.5, "us": 21.0}     # UTC, roughly when a session's close is final
+MARKET_CLOSE = {"ta": (ZoneInfo("Asia/Jerusalem"), 17, 25), "us": (ZoneInfo("America/New_York"), 16, 0)}
 MOVE = 0.15                               # percent beyond the market that counts as the price having moved
 
 
@@ -199,9 +200,10 @@ def news_study(events, book, ticker_of):
         if len(days) < 30:
             continue
         m = "ta" if t.endswith(".TA") else "us"
-        at = datetime.fromisoformat(e["at"].replace("Z", "+00:00"))
-        key = at.toordinal() + (at.hour + at.minute / 60) / 24
-        i = bisect.bisect_right(days, key - CLOSE_HOUR[m] / 24)       # the first session that closes after the news
+        tz, hh, mm = MARKET_CLOSE[m]              # by the market's own clock, so summer time does not shift a day
+        at = datetime.fromisoformat(e["at"].replace("Z", "+00:00")).astimezone(tz)
+        # the first session that closes after the news: today's if it came before the close, else the next
+        i = bisect.bisect_left(days, at.date().toordinal() + (1 if (at.hour, at.minute) >= (hh, mm) else 0))
         if i < 1 or i >= len(days):
             continue
         idx = series(INDEX[m])[2]

@@ -781,3 +781,26 @@ scan.fetch_news = old_news
 re14 = scan.backfill_step({"i": 44, "kept": 7, "anchor": "2026-12-09"}, w14, by14, now14, "2026-12-12")[0]
 assert re14["v"] == 2 and re14["i"] == scan.BACKFILL_PER_SCAN and re14["kept"] == n14, re14
 print("backfill checks passed")
+
+
+# ---- part 15: the session that reacts to results is never called "no direction" ----
+study15 = {"filings": {"ordinary": {"n": 4855, "flat": 41.3}, "kinds": {"earnings": {"n": 91, "flat": 5.5, "flatHigh": 9.9, "up": 50.5, "nextSame": 50.5}}}}
+rule15 = scan.earnings_rule(study15)
+assert rule15 and scan.earnings_rule({"filings": {"ordinary": {"flat": 41.3}, "kinds": {"earnings": {"n": 12, "flat": 0, "flatHigh": 5}}}}) is None, "too few cases: no rule"
+assert scan.earnings_rule({"filings": {"ordinary": {"flat": 41.3}, "kinds": {"earnings": {"n": 90, "flat": 30, "flatHigh": 38}}}}) is None
+assert scan.earnings_rule(None) is None
+t15 = datetime(2026, 12, 15, 7, 0, tzinfo=timezone.utc)
+ev15 = [{"stockId": "amd", "source": "SEC 8-K", "title": "AMD 8-K: items 2.02, 9.01", "at": "2026-12-14T21:06:00Z"},
+        {"stockId": "pltr", "source": "SEC 8-K", "title": "Palantir 8-K: items 5.02", "at": "2026-12-14T21:06:00Z"},
+        {"stockId": "ktos", "source": "SEC 8-K", "title": "Kratos 8-K: items 2.02", "at": "2026-12-11T21:06:00Z"}]
+assert scan.reacting_to_results(ev15, "amd", t15) and not scan.reacting_to_results(ev15, "pltr", t15)
+assert not scan.reacting_to_results(ev15, "ktos", t15), "results from three days ago: their session has passed"
+calm15 = {"n": 60, "up": 0.30, "down": 0.25, "flat": 0.80}
+plain = scan.make_forecast(0.2, [], None, t15, base=calm15, trust=0.43)
+react = scan.make_forecast(0.2, [], None, t15, base=calm15, trust=0.43, event=rule15)
+assert plain["dir"] == "flat" and react["dir"] == "up" and react["confidence"] == 50 and react["basis"] == "base", react
+assert "91" in react["reason"] and "5.5%" in react["reason"]
+news15 = scan.make_forecast(9.0, ["חוזה (+)"], None, t15, base={"n": 60, "up": 0.5, "down": 0.3, "flat": 0.3}, trust=0.6, event=rule15)
+assert news15["dir"] == "up" and news15["basis"] == "news", "a call that already names a direction is left alone"
+assert "דיווחים רשמיים" in scan.filing_lines(study15)[0] and scan.filing_lines({}) == []
+print("results-day checks passed")

@@ -20,8 +20,10 @@ is a study, not a candidate: a call judged from yesterday's close already contai
 high hit rate is the gap itself, and the rest of the session, the only part that could be traded, is graded
 separately.
 """
+import bisect
 import math
-from datetime import date
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
 
 import numpy as np
 
@@ -352,3 +354,79 @@ def predict(model, market, variant, feats, vol):
     v = max(float(vol), VOL_FLOOR)
     up, dn, fl = probs(np.array([mu]), np.array([v]), np.array(fit_["q"]))
     return {"up": float(up[0]), "down": float(dn[0]), "flat": float(fl[0]), "mu": round(mu * v, 3), "vol": round(v, 3)}
+
+
+# ---- official filings: what prices did in the session that reacted to each kind -------------------------
+NY = ZoneInfo("America/New_York")
+FILING_PRIORITY = ["earnings", "offering", "agreement", "management", "other8k", "report"]
+
+
+def filing_kind(form, items):
+    its = {x.strip() for x in items.split(",") if x.strip()}
+    if form == "8-K":
+        return ("earnings" if "2.02" in its else "agreement" if "1.01" in its else "management" if "5.02" in its
+                else "other8k")
+    if form in ("424B5", "424B4", "S-1", "S-3", "S-3ASR"):
+        return "offering"
+    return "report" if form in ("10-Q", "10-K") else None
+
+
+def reacting_session(days, at_iso):
+    """Index of the session that reacts to a filing: the same day when it was filed before the New York
+    close, otherwise the next session. days: ordinals of the stock's sessions."""
+    at = datetime.fromisoformat(at_iso.replace("Z", "+00:00")).astimezone(NY)
+    return bisect.bisect_left(days, at.date().toordinal() + (1 if (at.hour, at.minute) >= (16, 0) else 0))
+
+
+def filing_study(bars, sec, seed=11):
+    """For every dated filing of the US companies: how far the stock moved in the session that reacted to
+    it, against ordinary days of the same stocks, and whether the next session kept going. Returns
+    {ordinary: {...}, kinds: {kind: {...}}} in percent, with 90% intervals from resampling the cases."""
+    book = bars.get("t", bars)
+    idx = book.get(INDEX["us"]) or {}
+    imap = dict(zip(idx.get("d", []), idx.get("c", [])))
+    rows, ordinary = {k: [] for k in FILING_PRIORITY}, []
+    for t, v in (sec or {}).items():
+        b = book.get(t)
+        if not b or len(b.get("d", [])) < 300:
+            continue
+        days = [date.fromisoformat(d).toordinal() for d in b["d"]]
+        r = _ret(np.array(b["c"], dtype=float))
+        mk = np.array([(imap[b["d"][i]] / imap[b["d"][i - 1]] - 1) * 100 if i and imap.get(b["d"][i]) and imap.get(b["d"][i - 1])
+                       else 0.0 for i in range(len(days))])
+        adj = r - mk
+        ev = {}
+        for at, form, items in v.get("f", []):
+            kind = filing_kind(form, items)
+            i = reacting_session(days, at)
+            if kind and VOL_SPAN + 2 <= i < len(days) - 1 and abs(r[i]) <= BAD_MOVE:
+                if i not in ev or FILING_PRIORITY.index(kind) < FILING_PRIORITY.index(ev[i]):
+                    ev[i] = kind
+        for i, kind in ev.items():
+            rows[kind].append((t, r[i], adj[i], adj[i + 1]))
+        ordinary += [r[i] for i in range(VOL_SPAN + 2, len(days) - 1) if i not in ev and i - 1 not in ev and abs(r[i]) <= BAD_MOVE]
+    if len(ordinary) < 500:
+        return None
+    o = np.array(ordinary)
+    pct = lambda v: round(100 * float(np.mean(v)), 1)
+    rng = np.random.default_rng(seed)
+
+    def span(x, f):
+        x = np.asarray(x, dtype=float)
+        b = [f(x[rng.integers(0, len(x), len(x))]) for _ in range(BOOT)]
+        return round(float(np.percentile(b, 5)), 1), round(float(np.percentile(b, 95)), 1)
+
+    out = {"ordinary": {"n": int(len(o)), "flat": pct(np.abs(o) <= FLAT), "up": pct(o > UP), "down": pct(o < -UP),
+                        "medianAbs": round(float(np.median(np.abs(o))), 2)}, "kinds": {}}
+    for kind, got in rows.items():
+        if len(got) < 15:
+            continue
+        r, a, nxt = (np.array([g[k] for g in got]) for k in (1, 2, 3))
+        flo, fhi = span(np.abs(r) <= FLAT, lambda v: 100 * np.mean(v))
+        alo, ahi = span(a, np.mean)
+        cont = nxt * np.sign(a)
+        out["kinds"][kind] = {"n": len(got), "stocks": len({g[0] for g in got}), "flat": pct(np.abs(r) <= FLAT),
+                              "flatLow": flo, "flatHigh": fhi, "up": pct(r > UP), "down": pct(r < -UP),
+                              "medianAbs": round(float(np.median(np.abs(r))), 2), "adj": round(float(a.mean()), 2),
+                              "adjLow": alo, "adjHigh": ahi, "nextSame": pct(cont > 0)}
+    return out

@@ -270,6 +270,8 @@ svg.spark{width:96px;height:30px;flex:none}
 .ptab td.n span{display:block}
 .ptab td small{display:block;color:var(--mute);font-size:12.5px}
 .ptab tr.sel td{background:var(--card2)}
+.ptab.fil td:first-child{min-width:118px}
+.ptab.fil td.n .mute{font-size:12px}
 .ptab tr[role="button"]{cursor:pointer}
 .legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:13px;color:var(--mute)}
 .legend i{display:inline-block;width:14px;height:3px;border-radius:2px;margin-inline-end:5px;vertical-align:middle}
@@ -824,6 +826,14 @@ function renderStudy(){var T=S.study,R=S.research||{},p=clear($("studyPanel"));p
     v.appendChild(document.createTextNode("ההפרש מול ההרגל הוא "+fpi(a.edge).replace("%","")+" נקודות, בטווח של "+fpi(a.edgeLow).replace("%","")+" עד "+fpi(a.edgeHigh).replace("%","")+" כשמגרילים מחדש את הימים. כדי לעבור את הרף מודל צריך יתרון של 2 נקודות לפחות שנשאר גם ב-"+a.holdSessions+" הימים האחרונים, שנשמרים בצד."));p.appendChild(v);
     if(o&&o.rest)p.appendChild(el("p","note","ומה אם מחכים למחיר הפתיחה? אז הפגיעה עולה ל-"+o.hit+"%, אבל כמעט כולה היא הפער שכבר קרה בפתיחה: הכלל הפשוט \"לך עם הפער\" מגיע ל-"+o.naive+"%. מה שנשאר לתפוס אחרי הפתיחה הולך בכיוון הפער רק ב-"+o.rest.same+"% מ-"+o.rest.n.toLocaleString("en-US")+" המקרים, כלומר הטלת מטבע. לכן הבוט לא מציג את זה כתחזית."))});
   p.appendChild(el("p",null,"המסקנה: בטווח של יום אחד, כיוון המניה כמעט לא ניתן לניבוי ממחירים. המועמד היחיד ליתרון הוא חדשות, ולכן כל ידיעה נשמרת עכשיו בארכיון, נמדדת בכמה טווחי זמן, ותחזיות לפי חדשות נבדקות ברקע עד שיוכיחו את עצמן."));
+  var FL=T.filings||{},FO=FL.ordinary,FK=FL.kinds||{},FN={earnings:"פרסום דוחות",agreement:"הסכם מהותי",offering:"הנפקת מניות",management:"שינוי בהנהלה",other8k:"דיווח מיידי אחר",report:"דוח רבעוני או שנתי"};
+  if(FO&&Object.keys(FK).length){var tot=0;Object.keys(FK).forEach(function(k){tot+=FK[k].n});p.appendChild(el("p","lbl","מה קרה למחיר אחרי "+tot+" דיווחים רשמיים בארה\"ב"));
+    p.appendChild(el("p","note","לכל דיווח נבדק יום המסחר שהגיב לו: אותו יום אם הוגש לפני הסגירה בניו יורק, אחרת היום שאחריו. להשוואה, ביום רגיל של אותן מניות ("+FO.n.toLocaleString("en-US")+" ימים) המניה נשארת בטווח של אחוז וחצי ב-"+FO.flat+"% מהימים, והתנועה החציונית היא "+FO.medianAbs+"%."));
+    var ft=el("table","ptab fil"),fh=el("tr");[["סוג דיווח",""],["מקרים","n"],["נשארה בטווח","n"],["מול השוק","n"]].forEach(function(x){fh.appendChild(el("th",x[1]||null,x[0]))});ft.appendChild(fh);
+    ["earnings","agreement","offering","management","other8k","report"].forEach(function(k){var x=FK[k];if(!x)return;var tr=el("tr"),c1=el("td",null,FN[k]);c1.appendChild(el("small",null,"תנועה חציונית "+x.medianAbs+"%"));var c4=el("td","n");add(c4,el("span","num "+(x.adjLow>0?"c-up":x.adjHigh<0?"c-down":""),fpi(x.adj)),el("span","mute",fpi(x.adjLow)+" עד "+fpi(x.adjHigh)));
+      add(tr,c1,el("td","n",String(x.n)),el("td","n num",x.flat+"%"),c4);ft.appendChild(tr)});p.appendChild(ft);
+    var E=FK.earnings;if(E){var fg=el("p","goal");fg.appendChild(el("b",null,"ממצא ברור אחד: ביום התגובה לדוחות המניה כמעט אף פעם לא נשארת במקום. "));fg.appendChild(document.createTextNode("רק ב-"+E.flat+"% מ-"+E.n+" המקרים (טווח "+E.flatLow+"% עד "+E.flatHigh+"%), ולכן הבוט כבר לא נותן \"ללא כיוון\" ביום כזה. הכיוון עצמו היה הטלת מטבע ("+E.up+"% עלייה), וביום שאחרי המניה המשיכה באותו כיוון רק ב-"+E.nextSame+"% מהמקרים: אין המשך שאפשר לבנות עליו."));p.appendChild(fg)}
+    p.appendChild(el("p","note","בעמודה \"מול השוק\": התנועה הממוצעת ביום התגובה אחרי הפחתת תנועת המדד, והטווח שלה. צבע מופיע רק כשכל הטווח באותו צד. הסכמים מהותיים והנפקות מראים כיוון, אבל על מעט מקרים, והתנועה קורית בפתיחה. הם כבר נכנסים לתחזית כחדשות, ונבדקים כמו כל חדשות אחרות."))}
   var N=R.news||{},A=N.announce||{},F=N.follow||{},B=S.backfill||{};
   if(N.stories){p.appendChild(el("p","lbl","מה קרה למחיר אחרי "+N.stories.toLocaleString("en-US")+" סיפורי חדשות"));
     if((N.followDays||0)<10){p.appendChild(el("p","note","עד עכשיו יש בארכיון ידיעות מ-"+(N.followDays||0)+" ימי מסחר בלבד. מניות זזות יחד, ולכן כמה ימים הם מצב רוח של שוק ולא ממצא. המספרים יוצגו כשיהיו לפחות 10 ימי מסחר שונים."+(B.total&&!B.unsupported?" חיפוש לאחור בחדשות של חצי שנה כבר רץ: "+Math.min(100,Math.round(100*(B.i||0)/B.total))+"% הושלם, "+(B.kept||0).toLocaleString("en-US")+" ידיעות נקראו.":"")))}

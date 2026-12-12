@@ -1990,7 +1990,8 @@ def news_trust(forecasts):
     return (NEWS_PRIOR * NEWS_P0 + k) / (NEWS_PRIOR + n)
 
 
-def make_forecast(score, reasons, accuracy, now, cap=None, earnings_in=None, base=None, trust=None, record=None):
+def make_forecast(score, reasons, accuracy, now, cap=None, earnings_in=None, base=None, trust=None, record=None,
+                  event=None):
     thr = PARAMS["threshold"]
     direction = "up" if score > thr else "down" if score < -thr else "flat"
     said = direction if direction != "flat" else None          # what the news score says, kept for grading
@@ -2018,6 +2019,14 @@ def make_forecast(score, reasons, accuracy, now, cap=None, earnings_in=None, bas
         else:
             basis, conf = "base", max(35, min(70, 100 * base["flat"]))
             base_text = f"ב-{base['n']} ימי המסחר האחרונים המניה נשארה בטווח של אחוז וחצי ב-{round(100 * base['flat'])}% מהימים."
+    if event and direction == "flat":
+        # The session that reacts to results almost never stays in range (measured on years of filings), so
+        # "no direction" is the one call that is nearly sure to be wrong. Which way is a coin flip: say so.
+        direction = max(("up", "down"), key=lambda d: base[d]) if base else "up"
+        basis, conf = "base", 50
+        base_text = (f"היום המניה מגיבה לדוחות. ב-{event['n']} ימים כאלה במניות האמריקאיות שברשימה היא נשארה בטווח של "
+                     f"אחוז וחצי רק ב-{event['flat']}% מהם (ביום רגיל בערך פי שבעה), ולכן \"ללא כיוון\" אינה תחזית סבירה. "
+                     f"הכיוון עצמו היה הטלת מטבע: עלייה ב-{event['up']}% מהמקרים.")
     measured = CALIB.get(score_bin(score))
     if direction != "flat" and basis == "news" and trust is not None:
         # confidence is what the record supports, nudged a little by how strong the signal is
@@ -2403,6 +2412,15 @@ def study_lines(study):
 NEWS_MIN_DAYS = 10        # different sessions the event study needs before its numbers are quoted or used
 
 
+def filing_lines(study):
+    f = (study or {}).get("filings") or {}
+    e, o = (f.get("kinds") or {}).get("earnings"), f.get("ordinary")
+    if not e or not o:
+        return []
+    return [f"• דיווחים רשמיים: ב-{e['n']} ימי תגובה לדוחות המניה נשארה בטווח של אחוז וחצי רק ב-{e['flat']}% מהם, מול "
+            f"{o['flat']}% ביום רגיל. הכיוון היה הטלת מטבע, וביום שאחרי לא היה המשך ({e['nextSame']}%)"]
+
+
 def news_lines(research_info):
     """What the archive says about prices after news, in one line."""
     ns = (research_info or {}).get("news") or {}
@@ -2444,7 +2462,7 @@ def improvement_report(kpis, lessons, paper_sum, now, study=None, research_info=
                        f"ב-{today['trdN']} תחזיות חדשות, {today['trdPos']}% מהן ברווח")
     else:
         out.append("• עוד אין תחזיות שנבדקו")
-    out += study_lines(study) + news_lines(research_info)
+    out += study_lines(study) + filing_lines(study) + news_lines(research_info)
     if today.get("lag") is not None:
         out.append(f"• זמן גילוי חדשות (חציון): {today['lag']} שעות{delta('lag')}")
     if paper_sum:
@@ -2578,6 +2596,21 @@ def backfill_step(bf, stocks, stocks_by_id, now, today):
     return bf, read
 
 
+def earnings_rule(study):
+    """The finding about sessions that react to results, when the filing study supports it: enough cases,
+    and staying in range clearly rarer than on an ordinary day. Returns the measured numbers or None."""
+    f = (study or {}).get("filings") or {}
+    e, o = (f.get("kinds") or {}).get("earnings"), f.get("ordinary")
+    return e if e and o and e["n"] >= 40 and e["flatHigh"] < 0.5 * o["flat"] else None
+
+
+def reacting_to_results(events, sid, now):
+    """Has this company filed its results (8-K item 2.02) since the last session? Then the coming session is
+    the one that reacts to them."""
+    return any(e["stockId"] == sid and e.get("source") == "SEC 8-K" and "2.02" in (e.get("title") or "")
+               and 0 <= (now - parse_iso(e["at"])).total_seconds() < 20 * 3600 for e in events)
+
+
 STUDY_HOUR = 4            # Israel time: by then last night's New York bars are in
 
 
@@ -2586,7 +2619,8 @@ def study_step(prev, res_info, stocks, today, hour):
     the site and the nightly report. The fitted model itself goes to the research branch."""
     if not res_info or res_info.get("tickers", 0) < 0.9 * max(1, res_info.get("wanted", 1)):
         return None                                   # the bars are still being collected
-    if prev and (prev.get("trainedOn") == today or hour < STUDY_HOUR) and prev.get("tickers") == res_info.get("tickers"):
+    if (prev and (prev.get("trainedOn") == today or hour < STUDY_HOUR) and prev.get("tickers") == res_info.get("tickers")
+            and "filings" in prev):
         return None
     bars = research.load(research.BARS, None)
     if not bars:
@@ -2595,7 +2629,8 @@ def study_step(prev, res_info, stocks, today, hour):
     if not m:
         return None
     research.save(research.MODEL, m)
-    return {"trainedOn": today, "tickers": res_info.get("tickers"), "stockDays": m["stockDays"], "stocks": m["stocks"],
+    filings = safe(fmodel.filing_study, bars, (research.load(research.ARCHIVE, {}) or {}).get("sec"))
+    return {"filings": filings, "trainedOn": today, "tickers": res_info.get("tickers"), "stockDays": m["stockDays"], "stocks": m["stocks"],
             "firstBar": res_info.get("firstBar"), "grades": m["grades"],
             "promoted": sorted(k for k, f in m["fits"].items() if f["promote"])}
 
@@ -2642,6 +2677,7 @@ def run(now=None):
     PARAMS.update(DEFAULT_PARAMS)
     PARAMS.update({k: v for k, v in (model.get("params") or {}).items() if k in DEFAULT_PARAMS})
     conf_cap = model.get("confCap")
+    earn_rule = earnings_rule(state.get("study"))
     trust_record = news_record(state.get("forecasts", []))
     trust = news_trust(state.get("forecasts", []))
     hist = []
@@ -2968,7 +3004,8 @@ def run(now=None):
                 add_lesson(lessons, f"l-stock-cap-{st['id']}", now, f"הביטחון בתחזיות על {st['name']} הוגבל",
                            f"פחות ממחצית מתחזיות הכיוון על המניה פגעו ({round(acc_st * 100)}%).",
                            "עד שהרקורד ישתפר, תחזיות על המניה הזאת מוצגות בביטחון של 45% לכל היותר.", st["id"], sig=2, cat="calibration")
-            fc = make_forecast(score, reasons, acc_st, now, conf_cap, e_in, habit_rates, trust, trust_record)
+            fc = make_forecast(score, reasons, acc_st, now, conf_cap, e_in, habit_rates, trust, trust_record,
+                               earn_rule if earn_rule and reacting_to_results(events, st["id"], now) else None)
             out["forecast"] = fc
             old_fc = prev.get(st["id"], {}).get("forecast") or {}
             old_dir = old_fc.get("dir")
