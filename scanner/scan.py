@@ -3220,7 +3220,7 @@ def run(now=None):
               "stocks": stocks_out, "updates": events, "forecasts": forecasts, "weights": weights, "model": model,
               "reactions": reactions, "lessons": lessons[:80], "adjust": ADJ,
               "search": search_info, "paper": paper_sum, "kpi": kpis[-60:], "research": state.get("research"), "study": state.get("study"),
-              "backfill": state.get("backfill")}
+              "backfill": {k: v for k, v in (state.get("backfill") or {}).items() if k != "queue"}}
     private = {"unexplained": unexplained[-60:], "learnedQueries": learned, "alerted": alerted,
                "lastDigest": state.get("lastDigest"), "seen": seen, "tgOffset": state.get("tgOffset", 0),
                "tgChat": TG["chat"],
