@@ -10,7 +10,7 @@ Rules that keep the simulation honest:
 - Every order is keyed by strategy, stock, day and side, so a restarted scan never trades twice.
 - It runs forward from its start date; nothing is replayed on past forecasts.
 - Every shekel is in the ledger: the cash balance always equals the sum of the ledger's cash movements.
-  Fees (bank price list, assumed) leave the cash when the order fills.
+  Fees (the bank's online list price) leave the cash when the order fills.
 - Tax is accrued the way a bank withholds it: 25% of the year's net realized gain, losses offset gains,
   fees reduce the gain, and on a dollar stock the part of the gain that only comes from a rise in the dollar
   is exempt. An estimate, not tax advice.
@@ -28,10 +28,14 @@ PRIMARY = "every"                # the account shown first: it acts on every dir
                                  # confidence bar stay in cash until news calls have earned that confidence.
 LEDGER_KEEP = 400
 
-# cost assumptions per order (one side): a percentage with a minimum, plus half a spread
+# cost assumptions per order (one side): a percentage with a minimum, plus half a spread, and on a dollar
+# stock the shekel-dollar conversion (a percentage with a minimum).
+# "bank" is Bank Hapoalim's online list price (TheMarker's comparison of the bank's tariff, Oct 2026): Tel Aviv
+# 0.40%, min 20 ILS; US 0.30%, min $20, plus a foreign broker's 0.4 cents a share, min $3 (counted as its
+# minimum); conversion 0.17%, min $5.7. A customer with a personal deal pays less.
 COSTS = {
-    "bank":  {"ILS": (0.0020, 20.0), "USD": (0.0020, 15.0), "spread": 0.0005, "fx": 0.0025},
-    "cheap": {"ILS": (0.0008, 5.0),  "USD": (0.0005, 1.5),  "spread": 0.0005, "fx": 0.0010},
+    "bank":  {"ILS": (0.0040, 20.0), "USD": (0.0030, 23.0), "spread": 0.0005, "fx": (0.0017, 5.7)},
+    "cheap": {"ILS": (0.0008, 5.0),  "USD": (0.0005, 1.5),  "spread": 0.0005, "fx": (0.0010, 0.0)},
 }
 
 STRATEGIES = {
@@ -72,7 +76,8 @@ def fee(profile, currency, value):
     pct, minimum = COSTS[profile][currency]
     cost = max(minimum, abs(value) * pct) + abs(value) * COSTS[profile]["spread"]
     if currency == "USD":
-        cost += abs(value) * COSTS[profile]["fx"]          # converting shekels to dollars and back
+        fx_pct, fx_min = COSTS[profile]["fx"]               # converting shekels to dollars and back
+        cost += max(fx_min, abs(value) * fx_pct)
     return cost
 
 
