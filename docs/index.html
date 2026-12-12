@@ -524,7 +524,7 @@ function fcRow(s){var f=s.forecast,box=el("div","fc");
   if(!f||!f.dir){box.appendChild(el("span","mute",s.status&&s.status!=="traded"?(STATUS[s.status]||""):"אין עדיין תחזית"));return box}
   var d=dirOf(f.dir);box.appendChild(el("span",d==="up"?"c-up":d==="down"?"c-down":"mute",ARROW[d]+" "+DIR[d]));
   if(isNum(f.confidence)){box.appendChild(meter(f.confidence,d));box.appendChild(el("span","num mute",Math.round(f.confidence)+"%"))}
-  if(f.basis==="base")box.appendChild(el("span","tag","לפי הרגל, בלי חדשות"));
+  if(f.basis==="base")box.appendChild(el("span","tag",f.newsDir?"לפי הרגל, החדשות נבדקות ברקע":"לפי הרגל, בלי חדשות"));
   return box}
 function chg(n){var p=el("span","pill num "+(n>0?"up":n<0?"down":""),fmtPct(n));return p}
 function expectBox(u){var ex=u.expect,box=el("div","exrow");
@@ -820,17 +820,18 @@ function renderStudy(){var T=S.study,R=S.research||{},p=clear($("studyPanel"));p
   [["ta","תל אביב"],["us","ארה\"ב"]].forEach(function(mk){var a=G[mk[0]+":morning"],o=G[mk[0]+":open"];if(!a)return;
     p.appendChild(el("p","lbl",mk[1]+" · "+a.n.toLocaleString("en-US")+" ימי מסחר של המניות שלך, "+a.sessions+" ימים שונים"));
     var g=el("div","kgrid");add(g,kbox(a.habit+"%","ההרגל של המניה: מה שהיא עושה בדרך כלל"),kbox(a.hit+"%","מודל לפי מחירי העבר, לפני הפתיחה",a.devLow>0?"c-up":""),kbox(a.alwaysUp+"%","\"תמיד עלייה\""),kbox(a.alwaysFlat+"%","\"תמיד ללא כיוון\""));p.appendChild(g);
-    var v=el("p","goal");v.appendChild(el("b",null,a.promote?"מחירי העבר נותנים יתרון של "+a.devEdge+" נקודות, והמודל נכנס לשימוש. ":"מחירי העבר לא נותנים יתרון. "));
-    v.appendChild(document.createTextNode("ההפרש מול ההרגל הוא "+fpi(a.edge).replace("%","")+" נקודות, בטווח של "+fpi(a.edgeLow).replace("%","")+" עד "+fpi(a.edgeHigh).replace("%","")+" כשמגרילים מחדש את הימים. כדי להיכנס לשימוש מודל צריך יתרון של 2 נקודות לפחות שנשאר גם ב-"+a.holdSessions+" הימים האחרונים, שנשמרים בצד."));p.appendChild(v);
+    var v=el("p","goal");v.appendChild(el("b",null,a.promote?"מחירי העבר עברו את הרף עם יתרון של "+a.devEdge+" נקודות. המודל עוד לא מחובר לתחזית החיה. ":"מחירי העבר לא נותנים יתרון. "));
+    v.appendChild(document.createTextNode("ההפרש מול ההרגל הוא "+fpi(a.edge).replace("%","")+" נקודות, בטווח של "+fpi(a.edgeLow).replace("%","")+" עד "+fpi(a.edgeHigh).replace("%","")+" כשמגרילים מחדש את הימים. כדי לעבור את הרף מודל צריך יתרון של 2 נקודות לפחות שנשאר גם ב-"+a.holdSessions+" הימים האחרונים, שנשמרים בצד."));p.appendChild(v);
     if(o&&o.rest)p.appendChild(el("p","note","ומה אם מחכים למחיר הפתיחה? אז הפגיעה עולה ל-"+o.hit+"%, אבל כמעט כולה היא הפער שכבר קרה בפתיחה: הכלל הפשוט \"לך עם הפער\" מגיע ל-"+o.naive+"%. מה שנשאר לתפוס אחרי הפתיחה הולך בכיוון הפער רק ב-"+o.rest.same+"% מ-"+o.rest.n.toLocaleString("en-US")+" המקרים, כלומר הטלת מטבע. לכן הבוט לא מציג את זה כתחזית."))});
   p.appendChild(el("p",null,"המסקנה: בטווח של יום אחד, כיוון המניה כמעט לא ניתן לניבוי ממחירים. המועמד היחיד ליתרון הוא חדשות, ולכן כל ידיעה נשמרת עכשיו בארכיון, נמדדת בכמה טווחי זמן, ותחזיות לפי חדשות נבדקות ברקע עד שיוכיחו את עצמן."));
   var N=R.news||{},A=N.announce||{},F=N.follow||{},B=S.backfill||{};
   if(N.stories){p.appendChild(el("p","lbl","מה קרה למחיר אחרי "+N.stories.toLocaleString("en-US")+" סיפורי חדשות"));
-    var g2=el("div","kgrid");add(g2,kbox(A.rate!=null?A.rate+"%":"–","ביום הידיעה: המחיר זז בכיוון שלה ("+((A.hit||0)+(A.opp||0))+" מקרים)"),kbox(F.rate!=null?F.rate+"%":"–","ביום המסחר שאחרי ("+((F.hit||0)+(F.opp||0))+" מקרים)",(F.hit||0)+(F.opp||0)>=60?(F.rate>55?"c-up":F.rate<45?"c-down":""):""));p.appendChild(g2);
+    if((N.followDays||0)<10){p.appendChild(el("p","note","עד עכשיו יש בארכיון ידיעות מ-"+(N.followDays||0)+" ימי מסחר בלבד. מניות זזות יחד, ולכן כמה ימים הם מצב רוח של שוק ולא ממצא. המספרים יוצגו כשיהיו לפחות 10 ימי מסחר שונים."+(B.total&&!B.unsupported?" חיפוש לאחור בחדשות של חצי שנה כבר רץ: "+Math.min(100,Math.round(100*(B.i||0)/B.total))+"% הושלם, "+(B.kept||0).toLocaleString("en-US")+" ידיעות נקראו.":"")))}
+    else{var g2=el("div","kgrid");add(g2,kbox(A.rate!=null?A.rate+"%":"–","ביום הידיעה: המחיר זז בכיוון שלה ("+((A.hit||0)+(A.opp||0))+" מקרים)"),kbox(F.rate!=null?F.rate+"%":"–","ביום המסחר שאחרי ("+((F.hit||0)+(F.opp||0))+" מקרים)",(F.hit||0)+(F.opp||0)>=60?(F.rate>55?"c-up":F.rate<45?"c-down":""):""));p.appendChild(g2);
     p.appendChild(el("p","note","50% הוא הטלת מטבע. התגובה ביום הידיעה כבר במחיר כשהתחזית ניתנת, ולכן רק היום שאחרי קובע כמה משקל סוג של ידיעה מקבל בתחזית. הספירה היא מעבר לתנועת השוק, וסיפור שדווח בכמה אתרים נספר פעם אחת."+(B.total&&!B.unsupported?" החיפוש לאחור בחדשות ישנות (חצי שנה) הושלם ב-"+Math.min(100,Math.round(100*(B.i||0)/B.total))+"%, ונוספו ממנו "+(B.kept||0).toLocaleString("en-US")+" ידיעות.":"")+(B.unsupported?" חיפוש לאחור בחדשות ישנות לא אפשרי במקור החדשות, ולכן הארכיון נבנה רק מהיום והלאה.":"")));
     var tk=Object.keys(N.byTypeC||{}).filter(function(k){var x=N.byTypeC[k];return x.hit+x.opp>=8}).sort(function(a,b){var x=N.byTypeC[a],y=N.byTypeC[b];return (y.hit+y.opp)-(x.hit+x.opp)});
     if(tk.length){var tb=el("table","ptab"),hr=el("tr");[["סוג ידיעה",""],["מקרים","n"],["המשיך באותו כיוון","n"]].forEach(function(x){hr.appendChild(el("th",x[1]||null,x[0]))});tb.appendChild(hr);
-      tk.slice(0,8).forEach(function(k){var x=N.byTypeC[k],dd=x.hit+x.opp,tr=el("tr");add(tr,el("td",null,SIGNAL[k]||k),el("td","n",String(dd)),el("td","n num",Math.round(100*x.hit/dd)+"%"));tb.appendChild(tr)});p.appendChild(tb)}}
+      tk.slice(0,8).forEach(function(k){var x=N.byTypeC[k],dd=x.hit+x.opp,tr=el("tr");add(tr,el("td",null,SIGNAL[k]||k),el("td","n",String(dd)),el("td","n num",Math.round(100*x.hit/dd)+"%"));tb.appendChild(tr)});p.appendChild(tb)}}}
   p.appendChild(el("p","note","עודכן ב-"+T.trainedOn+". בארכיון החדשות: "+(R.events||0).toLocaleString("en-US")+" ידיעות, ו-"+(R.secFilings||0).toLocaleString("en-US")+" דיווחים רשמיים של "+(R.secCompanies||0)+" חברות אמריקאיות."))}
 function renderLearn(){renderKpi();renderStudy();setTimeout(renderJump,0);var R=resolved(),all=rate(R),p=clear($("accPanel"));
   var WP=clear($("weeklyPanel")),WK=S.meta&&S.meta.weekly;WP.hidden=!(WK&&WK.text);

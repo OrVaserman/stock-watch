@@ -44,6 +44,7 @@ PARAM_GRID = {"half_life": [2.0, 3.0, 5.0], "threshold": [1.0, 1.5, 2.0, 2.5],
 PARAM_HE = {"half_life": "קצב דעיכת החדשות (ימים)", "threshold": "סף להכרעה על כיוון",
             "momentum": "משקל המומנטום", "priced_in": "החלק שנשאר מהציון אחרי תנועה חדה"}
 PARAMS = dict(DEFAULT_PARAMS)
+TUNE_ENABLED = False
 TUNE_DAYS = 45            # trading days replayed
 TUNE_MIN_CALLS = 40       # directional calls a setting must make in the replay to be trusted
 TUNE_MARGIN = 0.05        # a new setting must beat the current one by this much
@@ -1798,7 +1799,8 @@ def digest(stocks_out, events, now):
         out.append(f"{DIR_ICON.get(fc['dir'], '⚪')} <b>{esc(s['name'])}</b>"
                    + (f" {pct(s['changePct'])} היום" if "changePct" in s else "")
                    + f" · {DIR_HE[fc['dir']]} ({fc['confidence']}%)"
-                   + (" · לפי הרגל המניה, בלי חדשות" if fc.get("basis") == "base" else ""))
+                   + ((" · לפי הרגל המניה, החדשות נבדקות ברקע" if fc.get("newsDir") else " · לפי הרגל המניה, בלי חדשות")
+                      if fc.get("basis") == "base" else ""))
     out.append(f"\n<i>{len(since)} כותרות חדשות ב-5 השעות האחרונות</i>")
     return "\n".join(out)
 
@@ -2393,16 +2395,20 @@ def study_lines(study):
             parts.append(f"{name} {x['hit']}% מול {x['habit']}% להרגל של המניה")
     if parts:
         won = [k for k in study.get("promoted") or []]
-        out.append("  לפני הפתיחה, מחירי העבר " + ("נתנו יתרון: " if won else "לא נתנו יתרון: ") + ", ".join(parts))
+        out.append("  לפני הפתיחה, מחירי העבר " + ("עברו את הרף (עוד לא מחוברים לתחזית החיה): " if won else "לא נתנו יתרון: ")
+                   + ", ".join(parts))
     return out
+
+
+NEWS_MIN_DAYS = 10        # different sessions the event study needs before its numbers are quoted or used
 
 
 def news_lines(research_info):
     """What the archive says about prices after news, in one line."""
     ns = (research_info or {}).get("news") or {}
     a, f = ns.get("announce") or {}, ns.get("follow") or {}
-    if not a.get("rate") or not f.get("rate") or f["hit"] + f["opp"] < 20:
-        return []
+    if not a.get("rate") or not f.get("rate") or ns.get("followDays", 0) < NEWS_MIN_DAYS:
+        return []                                # a handful of sessions is one market mood, not a finding
     return [f"• {ns['stories']:,} סיפורי חדשות בארכיון: ביום הידיעה המחיר זז בכיוון שלה ב-{a['rate']}% מ-{a['hit'] + a['opp']} "
             f"המקרים, וביום המסחר שאחרי ב-{f['rate']}% מ-{f['hit'] + f['opp']}. רק החלק השני יכול לעזור לתחזית"]
 
@@ -2510,8 +2516,9 @@ def backfill_step(bf, stocks, stocks_by_id, now, today):
     queue = list(bf.get("queue") or [])
     if bf.get("unsupported") or not traded or (bf.get("done") and not queue):
         return bf, []
-    weekend = now.astimezone(IL).weekday() >= 5       # no market is open: the whole day's budget is spare
-    allow = (MODEL_DAILY_CAP - MODEL_RESERVE if weekend else classify_allowance(now)) - BACKFILL_SPARE
+    # only what live news leaves unused: the day's reading budget is paced, and weekend statements are what
+    # Monday's calls depend on, so old headlines never get ahead of it
+    allow = classify_allowance(now) - BACKFILL_SPARE
     if not llm_ready() or BUDGET["used"] >= allow:
         return bf, []                                 # nobody to read them now: wait, do not skip
     if not queue and not NEWS["paused"]:
@@ -2663,7 +2670,9 @@ def run(now=None):
     ADJ_VOTES.clear()
     ADJ_VOTES.update(state.get("adjustVotes") or {})
     REACT_ARCH.clear()
-    REACT_ARCH.update((((state.get("research") or {}).get("news")) or {}).get("byTypeC") or {})
+    arch_news = ((state.get("research") or {}).get("news")) or {}
+    if arch_news.get("followDays", 0) >= NEWS_MIN_DAYS:
+        REACT_ARCH.update(arch_news.get("byTypeC") or {})
     if state.get("adjV") != 2:   # weights that were moved by a single miss each go back; the miss stays as one vote
         for sid, kinds_ in ADJ.items():
             for kind, v in kinds_.items():
@@ -3018,7 +3027,9 @@ def run(now=None):
     weight_lessons(weights, lessons, now)
     model["confCap"] = calibrate(forecasts, model, lessons, now)
     model["calibration"] = {str(k): v for k, v in calibration(forecasts).items()}
-    if model.get("tunedOn") != today_il and hour_il >= 6 and hist:   # once a day, replay and adjust
+    # Frozen: the replay has only a few days of archived news to work with, and the record that decides how
+    # far news calls are trusted needs one fixed scoring method. It comes back when the archive is deep enough.
+    if TUNE_ENABLED and model.get("tunedOn") != today_il and hour_il >= 6 and hist:
         new_params, info = tune(dict(PARAMS), hist, events, weights, lessons, now)
         model.update(params=new_params, backtest=info, tunedOn=today_il, tunedAt=iso(now))
     model.setdefault("params", dict(PARAMS))

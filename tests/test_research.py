@@ -90,6 +90,8 @@ def main():
     assert ns["byType"]["analyst"]["opp"] == 1 and ns["byTypeC"]["analyst"]["hit"] == 0 and ns["byTypeC"]["analyst"]["opp"] == 0
     assert ns["byType"]["statement"]["dir"] == 0 and ns["announce"] == {"dir": 2, "hit": 1, "opp": 1, "rate": 50.0}
     assert ns["follow"]["hit"] == 1 and ns["byReader"]["rules"]["n"] == 1 and ns["first"] == "2026-11-10T14:00:00Z"
+    assert ns["followDays"] == 2 and ns["byViaC"]["live"]["dir"] == 2, "evidence is counted in sessions, and old headlines apart"
+    assert research.news_study([dict(evs[0], via="backfill")], book, {"amd": "AMD"})["byViaC"]["backfill"]["hit"] == 1
 
     # one scan's step writes both files and reports what there is
     info = research.step(STOCKS, ev, {"AMD": 2488}, datetime(2026, 12, 12, 19, 0, tzinfo=timezone.utc), lambda t: bars(), get)

@@ -23,7 +23,9 @@ MIN_DAYS_TO_JUDGE = 30           # trading days before any strategy is called be
 MIN_TRADES_TO_JUDGE = 60
 FRESH_MINUTES = {"ILS": 60, "USD": 30}   # a bar newer than this means that market is trading now
 TAX_RATE = 0.25                  # capital gains tax on an individual's real gain from traded securities
-PRIMARY = "follow"               # the account shown first; the others are comparisons
+PRIMARY = "every"                # the account shown first: it acts on every direction the news names, so it
+                                 # always shows what trading the news would have earned. The accounts with a
+                                 # confidence bar stay in cash until news calls have earned that confidence.
 LEDGER_KEEP = 400
 
 # cost assumptions per order (one side): a percentage with a minimum, plus half a spread
@@ -33,11 +35,11 @@ COSTS = {
 }
 
 STRATEGIES = {
-    "follow":    {"name": "עוקב תחזית", "desc": "קונה כשהתחזית היא עלייה בביטחון 55% ומעלה, מוכר כשהיא כבר לא עלייה. 10% מהחשבון לכל מניה.",
+    "follow":    {"name": "רק בביטחון 55%", "desc": "קונה רק כשתחזית לפי חדשות היא עלייה בביטחון 55% ומעלה. הביטחון נקבע לפי הרקורד של תחזיות החדשות, ולכן החשבון נשאר במזומן עד שהן יוכיחו את עצמן.",
                   "min_conf": 55, "size": 0.10, "short": False, "stop": -6.0},
-    "confident": {"name": "רק בביטחון גבוה", "desc": "כמו העוקב, אבל רק בביטחון 62% ומעלה, ו-15% מהחשבון לכל מניה.",
+    "confident": {"name": "רק בביטחון 62%", "desc": "כמו הקודם, אבל רק בביטחון 62% ומעלה, ו-15% מהחשבון לכל מניה.",
                   "min_conf": 62, "size": 0.15, "short": False, "stop": -6.0},
-    "every":     {"name": "כל תחזית כיוון", "desc": "קונה בכל תחזית עלייה שנשענת על חדשות ומוכר בחסר בכל תחזית ירידה (ארה\"ב בלבד), בלי סף ביטחון, 8% לכל פוזיציה. אוסף ראיות: ממנו נמדד אם התחזיות על כל מניה מרוויחות.",
+    "every":     {"name": "כל תחזית חדשות", "desc": "פועל לפי כל כיוון שהחדשות מצביעות עליו: קונה בעלייה ומוכר בחסר בירידה (ארה\"ב בלבד), בלי סף ביטחון, 8% לכל פוזיציה. כך תמיד רואים כמה כסף המסחר לפי החדשות היה מרוויח או מפסיד.",
                   "min_conf": 0, "size": 0.08, "short": True, "stop": -6.0, "evidence": True},
     "longshort": {"name": "קנייה ומכירה בחסר", "desc": "קונה בתחזית עלייה ומוכר בחסר בתחזית ירידה (מניות ארה\"ב בלבד), ביטחון 55% ומעלה, 10% לכל פוזיציה.",
                   "min_conf": 55, "size": 0.10, "short": True, "stop": -6.0},

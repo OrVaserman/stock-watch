@@ -181,7 +181,8 @@ def news_study(events, book, ticker_of):
     is the only part a forecast made after the news can still catch. One story counts once per stock, kind,
     direction and day, however many outlets carried it."""
     cache, seen = {}, set()
-    out = {"byType": {}, "byTypeC": {}, "byReader": {}, "byReaderC": {}, "stories": 0, "first": None}
+    out = {"byType": {}, "byTypeC": {}, "byReader": {}, "byReaderC": {}, "byViaC": {}, "stories": 0, "first": None}
+    follow_days = set()
 
     def series(t):
         if t not in cache:
@@ -226,6 +227,11 @@ def news_study(events, book, ticker_of):
             c1 = move(i, i + 1)
             _tally(out["byTypeC"], kind, d * c1 if d else None, c1)
             _tally(out["byReaderC"], reader, d * c1 if d else None, c1)
+            # old headlines read today are kept apart: the reader may know how those stories ended
+            _tally(out["byViaC"], "backfill" if e.get("via") == "backfill" else "live", d * c1 if d else None, c1)
+            if d:
+                follow_days.add(days[i + 1])
+    out["followDays"] = len(follow_days)       # stocks move together: the evidence is counted in sessions
     for name, key in (("announce", "byType"), ("follow", "byTypeC")):
         hit = sum(v["hit"] for v in out[key].values())
         opp = sum(v["opp"] for v in out[key].values())
