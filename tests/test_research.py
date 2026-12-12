@@ -74,7 +74,7 @@ def main():
     # one scan's step writes both files and reports what there is
     info = research.step(STOCKS, ev, {"AMD": 2488}, datetime(2026, 12, 12, 19, 0, tzinfo=timezone.utc), lambda t: bars(), get)
     assert research.BARS.exists() and research.ARCHIVE.exists()
-    assert info["tickers"] == research.BARS_PER_SCAN and info["events"] == 1 and info["secCompanies"] == 1 and info["stockDays"] == 240
+    assert info["tickers"] == research.BARS_PER_SCAN and info["events"] == 1 and info["secCompanies"] == 1 and info["stockDays"] == 60 * research.BARS_PER_SCAN
     assert "_ids" not in research.load(research.ARCHIVE, {})
     print("research: all checks passed")
 
