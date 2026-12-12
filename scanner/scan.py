@@ -513,7 +513,8 @@ def fetch_bing(query, lang):
         src = e.get("news_source") or e.get("source", {}).get("title", "") or urlparse(real).netloc.replace("www.", "")
         pp = e.get("published_parsed")
         at = datetime(*pp[:6], tzinfo=timezone.utc) if pp else datetime.now(timezone.utc)
-        out.append({"title": e.get("title", "").strip(), "source": src, "url": real, "at": at})
+        out.append({"title": e.get("title", "").strip(), "source": src, "url": real, "at": at,
+                    "summary": sources.strip(e.get("summary", ""))})
     return out
 
 
@@ -530,7 +531,7 @@ def fetch_yahoo(ticker):
         pp = e.get("published_parsed")
         at = datetime(*pp[:6], tzinfo=timezone.utc) if pp else datetime.now(timezone.utc)
         link = e.get("link", "")
-        out.append({"title": e.get("title", "").strip(), "url": link,
+        out.append({"title": e.get("title", "").strip(), "url": link, "summary": sources.strip(e.get("summary", "")),
                     "source": "Yahoo Finance" if "yahoo" in link else urlparse(link).netloc.replace("www.", ""), "at": at})
     return out
 SOURCES = {}     # how each outside source answered in this run, shown on the site
@@ -1095,6 +1096,7 @@ Rules:
 - An item may carry "snippet" (the article's opening lines) and "marketCap" (the company's market value). Use both. Judge weight and size against marketCap: a $50 million contract is 4 for a $1 billion company and 1 for a $200 billion one.
 - kind matters as much as dir. "X shares jump after...", "Why X stock is falling today", "X hits record high": the price already moved, so kind is "move" (dir is the direction of the cause). A price target, a rating, a "should you buy" piece, a prediction: "opinion". A weekly summary or a story from days ago told again: "recap". Only something that newly happened or was newly disclosed is "fact".
 - subject: 2 only when the headline is about this company itself; 1 when it shares the headline with others (a sector story, a list); 0 when it is merely mentioned.
+- A law firm advertising for clients ("investor alert", "class action deadline", "investigation on behalf of shareholders") is not news about the company: relevant false.
 - Never invent facts beyond the headline and the snippet.
 Hebrew style for "he", "why" and "effect":
 - "he" is a headline as an Israeli financial newspaper (Globes, Calcalist, TheMarker) would write it: short, natural
@@ -1116,6 +1118,9 @@ THESIS_SYSTEM = """You write a reasoned investment thesis for one company, for a
 Use the facts supplied (status, price statistics, recent classified headlines, sentiment, forecast track record) together with your general knowledge of the company's business. The supplied facts are newer than your knowledge and override it. Do not invent numbers or events; if the material is thin, say so.
 Reason like an analyst: what the company did recently, what that shows about its direction, what the price already reflects, and what could break the story. Weigh second-order effects (how a deal is financed, when contract revenue arrives, what a rate change does to margins and to credit losses).
 Return only JSON: {"score":<-100..100, overall lean>,"summary":<3-5 sentences>,"bull":[<2-4 specific points>],"bear":[<2-4 specific points>],"watch":[<2-4 concrete things that would change the view>]}"""
+
+
+READ_IDS = set()     # headlines the model read in this run (kept or judged irrelevant)
 
 
 def refine_with_model(candidates, stocks_by_id, allow=None):
@@ -1149,6 +1154,7 @@ def refine_with_model(candidates, stocks_by_id, allow=None):
             except (KeyError, IndexError, TypeError, ValueError):
                 continue
             is_macro = e["stockId"] == "macro"
+            READ_IDS.add(e["id"])
             e.update(classifiedBy="model", norule=False, relevant=bool(item.get("relevant", True)), rule=kind,
                      label=TYPE_LABELS[kind], weight=w, dir=0 if is_macro else d,
                      impact=impact_word(0 if is_macro else d), summary=clip(clean_he(item.get("why") or item.get("reason") or ""), 400),
@@ -1326,8 +1332,9 @@ def cap_text(sid):
 
 def extra_sources(stocks, known, now, book, today, hour, get=None):
     """Sources that are read whole rather than searched, and the ones that need a key: Globes' market feed,
-    company press releases, Finnhub company news, posts on X. A story is new only if no other source brought
-    it (same id as the searched news). Returns (new candidates, ids to remember, state, status per source)."""
+    company press releases, Finnhub company news, posts on X. A headline another source already brought under
+    the same title is not taken again; the same story under another title is grouped with it later, and the
+    score counts a story once. Returns (new candidates, ids to remember, state, status per source)."""
     book = dict(book or {})
     started = book.setdefault("started", {})          # source -> the day it was first read
     out, skip, status = [], [], {}
@@ -2873,6 +2880,7 @@ def run(now=None):
             market_mom[suffix] = round((series[-1] / series[-6] - 1) * 100, 2)
     fund = state.get("fund") or {}
     CAPS.clear()
+    READ_IDS.clear()
     CAPS.update({k: (v["marketCap"], "₪" if str(v.get("currency", "")).upper() in ("ILS", "ILA") else "$")
                  for k, v in fund.items() if isinstance(v, dict) and v.get("marketCap")})
     fund_budget = 4                              # company facts are refreshed once a day, a few per scan
@@ -2931,7 +2939,14 @@ def run(now=None):
                 ai_terms[st["id"]] = dict(got, day=today_il)
     seen = (seen + [e["id"] for e in new_events])[-4000:]   # remember rejected headlines too
     stocks_by_id = {s["id"]: s for s in watch["stocks"]}
+    unread = {e["id"] for e in new_events if e.get("via") in SOURCE_NAMES}
     new_events = refine_with_model(new_events, stocks_by_id)
+    # a headline from a feed read whole that the model did not get to (budget, outage) is not kept on a name
+    # match alone, and is not forgotten either: the next scan brings it again
+    unread -= {e["id"] for e in new_events}
+    unread = {i for i in unread if i not in READ_IDS}
+    if unread:
+        seen = [i for i in seen if i not in unread]
     # headlines stored before the model was available are re-read by it, a batch per scan,
     # so their translation and explanation come from the model too
     if llm_ready() and full and not LLM.get("exhausted") and not LLM.get("badKey"):

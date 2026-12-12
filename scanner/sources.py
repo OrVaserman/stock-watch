@@ -23,6 +23,10 @@ X_API = "https://api.x.com/2"
 X_DAILY_POSTS = 150          # posts read a day at most; at X's price of half a cent a post that is under a dollar
 X_PER_POLL = 5
 X_RETRY_DAYS = 7             # an account X refused is left alone this long (each lookup is billed)
+# law firms advertise for clients in press releases that name a ticker; they are not company news
+AD_RE = re.compile(r"class action|investor alert|shareholder alert|investors? (?:are |is )?(?:encouraged|reminded|urged)|"
+                   r"lead plaintiff|securities fraud|law (?:firm|offices)|on behalf of (?:investors|shareholders)|"
+                   r"investigat(?:es|ion) (?:claims|on behalf)|deadline (?:alert|reminder)|recover (?:your )?losses", re.I)
 EXCHANGE_RE = re.compile(r"\b(?:NASDAQ|NYSE(?:\s+American)?|AMEX)\s*:\s*([A-Z][A-Z.]{0,5})\b", re.I)
 TAG_RE = re.compile(r"<[^>]+>")
 
@@ -76,7 +80,7 @@ def parse_feed(content):
 
 def fetch_feed(feed, get):
     r = call(get, feed["url"])
-    return parse_feed(r.content)
+    return [it for it in parse_feed(r.content) if not AD_RE.search(it["title"])]
 
 
 def call(get, url, **kw):
@@ -95,10 +99,10 @@ def finnhub_news(ticker, token, day_from, day_to, get):
     r = call(get, "https://finnhub.io/api/v1/company-news", headers={"X-Finnhub-Token": token},
              params={"symbol": ticker, "from": day_from, "to": day_to})
     out = []
-    for n in (r.json() or [])[:40]:
-        if n.get("headline") and n.get("datetime"):
-            out.append({"title": strip(n["headline"]), "summary": strip(n.get("summary", ""))[:600], "url": n.get("url", ""),
-                        "source": n.get("source") or "Finnhub", "at": datetime.fromtimestamp(int(n["datetime"]), tz=timezone.utc)})
+    rows = [n for n in (r.json() or []) if isinstance(n, dict) and n.get("headline") and n.get("datetime")]
+    for n in sorted(rows, key=lambda n: n["datetime"], reverse=True)[:40]:      # the newest, whatever order they came in
+        out.append({"title": strip(n["headline"]), "summary": strip(n.get("summary", ""))[:600], "url": n.get("url", ""),
+                    "source": n.get("source") or "Finnhub", "at": datetime.fromtimestamp(int(n["datetime"]), tz=timezone.utc)})
     return out
 
 

@@ -129,6 +129,16 @@ def refusing(url, **kw):
 _, _, _, status = scan.extra_sources(STOCKS, set(), NOW, None, "2026-12-11", 23, refusing)
 assert status["globes"] == {"s": "error", "why": "ConnectionError"} and status["globenewswire"] == {"s": "error", "why": "HTTP 503"}
 
+# law firms advertising for clients name tickers every day: not company news
+ads = rss([("INVESTOR ALERT: Law Firm Reminds Kratos Investors of Class Action Deadline", "Kratos (Nasdaq: KTOS)", NOW, ""),
+           ("Kratos Awarded Navy Contract for Target Drones", "Kratos (Nasdaq: KTOS) said today.", NOW, "")])
+got = sources.fetch_feed(sources.FEEDS[1], lambda url, **kw: R(content=ads))
+assert [it["title"] for it in got] == ["Kratos Awarded Navy Contract for Target Drones"] and got[0]["tickers"] == ["KTOS"]
+# Finnhub: the newest forty, whatever order the answer comes in
+rows = [{"headline": f"AMD story {i}", "summary": "", "source": "s", "url": "", "datetime": 1_800_000_000 + i} for i in range(60)]
+fh = sources.finnhub_news("AMD", "k", "2026-12-10", "2026-12-11", lambda url, **kw: R(data=rows))
+assert len(fh) == 40 and fh[0]["title"] == "AMD story 59" and fh[-1]["title"] == "AMD story 20"
+
 # ---- Finnhub and X, with keys -------------------------------------------------
 os.environ["FINNHUB_API_KEY"] = "fh-secret"
 os.environ["X_BEARER_TOKEN"] = "x-secret"

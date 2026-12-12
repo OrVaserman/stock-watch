@@ -96,6 +96,27 @@ n_events = len(res["updates"])
 res, msg = scan.run(day1 + timedelta(minutes=30))
 assert len(res["updates"]) == n_events and n1(res) == n_traded
 
+# a feed read whole: a name match no rule recognises is not kept while the model is away, and is offered again;
+# one a rule recognises is kept like any searched headline; a backlog id handed over is remembered
+t35 = day1 + timedelta(minutes=35)
+amd = next(x for x in json.loads(scan.WATCH.read_text(encoding="utf-8"))["stocks"] if x["id"] == "amd")
+def feed_items(*a, **k):
+    mk = lambda title: scan.build_event(amd, {"title": title, "summary": "", "source": "GlobeNewswire", "url": "", "at": t35},
+                                        scan.event_id("amd", title), "", "globenewswire", t35, scan.COMPANY_RULES, ["amd"], 0.9)
+    return ([mk("AMD to present at an investor conference in January"), mk("AMD awarded contract worth $900 million by cloud provider")],
+            ["backlog-id"], {"status": {"globenewswire": {"s": "ok", "items": 2, "new": 2}}}, {"globenewswire": {"s": "ok", "items": 2, "new": 2}})
+scan.run(day1 + timedelta(minutes=32))            # the feeds are read on the wide scans: every third one
+scan.extra_sources = feed_items
+res, msg = scan.run(t35)
+got = [e for e in res["updates"] if e.get("via") == "globenewswire"]
+assert [e["rule"] for e in got] == ["contract"] and all("snippet" not in e for e in res["updates"]), got
+saved = json.loads(scan.STATE.read_text(encoding="utf-8"))
+assert "backlog-id" in saved["seen"] and got[0]["id"] in saved["seen"]
+assert scan.event_id("amd", "AMD to present at an investor conference in January") not in saved["seen"], "unread: the next scan retries it"
+assert res["meta"]["sources"]["more"]["globenewswire"]["new"] == 2 and saved["more"]["status"]["globenewswire"]["s"] == "ok"
+n_events = len(res["updates"])
+scan.extra_sources = lambda *a, **k: ([], [], {}, {})
+
 # day 2: ANT rose 2%, so yesterday's "up" forecast is correct
 scan.fetch_prices = fake_prices(105.9, 108.2, day2)
 scan.fetch_news = lambda q, lang: []
