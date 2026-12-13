@@ -208,24 +208,38 @@ def judged(calls, r):
     return np.where(calls == 0, r > UP, np.where(calls == 1, r < -UP, np.abs(r) <= FLAT))
 
 
+FAST_DECAY = 0.85                # the live habit's recent-swing part (scan.base_rates): how fast it forgets
+FAST_SHARE = 0.5                 # and its share of the call
+
+
+def _phi(x):
+    return 0.5 * (1 + math.erf(x / math.sqrt(2)))
+
+
+def habit_one(w):
+    """The live habit call from a stock's past daily moves (percent, oldest first, at least 40): half what
+    it did most often, half what a stock swinging as it has in the last few sessions usually does.
+    0 up, 1 down, 2 within range."""
+    w = np.asarray(w, dtype=float)[-HABIT_DAYS:]
+    n = len(w)
+    u, d, f = np.mean(w > UP), np.mean(w < -UP), np.mean(np.abs(w) <= FLAT)
+    sq = w * w
+    var = FAST_DECAY ** n * sq.mean() + float(((1 - FAST_DECAY) * FAST_DECAY ** np.arange(n - 1, -1, -1)) @ sq)
+    s = max(math.sqrt(var), 0.25)
+    move, still = 1 - _phi(0.5 / s), 2 * _phi(1.5 / s) - 1
+    u, d, f = ((1 - FAST_SHARE) * a + FAST_SHARE * b for a, b in ((u, move), (d, move), (f, still)))
+    lean, rate = (0, u) if u >= d else (1, d)
+    return lean if rate >= f + 0.05 else 2
+
+
 def habit_calls(data):
-    """The live rule the model has to beat: what each stock did most often in its last 60 sessions, a
-    direction only when it is clearly more common than staying in range."""
+    """The live rule the model has to beat: each stock's habit call from its last 60 sessions (habit_one)."""
     out = np.full(len(data["r"]), 2)
     for k in range(len(data["names"])):
         idx = np.where(data["tk"] == k)[0]
         r = data["r"][idx]
-        up = np.concatenate([[0], np.cumsum(r > UP)])
-        dn = np.concatenate([[0], np.cumsum(r < -UP)])
-        fl = np.concatenate([[0], np.cumsum(np.abs(r) <= FLAT)])
-        for j in range(len(idx)):
-            lo = max(0, j - HABIT_DAYS)
-            n = j - lo
-            if n < 40:
-                continue
-            u, d, f = (up[j] - up[lo]) / n, (dn[j] - dn[lo]) / n, (fl[j] - fl[lo]) / n
-            lean, rate = (0, u) if u >= d else (1, d)
-            out[idx[j]] = lean if rate >= f + 0.05 else 2
+        for j in range(40, len(idx)):
+            out[idx[j]] = habit_one(r[max(0, j - HABIT_DAYS):j])
     return out
 
 
@@ -403,7 +417,8 @@ def filing_study(bars, sec, seed=11):
                 if i not in ev or FILING_PRIORITY.index(kind) < FILING_PRIORITY.index(ev[i]):
                     ev[i] = kind
         for i, kind in ev.items():
-            rows[kind].append((t, r[i], adj[i], adj[i + 1]))
+            hc = habit_one(r[max(1, i - HABIT_DAYS):i]) if i >= 41 else None
+            rows[kind].append((t, r[i], adj[i], adj[i + 1], hc))
         ordinary += [r[i] for i in range(VOL_SPAN + 2, len(days) - 1) if i not in ev and i - 1 not in ev and abs(r[i]) <= BAD_MOVE]
     if len(ordinary) < 500:
         return None
@@ -429,4 +444,21 @@ def filing_study(bars, sec, seed=11):
                               "flatLow": flo, "flatHigh": fhi, "up": pct(r > UP), "down": pct(r < -UP),
                               "medianAbs": round(float(np.median(np.abs(r))), 2), "adj": round(float(a.mean()), 2),
                               "adjLow": alo, "adjHigh": ahi, "nextSame": pct(cont > 0)}
+        # The fast lesson of a kind of filing: calling its more common direction on the session that reacts,
+        # against the live habit on the very same sessions. Kept with its interval, and with the worst result
+        # left when any one company is taken out, so that one stock cannot make a rule for all.
+        hab = [g for g in got if g[4] is not None]
+        if len(hab) >= 15:
+            hr = np.array([g[1] for g in hab])
+            lean = "up" if np.mean(hr > UP) >= np.mean(hr < -UP) else "down"
+            ok = (hr > UP) if lean == "up" else (hr < -UP)
+            hok = judged(np.array([g[4] for g in hab]), hr)
+            gain = ok.astype(float) - hok.astype(float)
+            glo, ghi = span(gain, lambda v: 100 * np.mean(v))
+            names = sorted({g[0] for g in hab})
+            drop = [100 * float(np.mean([x for g, x in zip(hab, gain) if g[0] != nm])) for nm in names
+                    if any(g[0] != nm for g in hab)] if len(names) > 1 else []
+            out["kinds"][kind].update(lean=lean, leanHit=pct(ok), habitHit=pct(hok), gain=round(100 * float(gain.mean()), 1),
+                                      gainLow=glo, gainHigh=ghi, gainDropOne=round(min(drop), 1) if drop else None,
+                                      judged=len(hab))
     return out

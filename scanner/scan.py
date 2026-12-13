@@ -1949,7 +1949,7 @@ def digest(stocks_out, events, now):
                    + (f" {pct(s['changePct'])} היום" if "changePct" in s else "")
                    + f" · {DIR_HE[fc['dir']]} ({fc['confidence']}%)"
                    + ((" · לפי הרגל המניה, החדשות נבדקות ברקע" if fc.get("newsDir") else " · לפי הרגל המניה, בלי חדשות")
-                      if fc.get("basis") == "base" else ""))
+                      if fc.get("basis") == "base" else " · לפי סוג הדיווח הרשמי" if fc.get("basis") == "filing" else ""))
     out.append(f"\n<i>{len(since)} כותרות חדשות ב-5 השעות האחרונות</i>")
     return "\n".join(out)
 
@@ -1971,7 +1971,7 @@ def post_mortems(forecasts, events, stocks_by_id, lessons, now, budget=2):
         if f.get("resolvedAt") != iso(now) or f.get("outcome") != "wrong" or f["dir"] == "flat":
             continue
         if (int(f.get("horizonDays") or 1) != 1 or (f.get("confidence") or 0) < 58 or not f.get("priceAt")
-                or f.get("basis") == "base"):
+                or f.get("basis") in ("base", "filing")):
             continue
         chg = (f["priceAfter"] / f["priceAt"] - 1) * 100
         if abs(chg) < 2:
@@ -2088,7 +2088,7 @@ def calibration(forecasts):
     bins = {}
     for f in forecasts:
         if (f.get("outcome") and f["dir"] != "flat" and int(f.get("horizonDays") or 1) == 1 and "score" in f
-                and f.get("basis") != "base"):
+                and f.get("basis") not in ("base", "filing")):
             b = bins.setdefault(score_bin(f["score"]), [0, 0])
             b[0] += 1
             b[1] += f["outcome"] == "correct"
@@ -2097,6 +2097,8 @@ def calibration(forecasts):
 
 BASE_DAYS = 60            # sessions a stock's own usual behaviour is read from
 BASE_MARGIN = 0.05        # a direction must be this much more common than "stays in range" to be called
+FAST_DECAY = 0.85          # how fast the recent-swing part of the habit forgets a day (about a week)
+FAST_SHARE = 0.5           # its share of the habit call; tested from 0.3 to 0.7, all better than none
 BASE_MIN = 40             # sessions the habit is read from the stock's own days alone
 YOUNG_MIN = 10            # a new listing: from this many sessions, its days blended with its daily swing
 
@@ -2112,7 +2114,22 @@ def base_rates(closes):
     up, down, flat = (sum(c > 0.5 for c in chg) / n, sum(c < -0.5 for c in chg) / n,
                       sum(abs(c) <= 1.5 for c in chg) / n)
     if n >= BASE_MIN:
-        return {"n": n, "up": up, "down": down, "flat": flat}
+        out = {"n": n, "up": up, "down": down, "flat": flat}
+        # The fast part: the last few sessions' swing, weighted so that a day counts less each day after it
+        # (a news shock shows up in it the next morning, not weeks later). Half the call comes from it, half
+        # from the 60-session counts. Tested on five years of bars (Mar 2023 to Dec 2026, about 31,700 calls):
+        # right 59.4% of the time against 58.9% for the counts alone, better in every year, and on the
+        # watched stocks 49.6% against 48.5%.
+        usual = math.sqrt(sum(c * c for c in chg) / n)
+        var = usual * usual
+        for c in chg:
+            var = FAST_DECAY * var + (1 - FAST_DECAY) * c * c
+        now_swing = max(math.sqrt(var), 0.25)
+        move, still = 1 - _phi(0.5 / now_swing), 2 * _phi(1.5 / now_swing) - 1
+        mix = lambda own, model: (1 - FAST_SHARE) * own + FAST_SHARE * model
+        out["fast"] = {"up": mix(up, move), "down": mix(down, move), "flat": mix(flat, still),
+                       "swing": round(now_swing, 1), "usual": round(usual, 1)}
+        return out
     # A newly listed stock (Anthropic in its first weeks): its few sessions are blended with what a stock of
     # its daily swing usually does, the missing sessions taking the swing's share. Tested on five years of bars:
     # read from only 10-20 sessions this way, the call is right as often as the full 60-session habit, while
@@ -2126,15 +2143,20 @@ def base_rates(closes):
             "young": True, "swing": round(swing, 1)}
 
 
-# How often a habit call has actually been right, by the habit's own rate (5-point bins). Measured on five
-# years of daily prices of the watched stocks and their peers (Mar 2023 to Dec 2026, about 32,000 calls,
-# each read from the 60 sessions before it). "No direction" is right about as often as the habit says.
-# "Up" or "down" is not: a stock that rose on most recent days keeps moving, but as often against its
-# streak as with it, so a stronger streak is no surer a call.
+# How often a habit call has actually been right, by the rate it was called at (5-point bins). Measured on
+# five years of daily prices of the watched stocks and their peers (Mar 2023 to Dec 2026, about 31,700 calls),
+# each read from the 60 sessions before it, half counts and half recent swing as in base_rates. "No
+# direction" is right about as often as the rate says. "Up" or "down" is not: a stock that rose on most
+# recent days keeps moving, but as often against its streak as with it, so a stronger streak is no surer.
 HABIT_HIT = {
-    "move": {40: 41, 45: 45, 50: 47, 55: 43, 60: 37},
-    "flat": {40: 42, 45: 46, 50: 53, 55: 58, 60: 60, 65: 64, 70: 67, 75: 72, 80: 79, 85: 84, 90: 88, 95: 87},
+    "move": {40: 43, 45: 47, 50: 43},
+    "flat": {35: 40, 40: 46, 45: 51, 50: 55, 55: 60, 60: 64, 65: 67, 70: 70, 75: 76, 80: 82, 85: 84, 90: 88, 95: 88},
 }
+
+
+def call_rates(base):
+    """The rates a habit call is made from: the fast blend when there is one, the counts otherwise."""
+    return (base or {}).get("fast") or base
 
 
 def habit_confidence(kind, rate):
@@ -2164,7 +2186,7 @@ def news_dir(f):
     """The direction the news score named in this recorded call, whether or not it became the official call."""
     if "newsDir" in f:
         return f["newsDir"]
-    return f["dir"] if f.get("basis", "news") != "base" and f["dir"] != "flat" else None
+    return f["dir"] if f.get("basis", "news") not in ("base", "filing") and f["dir"] != "flat" else None
 
 
 def news_ok(f):
@@ -2184,8 +2206,20 @@ def news_trust(forecasts):
     return (NEWS_PRIOR * NEWS_P0 + k) / (NEWS_PRIOR + n)
 
 
+def fast_words(base, direction):
+    """One sentence when the recent swing changed the habit call: the counts alone would have said otherwise."""
+    fast = base["fast"]
+    lean = max(("up", "down"), key=lambda d: base[d])
+    by_counts = lean if base[lean] >= base["flat"] + BASE_MARGIN else "flat"
+    if by_counts == direction:
+        return ""
+    more = fast["swing"] > fast["usual"]
+    return (f" בימים האחרונים המניה זזה בכ-{fast['swing']}% ביום, {'יותר' if more else 'פחות'} מהרגיל שלה "
+            f"(כ-{fast['usual']}%), ולכן ההערכה {'מצפה לתזוזה' if direction != 'flat' else 'נוטה להישארות בטווח'}.")
+
+
 def make_forecast(score, reasons, accuracy, now, cap=None, earnings_in=None, base=None, trust=None, record=None,
-                  event=None):
+                  event=None, filing=None):
     thr = PARAMS["threshold"]
     direction = "up" if score > thr else "down" if score < -thr else "flat"
     said = direction if direction != "flat" else None          # what the news score says, kept for grading
@@ -2194,9 +2228,10 @@ def make_forecast(score, reasons, accuracy, now, cap=None, earnings_in=None, bas
         # The news has to earn the call. If the stock's own habit is right more often than news calls have
         # been, the habit makes the official call and the news call is only graded in the background.
         # the call the habit would make, and how often such a call has been right
-        move = max(("up", "down"), key=lambda d: base[d])
-        lean, earned = ((move, habit_confidence("move", base[move])) if base[move] >= base["flat"] + BASE_MARGIN
-                        else ("flat", habit_confidence("flat", base["flat"])))
+        rt = call_rates(base)
+        move = max(("up", "down"), key=lambda d: rt[d])
+        lean, earned = ((move, habit_confidence("move", rt[move])) if rt[move] >= rt["flat"] + BASE_MARGIN
+                        else ("flat", habit_confidence("flat", rt["flat"])))
         if earned / 100 > trust and lean != said:
             k, n = record or (0, 0)
             reasons = list(reasons) + [f"החדשות מצביעות על {'עלייה' if said == 'up' else 'ירידה'}, אבל תחזיות לפי חדשות "
@@ -2207,9 +2242,10 @@ def make_forecast(score, reasons, accuracy, now, cap=None, earnings_in=None, bas
     if direction == "flat" and base:
         # no news signal: say what this stock most often does, at the rate it actually does it. For a stock
         # whose ordinary day is bigger than the "no direction" band, "no direction" is the least likely call.
-        lean = max(("up", "down"), key=lambda d: base[d])
-        if base[lean] >= base["flat"] + BASE_MARGIN:
-            direction, basis, conf = lean, "base", habit_confidence("move", base[lean])
+        rt = call_rates(base)
+        lean = max(("up", "down"), key=lambda d: rt[d])
+        if rt[lean] >= rt["flat"] + BASE_MARGIN:
+            direction, basis, conf = lean, "base", habit_confidence("move", rt[lean])
             if base.get("young"):
                 base_text = (f"אין אות חדשותי חזק. לפי ההתנהגות הרגילה של המניה: {_habit_words(base)}"
                              f"{'עלייה' if lean == 'up' else 'ירידה'} של יותר מחצי אחוז צפויה בכ-{round(100 * base[lean])}% "
@@ -2219,17 +2255,27 @@ def make_forecast(score, reasons, accuracy, now, cap=None, earnings_in=None, bas
                              f"{'עלתה' if lean == 'up' else 'ירדה'} ביותר מחצי אחוז ב-{round(100 * base[lean])}% מהימים, "
                              f"ונשארה בטווח של אחוז וחצי רק ב-{round(100 * base['flat'])}%.")
         else:
-            basis, conf = "base", habit_confidence("flat", base["flat"])
+            basis, conf = "base", habit_confidence("flat", rt["flat"])
             if base.get("young"):
                 base_text = (f"{_habit_words(base)}הישארות בטווח של אחוז וחצי צפויה בכ-{round(100 * base['flat'])}% "
                              f"מהימים.")
             else:
                 base_text = (f"{_habit_words(base)}המניה נשארה בטווח של אחוז וחצי ב-{round(100 * base['flat'])}% "
                              f"מהימים.")
+    if basis == "base" and base_text and base.get("fast"):
+        base_text += fast_words(base, direction)
+    if filing and basis != "news" and not event:
+        # A fresh filing of a kind that has beaten the habit on years of filings makes the call for the session
+        # that reacts to it, at the rate it was right then.
+        direction, basis = filing["lean"], "filing"
+        conf = max(40, min(65, filing["leanHit"]))
+        base_text = (f"היום המניה מגיבה ל{FILING_WORDS.get(filing['kind'], 'דיווח רשמי')}. ב-{filing['judged']} ימים כאלה "
+                     f"במניות האמריקאיות שברשימה היא {'עלתה' if direction == 'up' else 'ירדה'} ביותר מחצי אחוז ב-"
+                     f"{round(filing['leanHit'])}% מהמקרים, מול {round(filing['habitHit'])}% פגיעה של ההרגל באותם ימים.")
     if event and direction == "flat":
         # The session that reacts to results almost never stays in range (measured on years of filings), so
         # "no direction" is the one call that is nearly sure to be wrong. Which way is a coin flip: say so.
-        direction = max(("up", "down"), key=lambda d: base[d]) if base else "up"
+        direction = max(("up", "down"), key=lambda d: call_rates(base)[d]) if base else "up"
         basis, conf = "base", 50
         base_text = (f"היום המניה מגיבה לדוחות. ב-{event['n']} ימים כאלה במניות האמריקאיות שברשימה היא נשארה בטווח של "
                      f"אחוז וחצי רק ב-{event['flat']}% מהם (ביום רגיל בערך פי שבעה), ולכן \"ללא כיוון\" אינה תחזית סבירה. "
@@ -2283,7 +2329,7 @@ def resolve_forecasts(forecasts, prices, now, weights, bars=None):
 
 def accuracy_for(forecasts, stock_id):
     done = [f for f in forecasts if f["stockId"] == stock_id and f.get("outcome") and f["dir"] != "flat"
-            and int(f.get("horizonDays") or 1) == 1 and f.get("basis") != "base"]
+            and int(f.get("horizonDays") or 1) == 1 and f.get("basis") not in ("base", "filing")]
     return sum(f["outcome"] == "correct" for f in done) / len(done) if len(done) >= 10 else None
 
 
@@ -2372,7 +2418,7 @@ def weight_lessons(weights, lessons, now):
 def calibrate(forecasts, model, lessons, now):
     """If confident calls are right less often than hesitant ones, stop sounding confident."""
     done = [f for f in forecasts if f.get("outcome") and f["dir"] != "flat" and int(f.get("horizonDays") or 1) == 1
-            and f.get("basis") != "base"]
+            and f.get("basis") not in ("base", "filing")]
     hi = [f for f in done if f.get("confidence", 0) >= 55]
     lo = [f for f in done if f.get("confidence", 0) < 55]
     if len(hi) < 10 or len(lo) < 5:
@@ -2656,7 +2702,10 @@ def filing_lines(study):
     if not e or not o:
         return []
     return [f"• דיווחים רשמיים: ב-{e['n']} ימי תגובה לדוחות המניה נשארה בטווח של אחוז וחצי רק ב-{e['flat']}% מהם, מול "
-            f"{o['flat']}% ביום רגיל. הכיוון היה הטלת מטבע, וביום שאחרי לא היה המשך ({e['nextSame']}%)"]
+            f"{o['flat']}% ביום רגיל. הכיוון היה הטלת מטבע, וביום שאחרי לא היה המשך ({e['nextSame']}%)"] + [
+        f"• {FILING_WORDS.get(k, k)}: ב-{v['judged']} ימי תגובה המניה {'עלתה' if v['lean'] == 'up' else 'ירדה'} ב-"
+        f"{v['leanHit']}% מהם, מול {v['habitHit']}% להרגל (טווח הרווח {v['gainLow']} עד {v['gainHigh']} נקודות). "
+        f"מעכשיו דיווח כזה קובע את התחזית ליום התגובה" for k, v in filing_rules(study).items()]
 
 
 def news_lines(research_info):
@@ -2847,6 +2896,34 @@ def earnings_rule(study):
     return e if e and o and e["n"] >= 40 and e["flatHigh"] < 0.5 * o["flat"] else None
 
 
+FILING_RULE_MIN = 30      # judged cases of a kind of filing before it may make a call
+FILING_WORDS = {"agreement": "הסכם מהותי (סעיף 1.01 בדיווח 8-K)", "offering": "תשקיף להנפקת מניות",
+                "management": "שינוי בהנהלה", "other8k": "דיווח 8-K אחר", "report": "דוח רבעוני או שנתי"}
+
+
+def filing_rules(study):
+    """The kinds of US filing whose session-after direction beat the live habit on years of filings: enough
+    cases, the 90% interval of the gain above zero, and still a gain with any one company left out. Results
+    filings have their own rule. Re-measured every night, so a kind joins or leaves as the cases add up."""
+    kinds = ((study or {}).get("filings") or {}).get("kinds") or {}
+    return {k: v for k, v in kinds.items() if k != "earnings" and v.get("lean") and v.get("judged", 0) >= FILING_RULE_MIN
+            and v.get("gainLow", -1) > 0 and (v.get("gainDropOne") or -1) > 0}
+
+
+def fresh_filing(events, sid, now, rules):
+    """A filing of a measured kind that this stock made since the last session, or None."""
+    for e in events:
+        if e["stockId"] != sid or not (e.get("source") or "").startswith("SEC ") \
+                or not 0 <= (now - parse_iso(e["at"])).total_seconds() < 20 * 3600:
+            continue
+        form = e["source"][4:]
+        items = (e.get("title") or "").split("items ")[-1] if form == "8-K" else ""
+        kind = fmodel.filing_kind(form, items)
+        if kind in rules:
+            return dict(rules[kind], kind=kind)
+    return None
+
+
 def reacting_to_results(events, sid, now):
     """Has this company filed its results (8-K item 2.02) since the last session? Then the coming session is
     the one that reacts to them."""
@@ -2921,6 +2998,7 @@ def run(now=None):
     PARAMS.update({k: v for k, v in (model.get("params") or {}).items() if k in DEFAULT_PARAMS})
     conf_cap = model.get("confCap")
     earn_rule = earnings_rule(state.get("study"))
+    file_rules = filing_rules(state.get("study"))
     trust_record = news_record(state.get("forecasts", []))
     trust = news_trust(state.get("forecasts", []))
     hist = []
@@ -3266,7 +3344,8 @@ def run(now=None):
                            f"פחות ממחצית מתחזיות הכיוון על המניה פגעו ({round(acc_st * 100)}%).",
                            "עד שהרקורד ישתפר, תחזיות על המניה הזאת מוצגות בביטחון של 45% לכל היותר.", st["id"], sig=2, cat="calibration")
             fc = make_forecast(score, reasons, acc_st, now, conf_cap, e_in, habit_rates, trust, trust_record,
-                               earn_rule if earn_rule and reacting_to_results(events, st["id"], now) else None)
+                               earn_rule if earn_rule and reacting_to_results(events, st["id"], now) else None,
+                               fresh_filing(events, st["id"], now, file_rules) if file_rules else None)
             out["forecast"] = fc
             old_fc = prev.get(st["id"], {}).get("forecast") or {}
             old_dir = old_fc.get("dir")

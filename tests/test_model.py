@@ -135,6 +135,7 @@ def test_filings():
     e, o = f["kinds"]["earnings"], f["ordinary"]
     assert e["n"] == 3 * 43 and e["stocks"] == 3 and e["flat"] == 0.0 and e["medianAbs"] == 7.0 and 40 < e["up"] < 60, e
     assert o["flat"] > 80 and "management" not in f["kinds"], "too few cases of a kind are not reported"
+    assert e["judged"] > 100 and e["habitHit"] < 15 and e["gain"] > 25 and e["gainLow"] > 0, e   # the habit says "in range"
     assert model.filing_kind("8-K", "1.01, 9.01") == "agreement" and model.filing_kind("424B5", "") == "offering"
     assert model.filing_kind("4", "") is None and model.filing_study(bars, {}) is None
     print("model: filing checks passed")

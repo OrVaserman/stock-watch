@@ -694,8 +694,44 @@ calm = scan.base_rates(series([0.3, -0.2, 0.4, -0.6, 0.1, 0.8] * 10))
 assert jumpy["n"] == 60 and jumpy["up"] > jumpy["flat"] + 0.05 and calm["flat"] > 0.9
 scan.YOUNG_MIN = 10
 # the habit's confidence is its measured hit rate: a long streak up is no surer, a quiet stock is surer
-assert scan.habit_confidence("move", 0.58) == 43 and scan.habit_confidence("move", 0.75) == 37
-assert scan.habit_confidence("flat", 0.82) == 79 and scan.habit_confidence("flat", 0.30) == 42
+assert scan.habit_confidence("move", 0.58) == 43 and scan.habit_confidence("move", 0.75) == 43
+assert scan.habit_confidence("move", 0.47) == 47
+assert scan.habit_confidence("flat", 0.82) == 82 and scan.habit_confidence("flat", 0.30) == 40
+# the fast part: a quiet stock that has started to swing hard in the last few sessions is expected to move,
+# though its 60-session counts still say "stays in range" (and the other way round)
+woke = scan.base_rates(series(([1.8, -0.3, 2.0, 0.4, -0.6] * 11)[:54] + [6.0, -5.5, 7.0, -6.2, 5.8, 6.5]))
+assert woke["up"] < woke["flat"] + 0.05 and woke["fast"]["up"] >= woke["fast"]["flat"] + 0.05, woke
+fw = scan.make_forecast(0.2, [], None, datetime(2026, 12, 14, 7, 0, tzinfo=timezone.utc), base=woke, trust=0.43)
+assert fw["basis"] == "base" and fw["dir"] in ("up", "down") and "יותר מהרגיל שלה" in fw["reason"], fw
+calmed = scan.base_rates(series([3.0, -2.5, 2.2, 4.0, -3.0] * 11 + [0.1, -0.2, 0.1, 0.2, -0.1] * 2))
+fc_ = scan.make_forecast(0.2, [], None, datetime(2026, 12, 14, 7, 0, tzinfo=timezone.utc), base=calmed, trust=0.43)
+assert calmed["fast"]["swing"] < calmed["fast"]["usual"] and fc_["dir"] == "flat" and "פחות מהרגיל" in fc_["reason"], (calmed, fc_)
+assert "fast" not in scan.base_rates(series([0.2] * 20)), "a young listing keeps its own blend"
+# a kind of filing that beat the habit on years of filings calls the session that reacts to it; one that did
+# not, or rested on too few cases, does not
+study_f = {"filings": {"kinds": {
+    "agreement": {"judged": 36, "lean": "up", "leanHit": 58.3, "habitHit": 36.1, "gain": 22.2, "gainLow": 2.6,
+                  "gainHigh": 41.7, "gainDropOne": 17.6},
+    "offering": {"judged": 19, "lean": "down", "leanHit": 57.9, "habitHit": 42.1, "gain": 15.8, "gainLow": -10.5,
+                 "gainHigh": 42.1, "gainDropOne": 10.0},
+    "management": {"judged": 48, "lean": "down", "leanHit": 47.9, "habitHit": 62.5, "gain": -14.6, "gainLow": -31.2,
+                   "gainHigh": 2.1, "gainDropOne": -18.2},
+    "earnings": {"judged": 89, "lean": "up", "leanHit": 49.4, "habitHit": 24.7, "gain": 24.7, "gainLow": 12.4,
+                 "gainHigh": 37.1, "gainDropOne": 20.3}}}}
+rules_f = scan.filing_rules(study_f)
+assert list(rules_f) == ["agreement"], rules_f
+t_f = datetime(2026, 12, 14, 13, 0, tzinfo=timezone.utc)
+ev_f = [{"stockId": "kt", "source": "SEC 8-K", "title": "Kratos 8-K: items 1.01, 9.01", "at": "2026-12-13T21:30:00Z"},
+        {"stockId": "am", "source": "SEC 8-K", "title": "AMD 8-K: items 5.02", "at": "2026-12-13T21:30:00Z"},
+        {"stockId": "ol", "source": "SEC 8-K", "title": "Old 8-K: items 1.01", "at": "2026-12-11T21:30:00Z"}]
+got_f = scan.fresh_filing(ev_f, "kt", t_f, rules_f)
+assert got_f and got_f["kind"] == "agreement", got_f
+assert scan.fresh_filing(ev_f, "am", t_f, rules_f) is None and scan.fresh_filing(ev_f, "ol", t_f, rules_f) is None
+ff = scan.make_forecast(0.2, [], None, t_f, base=calm, trust=0.43, filing=got_f)
+assert ff["dir"] == "up" and ff["basis"] == "filing" and ff["confidence"] == 58 and "הסכם מהותי" in ff["reason"], ff
+assert scan.news_dir(dict(ff, outcome="correct")) is None or "newsDir" in ff, "a filing call is not graded as news"
+assert any("הסכם מהותי" in x for x in scan.filing_lines(dict(study_f, filings=dict(study_f["filings"], ordinary={"flat": 41.3},
+                                                                                     kinds=dict(study_f["filings"]["kinds"], earnings=dict(study_f["filings"]["kinds"]["earnings"], n=91, flat=5.5, nextSame=50.5))))))
 assert scan.base_rates(series([1.0] * 8)) is None, "too little history to speak of a habit"
 # a new listing: its few sessions are blended with what a stock of its daily swing usually does
 young_jumpy = scan.base_rates(series([6.0, -5.0, 4.5, -7.0, 5.5, 3.0, -4.0, 6.5] * 2))
