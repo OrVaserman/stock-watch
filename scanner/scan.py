@@ -10,6 +10,7 @@ import html
 import json
 import math
 import os
+import random
 import re
 import time
 from datetime import datetime, timedelta, timezone
@@ -2524,18 +2525,45 @@ def handle_commands(watch, state):
 # Daily goal: get measurably better. Each night the scanner takes a snapshot of how well it is doing
 # against naive rules that need no news at all, so "better" means beating them, not just a number.
 
-KPI_WINDOW = 40          # latest judged next-day calls the daily score is taken over
+KPI_SESSIONS = 20        # the daily score is taken over the judged next-day calls of the latest sessions this many
+KPI_BOOT = 400           # resamples of whole sessions for the interval around the edge
 
 
 def _correct(direction, chg):
     return chg > 0.5 if direction == "up" else chg < -0.5 if direction == "down" else abs(chg) <= 1.5
 
 
+def _edge_interval(done, chg, snap, now):
+    """A 90% interval around the bot's edge over the best simple rule, from resampling whole sessions: calls
+    made the same day move together, so twelve calls on one day are closer to one case than to twelve."""
+    rule = next(k for k in ("baseUp", "baseFlat", "baseMom") if snap.get(k) == snap["best"])
+    by = {}
+    for f, c in zip(done, chg):
+        if rule == "baseMom" and f.get("chg") is None:
+            continue
+        base = _correct("up" if rule == "baseUp" else "flat" if rule == "baseFlat" else
+                        ("up" if f["chg"] > 0 else "down"), c)
+        by.setdefault(f.get("targetDate") or f["at"][:10], []).append((f["outcome"] == "correct") - bool(base))
+    days = list(by.values())
+    if len(days) < 2:
+        return None, None
+    rnd = random.Random(snap["date"])
+    edges = []
+    for _ in range(KPI_BOOT):
+        pick = [x for _ in days for x in rnd.choice(days)]
+        edges.append(100 * sum(pick) / len(pick))
+    edges.sort()
+    return round(edges[int(0.05 * KPI_BOOT)]), round(edges[int(0.95 * KPI_BOOT) - 1])
+
+
 def kpi_snapshot(forecasts, search, paper_sum, lessons, model, now):
     done = sorted([f for f in forecasts if f.get("outcome") and int(f.get("horizonDays") or 1) == 1
-                   and f.get("priceAfter") and f.get("priceAt")], key=lambda f: f["at"])[-KPI_WINDOW:]
+                   and f.get("priceAfter") and f.get("priceAt")], key=lambda f: f["at"])
+    day = lambda f: f.get("targetDate") or f["at"][:10]
+    keep = set(sorted({day(f) for f in done})[-KPI_SESSIONS:])
+    done = [f for f in done if day(f) in keep]
     n = len(done)
-    snap = {"date": now.astimezone(IL).date().isoformat(), "n": n}
+    snap = {"date": now.astimezone(IL).date().isoformat(), "n": n, "sessions": len(keep)}
     if n:
         chg = [(f["priceAfter"] / f["priceAt"] - 1) * 100 for f in done]
         snap["hit"] = round(100 * sum(f["outcome"] == "correct" for f in done) / n)
@@ -2546,6 +2574,7 @@ def kpi_snapshot(forecasts, search, paper_sum, lessons, model, now):
             snap["baseMom"] = round(100 * sum(_correct("up" if f["chg"] > 0 else "down", c) for f, c in mom) / len(mom))
         snap["best"] = max(v for k, v in snap.items() if k.startswith("base"))
         snap["edge"] = snap["hit"] - snap["best"]
+        snap["edgeLow"], snap["edgeHigh"] = _edge_interval(done, chg, snap, now)
         news = [(f, c) for f, c in zip(done, chg) if news_dir(f)]
         snap["newsN"] = len(news)
         if news:                               # does reading the news add anything? the same calls, always "up"
@@ -2588,6 +2617,9 @@ def focus_for(snap):
     if snap.get("newsN", 0) >= 10 and snap.get("newsEdge", 0) < 0:
         return (f"שהתחזיות מחדשות יעקפו את \"תמיד עלייה\" על אותם ימים (עכשיו {snap['newsHit']}% מול "
                 f"{snap['newsUp']}%): לבדוק איזה סוג ידיעה מוביל לטעויות")
+    if snap.get("edgeLow") is not None and snap["edgeLow"] <= 0 <= snap["edgeHigh"] and snap.get("edge", 0) >= -5:
+        return (f"לאסוף עוד ימי מסחר: על {snap.get('sessions')} ימים אי אפשר עדיין להבדיל בין הבוט לכלל הנאיבי "
+                f"(הפער בין {snap['edgeLow']} ל-{snap['edgeHigh']} נקודות)")
     if snap.get("edge", 0) < -5:
         return f"לעבור את הכלל הנאיבי הטוב ביותר ({snap['best']}% פגיעה) בכלל התחזיות"
     if snap.get("calGap", 0) > 10:
@@ -2650,13 +2682,18 @@ def improvement_report(kpis, lessons, paper_sum, now, study=None, research_info=
 
     out = [f"📈 <b>שיפור יומי · {now.astimezone(IL):%d.%m}</b>"]
     if today.get("n"):
-        out.append(f"• פגיעה ב-{today['n']} התחזיות האחרונות שנבדקו: <b>{today['hit']}%</b>{delta('hit')}")
+        days = f" ({today['sessions']} ימי מסחר)" if today.get("sessions") else ""
+        out.append(f"• פגיעה ב-{today['n']} התחזיות האחרונות שנבדקו{days}: <b>{today['hit']}%</b>{delta('hit')}")
         base = f"תמיד עלייה {today['baseUp']}%, תמיד ללא כיוון {today['baseFlat']}%"
         if today.get("baseMom") is not None:
             base += f", חזרה על אתמול {today['baseMom']}%"
         e = today["edge"]
         where = (f"מעל הטוב שבהם ב-{e} נקודות" if e > 0 else f"מתחת לטוב שבהם ב-{-e} נקודות" if e < 0
                  else "בדיוק כמו הטוב שבהם")
+        if today.get("edgeLow") is not None:
+            where += (f", ועדיין אי אפשר לדעת אם יש יתרון (טווח סביר: {today['edgeLow']} עד {today['edgeHigh']})"
+                      if today["edgeLow"] <= 0 <= today["edgeHigh"] else
+                      f" (טווח סביר: {today['edgeLow']} עד {today['edgeHigh']})")
         out.append(f"• מול כללים נאיביים ({base}): {where}")
         if today.get("newsN"):
             out.append(f"• תחזיות שנשענות על חדשות: {today['newsHit']}% פגיעה מתוך {today['newsN']}. "

@@ -1000,10 +1000,11 @@ function shortDay(iso){var d=dt(iso);return d?new Intl.DateTimeFormat("he-IL",{d
 function renderKpi(){var K=S.kpi||[],kp=clear($("kpiPanel")),last=K[K.length-1];
   kp.appendChild(el("h3",null,"המטרה היומית: לעבור כללים נאיביים"));
   if(!last||!last.n){kp.appendChild(el("p",null,"עוד אין תחזיות שנבדקו מול המחיר."));return}
-  var g=el("div","kgrid");add(g,kbox(last.hit+"%","פגיעה ב-"+last.n+" התחזיות האחרונות שנבדקו"),kbox(last.best+"%","הכלל הנאיבי הטוב ביותר על אותם ימים"));
+  var g=el("div","kgrid");add(g,kbox(last.hit+"%","פגיעה ב-"+last.n+" התחזיות האחרונות שנבדקו"+(isNum(last.sessions)?", ב-"+last.sessions+" ימי מסחר":"")),kbox(last.best+"%","הכלל הנאיבי הטוב ביותר על אותם ימים"));
   if(isNum(last.newsHit))add(g,kbox(last.newsHit+"%","תחזיות שנשענות על חדשות ("+last.newsN+")",last.newsEdge>0?"c-up":last.newsEdge<0?"c-down":""),kbox(last.newsUp+"%","\"תמיד עלייה\" על אותן תחזיות בדיוק"));
   kp.appendChild(g);
   var e=last.edge,gl=el("p","goal");gl.appendChild(el("b",null,e>0?"הבוט מעל הכלל הנאיבי ב-"+e+" נקודות. ":e<0?"הבוט מתחת לכלל הנאיבי ב-"+(-e)+" נקודות. ":"הבוט שווה לכלל הנאיבי. "));
+  if(isNum(last.edgeLow)&&isNum(last.edgeHigh))gl.appendChild(document.createTextNode(last.edgeLow<=0&&last.edgeHigh>=0?"על מספר הימים הזה אי אפשר עוד לדעת אם יש יתרון: הפער האמיתי יכול להיות בין "+last.edgeLow+" ל-"+last.edgeHigh+" נקודות. ":"הפער האמיתי כנראה בין "+last.edgeLow+" ל-"+last.edgeHigh+" נקודות (טווח של 90%, לפי דגימה חוזרת של ימי מסחר שלמים). "));
   gl.appendChild(document.createTextNode("הכללים הנאיביים לא קוראים חדשות בכלל: \"תמיד עלייה\" ("+last.baseUp+"%), \"תמיד ללא כיוון\" ("+last.baseFlat+"%)"+(isNum(last.baseMom)?" ו\"חזרה על אתמול\" ("+last.baseMom+"%)":"")+". שיפור אמיתי הוא לעבור אותם, והמבחן החשוב הוא השורה השנייה: האם קריאת החדשות מוסיפה משהו."));kp.appendChild(gl);
   var KS=K.filter(function(k){return k.n});if(KS.length>=2){var ser=[{name:"הבוט",col:"var(--accent)",pts:KS.map(function(k){return k.hit})},{name:"תמיד עלייה",col:"var(--up)",dash:"5 4",w:1.6,pts:KS.map(function(k){return k.baseUp})},{name:"תמיד ללא כיוון",col:"var(--mute)",dash:"2 4",w:1.6,pts:KS.map(function(k){return k.baseFlat})}];
     kp.appendChild(mchart(ser,{f:function(v){return v+"%"}}));kp.appendChild(legend(ser))}

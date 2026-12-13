@@ -757,6 +757,12 @@ scan.resolve_forecasts([call13], {"x": (104.0, bars13[-1][0])}, datetime(2026, 1
 assert call13["outcome"] == "wrong" and call13["newsOk"] is True and call13["trd"] == round((104 / 103 - 1) * 100, 2), call13
 assert w13 == {"contract": {"n": 1, "ok": 1}}, "the signal's record follows the news direction, not the habit call"
 k13 = scan.kpi_snapshot([call13], None, None, [], {}, t13)
+# the score is taken over whole sessions, with an interval from resampling sessions
+mk = lambda day, ok, chg: {"stockId": "s", "at": day + "T07:00:00Z", "targetDate": day, "dir": "up", "horizonDays": 1,
+                           "outcome": "correct" if ok else "wrong", "priceAt": 100.0, "priceAfter": 100 + chg}
+kd = [mk(f"2026-11-{d:02d}", d % 2 == 0, 1.0 if d % 2 == 0 else -1.0) for d in range(1, 26)]
+kk = scan.kpi_snapshot(kd, None, None, [], {}, t13)
+assert kk["sessions"] == scan.KPI_SESSIONS and kk["n"] == scan.KPI_SESSIONS and kk["edgeLow"] <= kk["edge"] <= kk["edgeHigh"], kk
 assert k13["newsN"] == 1 and k13["newsHit"] == 100 and k13["trdN"] == 1 and k13["trdAvg"] == 0.97 and k13["hit"] == 0, k13
 
 # the daily study: skipped while bars are still arriving, run once a day when they are in
