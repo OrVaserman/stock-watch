@@ -2471,11 +2471,17 @@ def bot_name(state, today):
     if not token:
         return None
     cached = state.get("tgBot") or {}
-    if cached.get("day") == today:
+    if cached.get("day") == today and ("to" in cached or not tg_chat()):
         return cached.get("name")
     r = requests.get(f"https://api.telegram.org/bot{token}/getMe", timeout=20)
     name = r.json().get("result", {}).get("username") if r.status_code == 200 else None
     state["tgBot"] = {"day": today, "name": name}
+    # whose chat the alerts go to, by first name only, so the site can show it and a wrong owner is seen
+    chat = tg_chat()
+    if chat:
+        c = requests.get(f"https://api.telegram.org/bot{token}/getChat", timeout=20, params={"chat_id": chat})
+        res = c.json().get("result", {}) if c.status_code == 200 else {}
+        state["tgBot"]["to"] = res.get("first_name") or res.get("title") or None
     return name
 
 
@@ -3584,6 +3590,8 @@ def run(now=None):
     if hour_il in DIGEST_HOURS:
         state["lastDigest"] = digest_key
     sent = bool(parts_msg) and (safe(send_all, parts_msg, default=False) or False)
+    if sent:
+        state["lastAlert"] = iso(now)
 
     if watch_changed:
         WATCH.write_text(json.dumps(watch, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -3602,7 +3610,8 @@ def run(now=None):
     reactions["bySource"] = top_sources
     public = {"meta": {"lastRun": iso(now), "newEvents": len(new_events), "alertSent": sent,
                        "telegram": telegram_state(), "newsPaused": NEWS["paused"], "sources": sources_state,
-                       "weekly": state.get("weeklyText"), "bot": bot,
+                       "weekly": state.get("weeklyText"), "bot": bot, "tgTo": (state.get("tgBot") or {}).get("to"),
+                       "lastAlert": state.get("lastAlert"),
                        "market": {"sp500_5d": market_mom.get(""), "ta125_5d": market_mom.get(".TA"),
                                   "sp500": day_change(bench.get("^GSPC")), "ta125": day_change(bench.get("^TA125.TA"))}},
               "stocks": stocks_out, "updates": [{k: v for k, v in e.items() if k != "snippet"} for e in events], "forecasts": forecasts, "weights": weights, "model": model,
@@ -3618,7 +3627,7 @@ def run(now=None):
                "qstats": dict(sorted(qstats.items(), key=lambda kv: -kv[1][0])[:600]), "aiSearch": ai_terms,
                "engines": eng, "lags": state.get("lags"), "adjust": ADJ, "adjustVotes": ADJ_VOTES, "adjV": 2,
                "reddit": state.get("reddit"), "earn": state.get("earn"), "weeklySent": state.get("weeklySent"),
-               "weeklyText": state.get("weeklyText"), "tgBot": state.get("tgBot"),
+               "weeklyText": state.get("weeklyText"), "tgBot": state.get("tgBot"), "lastAlert": state.get("lastAlert"),
                "toldStories": state.get("toldStories"), "paper": paper_state, "paperAvoid": avoid, "fx": fx,
                "bars": seen_bars, "judgeV": state.get("judgeV"),
                "kpi": kpis, "research": state.get("research"), "study": state.get("study"),

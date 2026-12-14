@@ -513,6 +513,7 @@ scan.DATA = tmp / "data9.json"
 scan.STATE = tmp / "state9.json"
 scan.STATE.write_text(json.dumps({"seen": ["x"], "scanN": 0}), encoding="utf-8")
 scan.fetch_sentiment = lambda sym: (40, 20)
+_real_bot_name = scan.bot_name
 scan.bot_name = lambda state, today: "test_bot"
 scan.fetch_commands = lambda offset: [] if offset >= 2 else [(1, "/start pa_amd_u_100"), (2, "/start mute_pltr")]
 sent.clear()
@@ -887,3 +888,20 @@ news15 = scan.make_forecast(9.0, ["חוזה (+)"], None, t15, base={"n": 60, "up
 assert news15["dir"] == "up" and news15["basis"] == "news", "a call that already names a direction is left alone"
 assert "דיווחים רשמיים" in scan.filing_lines(study15)[0] and scan.filing_lines({}) == []
 print("results-day checks passed")
+
+
+# ---- whose Telegram chat gets the alerts: asked once a day, first name only, shown on the site ----
+class _R:
+    def __init__(self, body): self.status_code, self._b = 200, body
+    def json(self): return self._b
+_old_get, _old_secret, _old_chat = scan.requests.get, scan.secret, scan.TG["chat"]
+scan.secret = lambda k: "123:abc" if k == "TELEGRAM_TOKEN" else None
+scan.TG["chat"] = "42"
+scan.requests.get = lambda url, **kw: _R({"result": {"username": "WasserStockBot"}} if url.endswith("/getMe")
+                                         else {"result": {"id": 42, "first_name": "Or", "type": "private"}})
+st_tg = {"tgBot": {"day": "2026-12-14", "name": "WasserStockBot"}}      # cached today, but from before the name was kept
+assert _real_bot_name(st_tg, "2026-12-14") == "WasserStockBot" and st_tg["tgBot"]["to"] == "Or", st_tg
+scan.requests.get = lambda url, **kw: (_ for _ in ()).throw(AssertionError("asked twice in a day"))
+assert _real_bot_name(st_tg, "2026-12-14") == "WasserStockBot"
+scan.requests.get, scan.secret, scan.TG["chat"] = _old_get, _old_secret, _old_chat
+print("telegram owner checks passed")

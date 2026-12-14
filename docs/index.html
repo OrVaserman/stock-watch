@@ -922,7 +922,9 @@ function renderConn(){var cp=clear($("connPanel"));cp.hidden=S.mode!=="static";i
   var T=M.telegram,TT={"no-token":["bad","טלגרם: לא מוגדר","אין סוד TELEGRAM_TOKEN במאגר."],"waiting-start":["warn","טלגרם: ממתין ל-Start","הטוקן תקין. פותחים את הבוט בטלגרם ולוחצים Start. האישור מגיע בסריקה הבאה."],
     connected:["ok","טלגרם: מחובר","התראות חשובות נשלחות מיד, וסיכום ב-9:00, 13:00, 17:00 ו-22:00."],"error-401":["bad","טלגרם: הטוקן שגוי","הטוקן שבסוד TELEGRAM_TOKEN לא תקין. מעתיקים אותו שוב מ-BotFather."],"error-404":["bad","טלגרם: הטוקן שגוי","טלגרם לא מכיר את הטוקן שבסוד TELEGRAM_TOKEN. מעתיקים שוב את השורה שמתחילה במספר ונקודתיים מההודעה של BotFather."],
     "error-409":["bad","טלגרם: לבוט מוגדר webhook","הבוט מחובר לשירות אחר. שולחים ל-BotFather את ‎/deletewebhook או יוצרים בוט חדש."]};
-  var tt=TT[T]||(T?["bad","טלגרם: שגיאה",T]:null);if(tt)cp.appendChild(connRow(tt[0],tt[1],tt[2]));
+  var tt=TT[T]||(T?["bad","טלגרם: שגיאה",T]:null);
+  if(tt&&T==="connected")tt=[tt[0],tt[1]+(M.tgTo?" לשיחה של "+M.tgTo:""),tt[2]+(M.lastAlert?" ההודעה האחרונה נשלחה "+ago(M.lastAlert)+".":"")+" לא מגיע אליך? שולחים לבוט ‎/list. אם אין תשובה, ההתראות הולכות לשיחה אחרת, וקובעים את השיחה שלך בסוד TELEGRAM_CHAT_ID."];
+  if(tt)cp.appendChild(connRow(tt[0],tt[1],tt[2]));
   var SR=M.sources||{},sec=SR.sec,my=SR.maya,rd=SR.reddit,when=SR.at?" נבדק "+ago(SR.at)+".":"";
   if(sec)cp.appendChild(connRow(sec==="ok"?"ok":"bad","דיווחים רשמיים בארה\"ב (SEC)",(sec==="ok"?"עובד: דיווחי 8-K, קניות ומכירות של מנהלים, תשקיפים.":(String(SR.secError||"").indexOf("403")>=0?"ה-SEC דוחה את הבקשות. הוא דורש כתובת מייל אמיתית בזיהוי: מוסיפים סוד SEC_CONTACT_EMAIL עם המייל שלך. אם גם אז נדחה, ה-SEC חוסם את השרתים של GitHub.":"לא הצליח להתחבר כרגע."+(SR.secError?" ("+SR.secError+")":"")))+when));
   if(my)cp.appendChild(connRow(my==="ok"||my==="empty"?"ok":"warn","דיווחי מאי\"ה (בורסת תל אביב)",my==="ok"||my==="empty"?"עובד."+when:"מאי\"ה לא עונה לשרתים של GitHub (שנמצאים בחו\"ל). דיווחים של חברות ישראליות מגיעים בינתיים דרך הכתבות בגלובס, כלכליסט ודומיהם."+when));
