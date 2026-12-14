@@ -24,6 +24,7 @@ import model as fmodel
 import paper
 import research
 import sources
+import webpush
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "docs" / "data.json"
@@ -2485,6 +2486,46 @@ def bot_name(state, today):
     return name
 
 
+PUSH_MAX = 3          # phones that get web push
+PUSH_PER_RUN = 6      # alerts pushed per scan; the rest stay in Telegram and on the site
+SITE_URL = os.environ.get("SITE_URL") or "https://orvaserman.github.io/stock-watch/"
+
+
+def push_text(block):
+    """An alert block (Telegram HTML) as a notification: first line is the title, the rest the body."""
+    plain = html.unescape(re.sub(r"<[^>]+>", "", block)).strip()
+    title, _, body = plain.partition("\n")
+    body = re.sub(r"\n?🔗.*$", "", body.strip(), flags=re.S).strip()
+    return {"title": title.strip()[:120] or "מעקב מניות", "body": body[:300], "url": SITE_URL}
+
+
+def push_all(state, blocks):
+    """Send each alert to every subscribed phone. Phones whose push service says gone are dropped.
+    Returns True if at least one message was delivered."""
+    token = secret("TELEGRAM_TOKEN")
+    subs = state.get("push") or []
+    if not token or not subs or not blocks:
+        return False
+    msgs = [push_text(b) for b in blocks[:PUSH_PER_RUN]]
+    if len(blocks) > PUSH_PER_RUN:
+        msgs[-1]["body"] = (msgs[-1]["body"] + f"\nועוד {len(blocks) - PUSH_PER_RUN} התראות באתר ובטלגרם.").strip()
+    keep, ok = [], False
+    for sub in subs:
+        gone = False
+        for m in msgs:
+            code = safe(webpush.send, requests.post, sub, m, token, SITE_URL, default=0) or 0
+            if code in (404, 410):
+                gone = True
+                break
+            ok = ok or 200 <= code < 300
+        if not gone:
+            keep.append(sub)
+    state["push"] = keep
+    if ok:
+        state["lastPush"] = iso(datetime.now(timezone.utc))
+    return ok
+
+
 def handle_commands(watch, state):
     """Add or remove stocks from Telegram: /add <name>, /remove <name>, /list. Returns True if the list changed."""
     changed = False
@@ -2533,6 +2574,21 @@ def handle_commands(watch, state):
                 st["alerts"] = []
                 changed = True
                 safe(say, f"{st['name']}: התראות המחיר נמחקו.")
+            continue
+        if cmd == "/push" and arg:
+            if arg.lower() == "off":
+                state["push"] = []
+                safe(say, "ההתראות לטלפון כבויות. אפשר להפעיל שוב מהאתר.")
+                continue
+            sub = webpush.parse_code(arg)
+            if not sub:
+                safe(say, "הקוד לא נקרא. פותחים את האתר מהמסך הראשי של הטלפון ולוחצים שוב על התראות לטלפון.")
+                continue
+            subs = [x for x in (state.get("push") or []) if x["endpoint"] != sub["endpoint"]]
+            state["push"] = (subs + [sub])[-PUSH_MAX:]
+            ok = push_all(state, ["✅ <b>התראות לטלפון פועלות</b>\nמעכשיו כל התראה חשובה תגיע גם ישר לטלפון, גם כשהאתר סגור."])
+            safe(say, "הטלפון נרשם ✅ שלחתי אליו התראת בדיקה." if ok else
+                 "הטלפון נרשם, אבל התראת הבדיקה לא נמסרה. כדאי לפתוח את האתר מהמסך הראשי ולהירשם שוב.")
             continue
         if cmd == "/list":
             safe(say, "במעקב: " + ", ".join(s["name"] for s in stocks))
@@ -3592,6 +3648,8 @@ def run(now=None):
     sent = bool(parts_msg) and (safe(send_all, parts_msg, default=False) or False)
     if sent:
         state["lastAlert"] = iso(now)
+    if not first_run and alerts:
+        safe(push_all, state, alerts[:10])
 
     if watch_changed:
         WATCH.write_text(json.dumps(watch, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -3612,6 +3670,8 @@ def run(now=None):
                        "telegram": telegram_state(), "newsPaused": NEWS["paused"], "sources": sources_state,
                        "weekly": state.get("weeklyText"), "bot": bot, "tgTo": (state.get("tgBot") or {}).get("to"),
                        "lastAlert": state.get("lastAlert"),
+                       "pushKey": safe(webpush.public_key, secret("TELEGRAM_TOKEN")) if secret("TELEGRAM_TOKEN") else None,
+                       "pushOn": len(state.get("push") or []), "lastPush": state.get("lastPush"),
                        "market": {"sp500_5d": market_mom.get(""), "ta125_5d": market_mom.get(".TA"),
                                   "sp500": day_change(bench.get("^GSPC")), "ta125": day_change(bench.get("^TA125.TA"))}},
               "stocks": stocks_out, "updates": [{k: v for k, v in e.items() if k != "snippet"} for e in events], "forecasts": forecasts, "weights": weights, "model": model,
@@ -3628,6 +3688,7 @@ def run(now=None):
                "engines": eng, "lags": state.get("lags"), "adjust": ADJ, "adjustVotes": ADJ_VOTES, "adjV": 2,
                "reddit": state.get("reddit"), "earn": state.get("earn"), "weeklySent": state.get("weeklySent"),
                "weeklyText": state.get("weeklyText"), "tgBot": state.get("tgBot"), "lastAlert": state.get("lastAlert"),
+               "push": state.get("push") or [], "lastPush": state.get("lastPush"),
                "toldStories": state.get("toldStories"), "paper": paper_state, "paperAvoid": avoid, "fx": fx,
                "bars": seen_bars, "judgeV": state.get("judgeV"),
                "kpi": kpis, "research": state.get("research"), "study": state.get("study"),

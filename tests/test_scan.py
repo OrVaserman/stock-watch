@@ -905,3 +905,53 @@ scan.requests.get = lambda url, **kw: (_ for _ in ()).throw(AssertionError("aske
 assert _real_bot_name(st_tg, "2026-12-14") == "WasserStockBot"
 scan.requests.get, scan.secret, scan.TG["chat"] = _old_get, _old_secret, _old_chat
 print("telegram owner checks passed")
+
+
+# ---- alerts pushed to the phone while the site is closed ----
+import webpush  # noqa: E402
+from cryptography.hazmat.primitives.asymmetric import ec as _ec  # noqa: E402
+_asp = _ec.derive_private_key(int.from_bytes(webpush.unb64u("yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw"), "big"), _ec.SECP256R1())
+_body = webpush.encrypt("BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4", "BTBZMqHH6r4Tts7J_aSIgg",
+                        b"When I grow up, I want to be a watermelon", salt=webpush.unb64u("DGv6ra1nlYgDCS1FRnbzlw"), server_key=_asp)
+assert webpush.b64u(_body) == ("DGv6ra1nlYgDCS1FRnbzlwAAEABBBP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A"
+                               "_yl95bQpu6cVPTpK4Mqgkf1CXztLVBSt2Ks3oZwbuwXPXLWyouBWLVWGNWQexSgSxsj_Qulcy4a-fN"), "RFC 8291 example"
+assert webpush.public_key("123:abc") == webpush.public_key("123:abc") != webpush.public_key("123:abd"), "same token, same key"
+_hdr = webpush.vapid_header("https://web.push.apple.com/abc", webpush.vapid_key("123:abc"), "https://x.github.io/", now=1000)
+_jwt = _hdr.split("t=")[1].split(",")[0].split(".")
+assert json.loads(webpush.unb64u(_jwt[1])) == {"aud": "https://web.push.apple.com", "exp": 1000 + 43200, "sub": "https://x.github.io/"}
+assert len(webpush.unb64u(_jwt[2])) == 64 and _hdr.endswith("k=" + webpush.public_key("123:abc"))
+_ua = _ec.generate_private_key(_ec.SECP256R1())
+_code = webpush.b64u(json.dumps({"e": "https://web.push.apple.com/xyz", "p": webpush.b64u(webpush.raw_public(_ua)),
+                                 "a": webpush.b64u(b"0123456789abcdef")}).encode())
+assert webpush.parse_code(_code)["endpoint"] == "https://web.push.apple.com/xyz"
+assert webpush.parse_code("nonsense") is None and webpush.parse_code(webpush.b64u(b'{"e":"http://x","p":"a","a":"b"}')) is None
+_pt = scan.push_text('⚡ <b>AMD</b>: תנועה חריגה היום, +4.1%\nסיבה: חוזה\n🔗 <a href="https://x">Reuters</a>')
+assert _pt["title"] == "⚡ AMD: תנועה חריגה היום, +4.1%" and _pt["body"] == "סיבה: חוזה", _pt
+
+posted = []
+class _P:
+    def __init__(self, code): self.status_code = code
+_old_post, _old_secret = scan.requests.post, scan.secret
+scan.secret = lambda k: "123:abc" if k == "TELEGRAM_TOKEN" else None
+scan.requests.post = lambda url, **kw: (posted.append((url, kw)), _P(410 if "gone" in url else 201))[1]
+_st = {"push": [webpush.parse_code(_code), dict(webpush.parse_code(_code), endpoint="https://web.push.apple.com/gone")]}
+assert scan.push_all(_st, ["⚡ <b>a</b>\nb"] * 8) and len(_st["push"]) == 1 and _st.get("lastPush"), "gone phone dropped"
+assert len([p for p in posted if "xyz" in p[0]]) == scan.PUSH_PER_RUN, "six per run"
+assert posted[0][1]["headers"]["Content-Encoding"] == "aes128gcm" and posted[0][1]["headers"]["Authorization"].startswith("vapid t=")
+assert scan.push_all({"push": []}, ["x"]) is False
+
+said, _old_say, _old_fetch = [], scan.say, scan.fetch_commands
+scan.say = lambda t: said.append(t) or True
+scan.fetch_commands = lambda offset: [(7, "/push " + _code)] if offset < 7 else []
+posted.clear()
+_st2 = {"tgOffset": 0}
+scan.handle_commands({"stocks": []}, _st2)
+assert _st2["push"][0]["endpoint"] == "https://web.push.apple.com/xyz" and "נרשם" in said[-1] and len(posted) == 1, said
+scan.fetch_commands = lambda offset: [(8, "/push off")] if offset < 8 else []
+scan.handle_commands({"stocks": []}, _st2)
+assert _st2["push"] == []
+scan.fetch_commands = lambda offset: [(9, "/push garbage")] if offset < 9 else []
+scan.handle_commands({"stocks": []}, _st2)
+assert _st2["push"] == [] and "לא נקרא" in said[-1]
+scan.requests.post, scan.secret, scan.say, scan.fetch_commands = _old_post, _old_secret, _old_say, _old_fetch
+print("phone push checks passed")

@@ -359,6 +359,8 @@ form.add input{flex:1 1 180px;min-width:0;padding:11px 14px;border:1px solid var
     </form>
     <button class="btn ghost sm" type="button" id="notifBtn" hidden style="align-self:flex-start">🔔 הפעלת התראות בטלפון</button>
     <p class="note">התראות בטלפון מופיעות כשמניה זזה יותר מ-1.5% בתוך 10 דקות, או כשמגיעה ידיעה חיה, גם כשהאתר פתוח ברקע. בטלגרם ההתראות ממשיכות להגיע כרגיל.</p>
+    <button class="btn ghost sm" type="button" id="pushBtn" hidden style="align-self:flex-start">📲 התראות לטלפון גם כשהאתר סגור</button>
+    <div class="note" id="pushBox" hidden></div>
   </div>
   <div class="panel" id="pendingPanel" hidden><h3>ממתינות להוספה</h3><div id="pendingList"></div></div>
   <div class="panel"><h3>במעקב עכשיו</h3><div id="activeList"></div></div>
@@ -949,6 +951,7 @@ function renderManage(){var can=S.mode==="db",tg=S.mode==="static"&&!!(S.meta&&S
   else{ln.appendChild(document.createTextNode("מחירים, גרף וחדשות בזמן אמת על המניות האמריקאיות, בחינם: "));var o=el("ol","steps");
     var a1=el("a",null,"finnhub.io/register");a1.href="https://finnhub.io/register";a1.target="_blank";a1.rel="noopener";var l1=el("li",null,"נרשמים ב-");l1.appendChild(a1);o.appendChild(l1);
     o.appendChild(el("li",null,"אחרי ההרשמה, במסך הראשי (Dashboard) מופיע API Key. מעתיקים אותו."));o.appendChild(el("li",null,"מדביקים כאן ולוחצים שמירה. המפתח נשמר רק במכשיר הזה."));ln.appendChild(o)}
+  renderPush();
   var nb=$("notifBtn");if(nb){nb.hidden=S.mode!=="static";nb.textContent=notifOn()?"✓ התראות בטלפון פעילות":"🔔 הפעלת התראות בטלפון";nb.disabled=notifOn()}
   var sg=clear($("suggest"));SUGGEST.forEach(function(n){var have=S.stocks.concat(S.requests).some(function(x){return [x.name,x.nameEn,x.query].some(function(v){return typeof v==="string"&&v.toLowerCase().indexOf(n.toLowerCase())>=0})});
     if(have)return;var b=el("button","chip","+ "+n);b.type="button";b.addEventListener("click",function(){request(n)});sg.appendChild(b)});
@@ -1156,6 +1159,35 @@ function notify(title,body,id){var box=$("toasts"),t=el("button","toast");t.type
 function notifOn(){try{return Notification.permission==="granted"}catch(e){return false}}
 function enableNotif(){if(!("serviceWorker" in navigator)||!("Notification" in window)){notify("לא נתמך","הדפדפן הזה לא תומך בהתראות. באייפון צריך קודם להוסיף את האתר למסך הבית.");return}
   navigator.serviceWorker.register("sw.js").then(function(reg){LN.reg=reg;return Notification.requestPermission()}).then(function(p){renderManage();if(p==="granted")notify("התראות הופעלו","תנועה חדה וחדשות חיות יגיעו גם כשהאתר ברקע.")}).catch(function(){})}
+/* Push to the phone while the site is closed: the phone subscribes here, the code goes to the bot as /push,
+   and every scan sends its alerts to the phone. On iPhone this works only from the site added to the home screen. */
+function isIOS(){return /iPhone|iPad|iPod/.test(navigator.userAgent)||(navigator.platform==="MacIntel"&&navigator.maxTouchPoints>1)}
+function standalone(){try{return !!navigator.standalone||matchMedia("(display-mode: standalone)").matches}catch(e){return false}}
+function u8(b64){var s=(b64+"===".slice((b64.length+3)%4)).replace(/-/g,"+").replace(/_/g,"/"),r=atob(s),a=new Uint8Array(r.length);for(var i=0;i<r.length;i++)a[i]=r.charCodeAt(i);return a}
+function b64u(str){return btoa(str).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"")}
+function renderPush(){var b=$("pushBtn"),M=S.meta||{};if(!b)return;b.hidden=S.mode!=="static"||!M.pushKey;if(b.hidden){$("pushBox").hidden=true;return}
+  b.textContent=M.pushOn?"📲 התראות לטלפון פעילות · רישום מחדש":"📲 התראות לטלפון גם כשהאתר סגור";
+  if(M.pushOn&&!PUSH.code){var bx=clear($("pushBox"));bx.hidden=false;bx.textContent=M.pushOn+(M.pushOn>1?" מכשירים מקבלים":" מכשיר מקבל")+" התראות גם כשהאתר סגור."+(M.lastPush?" האחרונה נשלחה "+ago(M.lastPush)+".":"")}}
+var PUSH={code:null};
+function pushSay(t){var bx=clear($("pushBox"));bx.hidden=false;bx.appendChild(el("p",null,t));return bx}
+function enablePush(){var M=S.meta||{};
+  if(isIOS()&&!standalone()){var bx=pushSay("באייפון זה עובד רק מהאתר שנוסף למסך הבית:");var o=el("ol","steps");
+    o.appendChild(el("li",null,"בספארי לוחצים על כפתור השיתוף (ריבוע עם חץ למעלה)."));o.appendChild(el("li",null,"בוחרים \"הוספה למסך הבית\" ולוחצים הוספה."));
+    o.appendChild(el("li",null,"פותחים את האתר מהאייקון החדש, נכנסים לכאן ולוחצים שוב על הכפתור."));bx.appendChild(o);return}
+  if(!("serviceWorker" in navigator)||!("PushManager" in window)||!("Notification" in window)){pushSay("הדפדפן הזה לא תומך בהתראות כשהאתר סגור. באייפון צריך iOS 16.4 ומעלה.");return}
+  pushSay("מבקש אישור להתראות…");
+  navigator.serviceWorker.register("sw.js").then(function(reg){LN.reg=reg;return Notification.requestPermission().then(function(p){
+    if(p!=="granted")throw new Error("denied");return navigator.serviceWorker.ready})}).then(function(reg){
+    return reg.pushManager.getSubscription().then(function(old){return old?old.unsubscribe():null}).then(function(){
+      return reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:u8(M.pushKey)})})}).then(function(sub){
+    var j=sub.toJSON();PUSH.code=b64u(JSON.stringify({e:j.endpoint,p:j.keys.p256dh,a:j.keys.auth}));showPushCode()}).catch(function(e){
+    pushSay(e&&e.message==="denied"?"ההתראות לא אושרו. אפשר לאשר אותן בהגדרות הטלפון, תחת התראות, ולנסות שוב.":"הרישום לא הצליח. כדאי לנסות שוב בעוד רגע.")})}
+function showPushCode(){var M=S.meta||{},cmd="/push "+PUSH.code,bx=pushSay("נשאר צעד אחד: לשלוח לבוט את קוד הטלפון. לוחצים על הכפתור, ובטלגרם מדביקים ושולחים.");
+  var a=el("a","btn sm","העתקה ופתיחת הבוט");a.href="https://t.me/"+(M.bot||"");a.target="_blank";a.rel="noopener";
+  a.addEventListener("click",function(){try{navigator.clipboard.writeText(cmd)}catch(e){}});bx.appendChild(a);
+  var ta=el("textarea");ta.readOnly=true;ta.value=cmd;ta.rows=3;ta.dir="ltr";ta.style.width="100%";ta.addEventListener("focus",function(){ta.select()});bx.appendChild(ta);
+  bx.appendChild(el("p",null,"הבוט יענה \"הטלפון נרשם\" וישלח התראת בדיקה. לא הגיעה? בודקים בהגדרות האייפון שההתראות של האתר מופעלות."))}
+$("pushBtn").addEventListener("click",enablePush);
 if("serviceWorker" in navigator&&notifOn())navigator.serviceWorker.register("sw.js").then(function(reg){LN.reg=reg}).catch(function(){});
 function fastMove(s,l,p,t){var w=l.win||(l.win=[]);w.push({t:t,p:p});while(w.length&&t-w[0].t>10*6e4)w.shift();
   var base=w[0].p,ch=(p/base-1)*100;if(Math.abs(ch)>=1.5&&w.length>3&&(!l.alertAt||t-l.alertAt>15*6e4)){l.alertAt=t;notify((ch>0?"▲ ":"▼ ")+s.name,fmtPct(ch)+" ב-10 הדקות האחרונות · עכשיו "+fmtPrice({price:p,currency:s.currency}),s.id)}}
