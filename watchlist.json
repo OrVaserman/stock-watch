@@ -327,6 +327,27 @@
       "x": [
         "PalantirTech"
       ]
+    },
+    {
+      "id": "nvda",
+      "name": "NVIDIA",
+      "nameEn": "NVIDIA Corporation",
+      "category": "other",
+      "leaders": [],
+      "queries": [
+        "NVIDIA",
+        "NVIDIA Corporation"
+      ],
+      "match": [
+        "nvidia",
+        "nvidia corporation"
+      ],
+      "ticker": "NVDA",
+      "display": "NVDA",
+      "exchange": "NASDAQ",
+      "status": "traded",
+      "currency": "USD",
+      "stocktwits": "NVDA"
     }
   ],
   "macro": {
