@@ -101,7 +101,42 @@ def main():
     assert research.BARS.exists() and research.ARCHIVE.exists()
     assert info["tickers"] == research.BARS_PER_SCAN and info["events"] == 1 and info["secCompanies"] == 1 and info["stockDays"] == 60 * research.BARS_PER_SCAN
     assert "_ids" not in research.load(research.ARCHIVE, {})
+    memory_checks()
     print("research: all checks passed")
+
+
+def memory_checks():
+    """Similar past news: a story is called only from earlier stories, and the memory is promoted only by
+    beating the habit going forward in time."""
+    import random
+    from datetime import date, timedelta
+    rnd = random.Random(4)
+    d0, ds, cs, c = date(2026, 1, 1), [], [], 100.0
+    for i in range(300):
+        day = d0 + timedelta(days=i)
+        if day.weekday() >= 5:
+            continue
+        ds.append(day.isoformat())
+        c *= 1 + rnd.choice((-0.02, 0.0, 0.02))
+        cs.append(c)
+    book = {"AMD": {"d": ds, "c": cs}}
+    # a contract story before the open on 40 sessions: the day after the story always jumps 3%
+    evs = []
+    for k in range(70, 70 + 40 * 2, 2):
+        cs[k] = cs[k - 1] * 1.03
+        evs.append({"stockId": "amd", "at": ds[k] + "T12:00:00Z", "rule": "contract", "dir": 1, "title": f"deal {k}"})
+    m = research.event_memory(evs, book, {"amd": "AMD"})
+    assert m["stories"] == 40, m["stories"]
+    t = m["test"]
+    assert t["n"] == 40 - research.MEMORY_MIN_OWN and t["hit"] == 100.0, t   # the first five teach, the rest are called
+    assert t["sessions"] < research.MEMORY_PROMOTE_SESSIONS and not t["promoted"], "too few sessions to be trusted yet"
+    got = research.memory_lookup(m, "amd", {"rule": "contract", "dir": 1})
+    assert got["scope"] == "own" and got["call"] == "up" and got["n"] == 40 and got["examples"][0]["title"] == "deal 148"
+    assert research.memory_lookup(m, "amd", {"rule": "legal", "dir": -1}) is None, "nothing similar: no memory"
+    # a story after the New York open belongs to the next session
+    late = research.event_memory([{"stockId": "amd", "at": ds[80] + "T15:00:00Z", "rule": "x", "dir": 0}], book, {"amd": "AMD"})
+    only = list(late["examples"].values())[0][0]
+    assert abs(only["x1"] - round((cs[81] / cs[80] - 1) * 100, 2)) < 1e-9, only
 
 
 if __name__ == "__main__":

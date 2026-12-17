@@ -990,3 +990,23 @@ scan.fetch_news = _old_news
 _src = Path(scan.__file__).read_text(encoding="utf-8")
 assert "for e in feed.entries[:100]:" in _src and "entries[:100 if window else 30]" not in _src, "the whole feed is read"
 print("focus search checks passed")
+
+# similar past news: shown for the stock's latest story, and it calls only once promoted
+t_m = datetime(2026, 12, 17, 18, 0, tzinfo=timezone.utc)
+mem_m = {"byKey": {"pltr|contract|1": {"n": 6, "up": 4, "down": 1, "flat": 2, "sum1": 4.2, "n5": 5, "up5": 3, "down5": 1, "sum5": 6.0}},
+         "examples": {"pltr|contract|1": [{"at": "2026-12-01T12:00:00Z", "title": "Palantir wins Army deal", "x1": 1.2, "x5": 2.0}]},
+         "test": {"n": 75, "sessions": 13, "hit": 42.7, "habit": 46.7, "gainLow": -18, "gainHigh": 10, "promoted": False}}
+ev_m = [{"stockId": "pltr", "at": "2026-12-17T12:00:00Z", "rule": "contract", "dir": 1, "title": "Palantir lands NATO contract"},
+        {"stockId": "pltr", "at": "2026-12-14T12:00:00Z", "rule": "contract", "dir": 1, "title": "too old"}]
+got_m = scan.memory_for(ev_m, "pltr", t_m, mem_m)
+assert got_m and got_m["n"] == 6 and got_m["call"] == "up" and got_m["up"] == 67 and got_m["scope"] == "own", got_m
+assert got_m["title"] == "Palantir lands NATO contract" and got_m["examples"][0]["x1"] == 1.2
+assert scan.memory_for(ev_m, "eslt", t_m, mem_m) is None
+habit_fc = {"dir": "flat", "confidence": 62, "basis": "base", "reason": "הרגל", "strong": True}
+assert scan.memory_call(habit_fc, got_m, mem_m["test"]) is habit_fc, "not promoted: shown, not followed"
+won = scan.memory_call(habit_fc, got_m, dict(mem_m["test"], promoted=True))
+assert won["dir"] == "up" and won["basis"] == "memory" and won["confidence"] == 65 and not won["strong"], won
+news_fc = {"dir": "up", "confidence": 60, "basis": "filing"}
+assert scan.memory_call(news_fc, got_m, dict(mem_m["test"], promoted=True)) is news_fc, "a proven filing rule stays"
+assert scan.news_dir({"dir": "up", "basis": "memory"}) is None, "a memory call is not a news call"
+print("news memory checks passed")

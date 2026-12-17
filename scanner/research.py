@@ -247,6 +247,120 @@ def news_study(events, book, ticker_of):
     return out
 
 
+MARKET_OPEN = {"ta": (ZoneInfo("Asia/Jerusalem"), 9, 59), "us": (ZoneInfo("America/New_York"), 9, 30)}
+MEMORY_MIN_OWN = 5          # earlier cases of the same stock, kind and direction needed to speak from its own past
+MEMORY_MIN_ALL = 8          # otherwise, cases of that kind and direction across all the stocks
+MEMORY_PROMOTE_SESSIONS = 40  # sessions the memory must be tested on before it may make a call
+MEMORY_EXAMPLES = 3
+
+
+def _band(call, x, h=1):
+    b = 0.5 if h == 1 else 1.0
+    return x > b if call == "up" else x < -b if call == "down" else abs(x) <= 1.5 * h ** 0.5
+
+
+def _mem_key(sid, e):
+    return f"{sid}|{e.get('rule') or 'other'}|{e.get('dir') or 0}"
+
+
+def memory_lookup(memory, sid, e):
+    """What similar past news did to the price: the stock's own earlier cases of the same kind and direction
+    when there are enough, otherwise the same kind and direction across all the stocks. None when too few."""
+    t = (memory or {}).get("byKey") or {}
+    own, every = t.get(_mem_key(sid, e)), t.get(_mem_key("*", e))
+    got, scope = (own, "own") if own and own["n"] >= MEMORY_MIN_OWN else (every, "all") if every and every["n"] >= MEMORY_MIN_ALL else (None, None)
+    if not got:
+        return None
+    rates = {c: got[c] / got["n"] for c in ("up", "down", "flat")}
+    return dict(got, scope=scope, call=max(rates, key=rates.get), key=_mem_key(sid, e),
+                examples=((memory.get("examples") or {}).get(_mem_key(sid, e)) or [])[:MEMORY_EXAMPLES])
+
+
+def event_memory(events, book, ticker_of, seed=5):
+    """The bot's memory of news: for every archived story, what the stock did in the first session that
+    opened after it (the one a forecast can still catch) and over the five sessions from there. Grouped by
+    stock, kind and direction, and tested the honest way: going forward in time, each story is called from
+    the stories before it only, against the stock's habit on the same sessions. The memory may make a call
+    only once it has beaten the habit, with the low end of its range above zero, over enough sessions."""
+    from model import habit_one                    # numpy is only needed here
+    rows, seen = [], set()
+    cache = {}
+    for e in sorted(events, key=lambda e: e.get("at") or ""):
+        sid, t = e.get("stockId"), ticker_of.get(e.get("stockId"))
+        if not t or not e.get("at"):
+            continue
+        if t not in cache:
+            b = book.get(t) or {}
+            cache[t] = (b.get("d", []), b.get("c", []))
+        d, c = cache[t]
+        if len(d) < 70:
+            continue
+        tz, hh, mm = MARKET_OPEN["ta" if t.endswith(".TA") else "us"]
+        at = datetime.fromisoformat(e["at"].replace("Z", "+00:00")).astimezone(tz)
+        day = at.date().isoformat()
+        k = bisect.bisect_left(d, day) if (at.hour, at.minute) < (hh, mm) else bisect.bisect_right(d, day)
+        if k < 61 or k >= len(d) or abs(c[k] / c[k - 1] - 1) > 0.6:
+            continue
+        story = (_mem_key(sid, e), d[k])
+        if story in seen:
+            continue
+        seen.add(story)
+        r = [(c[i] / c[i - 1] - 1) * 100 for i in range(k - 60, k)]
+        rows.append({"sid": sid, "rule": e.get("rule") or "other", "dir": e.get("dir") or 0, "s": d[k],
+                     "x1": (c[k] / c[k - 1] - 1) * 100,
+                     "x5": (c[k + 4] / c[k - 1] - 1) * 100 if k + 4 < len(d) else None,
+                     "hab": ("up", "down", "flat")[habit_one(r)], "title": (e.get("title") or "")[:140], "at": e["at"]})
+    by, ex = {}, {}
+    test = []
+    sessions = sorted({r["s"] for r in rows})
+    done = 0
+    for s in sessions:
+        today = [r for r in rows if r["s"] == s]
+        mem = {"byKey": by}
+        calls = {}
+        for r in today:
+            got = memory_lookup(mem, r["sid"], r)
+            if got:
+                calls.setdefault(r["sid"], []).append((got["n"], got["call"], r))
+        for sid, lst in calls.items():
+            n, call, r = max(lst, key=lambda z: z[0])     # the best-documented story of the day speaks
+            test.append((s, _band(call, r["x1"]), _band(r["hab"], r["x1"])))
+        for r in today:
+            for key in (_mem_key(r["sid"], r), _mem_key("*", r)):
+                b = by.setdefault(key, {"n": 0, "up": 0, "down": 0, "flat": 0, "sum1": 0.0, "n5": 0, "up5": 0, "down5": 0, "sum5": 0.0})
+                b["n"] += 1
+                for cc in ("up", "down", "flat"):
+                    b[cc] += int(_band(cc, r["x1"]))
+                b["sum1"] = round(b["sum1"] + r["x1"], 3)
+                if r["x5"] is not None:
+                    b["n5"] += 1
+                    b["up5"] += int(r["x5"] > 1.0)
+                    b["down5"] += int(r["x5"] < -1.0)
+                    b["sum5"] = round(b["sum5"] + r["x5"], 3)
+            ex.setdefault(_mem_key(r["sid"], r), []).insert(0, {"at": r["at"], "title": r["title"], "x1": round(r["x1"], 2),
+                                                               "x5": round(r["x5"], 2) if r["x5"] is not None else None})
+    for k in ex:
+        del ex[k][MEMORY_EXAMPLES:]
+    out = {"stories": len(rows), "byKey": by, "examples": ex, "test": {"n": len(test)}}
+    if test:
+        import numpy as np
+        days = sorted({t[0] for t in test})
+        gain = {}
+        for s, a, h in test:
+            gain.setdefault(s, []).append(a - h)
+        rng = np.random.default_rng(seed)
+        boot = []
+        for _ in range(1000):
+            v = [x for s in rng.choice(days, len(days)) for x in gain[s]]
+            boot.append(100 * float(np.mean(v)))
+        hit = round(100 * sum(t[1] for t in test) / len(test), 1)
+        hab = round(100 * sum(t[2] for t in test) / len(test), 1)
+        low, high = round(float(np.percentile(boot, 5)), 1), round(float(np.percentile(boot, 95)), 1)
+        out["test"] = {"n": len(test), "sessions": len(days), "hit": hit, "habit": hab, "gainLow": low, "gainHigh": high,
+                       "promoted": len(days) >= MEMORY_PROMOTE_SESSIONS and low > 0}
+    return out
+
+
 def step(stocks, events, ciks, now, fetch_bars=fetch_daily, fetch_recent=None, il_date=None):
     """One scan's share of the collecting. Returns a short status for the site and the log."""
     today = il_date or now.date().isoformat()
@@ -261,11 +375,16 @@ def step(stocks, events, ciks, now, fetch_bars=fetch_daily, fetch_recent=None, i
         save(BARS, bars)
     if n_ev or n_sec or not ARCHIVE.exists():
         save(ARCHIVE, archive)
-    news = news_study(archive["events"], bars["t"], {s["id"]: s["ticker"] for s in stocks if s.get("ticker")})
+    tick = {s["id"]: s["ticker"] for s in stocks if s.get("ticker")}
+    news = news_study(archive["events"], bars["t"], tick)
+    try:
+        memory = event_memory(archive["events"], bars["t"], tick)
+    except Exception as ex:                       # the memory is a study: it must never stop the collecting
+        memory = {"error": str(ex)[:200]}
     have = [t for t, b in bars["t"].items() if b.get("d")]
     rows = sum(len(bars["t"][t]["d"]) for t in have)
     ev = archive["events"]
     return {"at": now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "tickers": len(have), "wanted": len(tickers),
             "stockDays": rows, "firstBar": min((bars["t"][t]["d"][0] for t in have), default=None),
-            "events": len(ev), "firstEvent": min((e["at"] for e in ev), default=None), "news": news,
+            "events": len(ev), "firstEvent": min((e["at"] for e in ev), default=None), "news": news, "memory": memory,
             "secCompanies": len(archive.get("sec", {})), "secFilings": sum(len(v["f"]) for v in archive.get("sec", {}).values())}

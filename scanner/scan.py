@@ -1984,7 +1984,7 @@ def post_mortems(forecasts, events, stocks_by_id, lessons, now, budget=2):
         if f.get("resolvedAt") != iso(now) or f.get("outcome") != "wrong" or f["dir"] == "flat":
             continue
         if (int(f.get("horizonDays") or 1) != 1 or (f.get("confidence") or 0) < 58 or not f.get("priceAt")
-                or f.get("basis") in ("base", "filing")):
+                or f.get("basis") in ("base", "filing", "memory")):
             continue
         chg = (f["priceAfter"] / f["priceAt"] - 1) * 100
         if abs(chg) < 2:
@@ -2101,7 +2101,7 @@ def calibration(forecasts):
     bins = {}
     for f in forecasts:
         if (f.get("outcome") and f["dir"] != "flat" and int(f.get("horizonDays") or 1) == 1 and "score" in f
-                and f.get("basis") not in ("base", "filing")):
+                and f.get("basis") not in ("base", "filing", "memory")):
             b = bins.setdefault(score_bin(f["score"]), [0, 0])
             b[0] += 1
             b[1] += f["outcome"] == "correct"
@@ -2199,7 +2199,7 @@ def news_dir(f):
     """The direction the news score named in this recorded call, whether or not it became the official call."""
     if "newsDir" in f:
         return f["newsDir"]
-    return f["dir"] if f.get("basis", "news") not in ("base", "filing") and f["dir"] != "flat" else None
+    return f["dir"] if f.get("basis", "news") not in ("base", "filing", "memory") and f["dir"] != "flat" else None
 
 
 def news_ok(f):
@@ -2363,7 +2363,7 @@ def resolve_forecasts(forecasts, prices, now, weights, bars=None):
 
 def accuracy_for(forecasts, stock_id):
     done = [f for f in forecasts if f["stockId"] == stock_id and f.get("outcome") and f["dir"] != "flat"
-            and int(f.get("horizonDays") or 1) == 1 and f.get("basis") not in ("base", "filing")]
+            and int(f.get("horizonDays") or 1) == 1 and f.get("basis") not in ("base", "filing", "memory")]
     return sum(f["outcome"] == "correct" for f in done) / len(done) if len(done) >= 10 else None
 
 
@@ -2452,7 +2452,7 @@ def weight_lessons(weights, lessons, now):
 def calibrate(forecasts, model, lessons, now):
     """If confident calls are right less often than hesitant ones, stop sounding confident."""
     done = [f for f in forecasts if f.get("outcome") and f["dir"] != "flat" and int(f.get("horizonDays") or 1) == 1
-            and f.get("basis") not in ("base", "filing")]
+            and f.get("basis") not in ("base", "filing", "memory")]
     hi = [f for f in done if f.get("confidence", 0) >= 55]
     lo = [f for f in done if f.get("confidence", 0) < 55]
     if len(hi) < 10 or len(lo) < 5:
@@ -3023,6 +3023,42 @@ def fresh_filing(events, sid, now, rules):
     return None
 
 
+MEMORY_HOURS = 36         # a story this recent still has its session ahead
+
+
+def memory_for(events, sid, now, memory):
+    """What similar past news did to this stock, for its latest story that the memory knows: the stock's
+    own earlier stories of the same kind and direction, or the same kind across all the stocks."""
+    best = None
+    for e in events:
+        if e.get("stockId") != sid or not e.get("at") or not 0 <= (now - parse_iso(e["at"])).total_seconds() < MEMORY_HOURS * 3600:
+            continue
+        got = research.memory_lookup(memory, sid, e)
+        if got and (not best or e["at"] > best[0]["at"]):
+            best = (e, got)
+    if not best:
+        return None
+    e, g = best
+    n5 = g.get("n5") or 0
+    return {"title": clip(e.get("title") or "", 160), "at": e["at"], "kind": e.get("label") or e.get("rule"), "dir": e.get("dir") or 0,
+            "scope": g["scope"], "n": g["n"], "up": round(100 * g["up"] / g["n"]), "down": round(100 * g["down"] / g["n"]),
+            "flat": round(100 * g["flat"] / g["n"]), "avg1": round(g["sum1"] / g["n"], 2), "call": g["call"],
+            "rate": round(100 * g[g["call"]] / g["n"]), "n5": n5,
+            "up5": round(100 * g["up5"] / n5) if n5 else None, "down5": round(100 * g["down5"] / n5) if n5 else None,
+            "avg5": round(g["sum5"] / n5, 2) if n5 else None, "examples": g.get("examples") or []}
+
+
+def memory_call(fc, mem, test):
+    """The memory makes the official call only after it has beaten the habit going forward in time, with the
+    low end of its range above zero, over enough sessions. Until then it is shown, not followed."""
+    if not mem or not (test or {}).get("promoted") or fc.get("basis") != "base":
+        return fc
+    word = {"up": "עלייה", "down": "ירידה", "flat": "ללא כיוון"}[mem["call"]]
+    return dict(fc, dir=mem["call"], basis="memory", confidence=max(40, min(65, mem["rate"])), strong=False,
+                reason=(fc.get("reason", "") + f" לפי {mem['n']} ידיעות דומות מהעבר, ביום שאחריהן: {word} ב-{mem['rate']}% "
+                        f"מהמקרים. הזיכרון הזה עבר את ההרגל של המניה במבחן לאורך זמן.").strip())
+
+
 def reacting_to_results(events, sid, now):
     """Has this company filed its results (8-K item 2.02) since the last session? Then the coming session is
     the one that reacts to them."""
@@ -3447,6 +3483,10 @@ def run(now=None):
             fc = make_forecast(score, reasons, acc_st, now, conf_cap, e_in, habit_rates, trust, trust_record,
                                earn_rule if earn_rule and reacting_to_results(events, st["id"], now) else None,
                                fresh_filing(events, st["id"], now, file_rules) if file_rules else None)
+            mem = memory_for(events, st["id"], now, state.get("memory")) if state.get("memory") else None
+            if mem:
+                out["memory"] = mem
+                fc = memory_call(fc, mem, (state.get("memory") or {}).get("test"))
             out["forecast"] = fc
             old_fc = prev.get(st["id"], {}).get("forecast") or {}
             old_dir = old_fc.get("dir")
@@ -3533,6 +3573,10 @@ def run(now=None):
                                                                           if not k.startswith("_")}, now,
                     research.fetch_daily, fetch_sec_recent if secret("SEC_CONTACT_EMAIL") else None, today_il)
     if res_info:
+        mem = res_info.pop("memory", None)
+        if mem and not mem.get("error"):
+            state["memory"] = mem                 # the full memory stays in the state; the site gets its test
+            res_info["memory"] = {"stories": mem.get("stories"), "test": mem.get("test")}
         state["research"] = res_info
     study = safe(study_step, state.get("study"), res_info, watch["stocks"], today_il, hour_il)
     if study:

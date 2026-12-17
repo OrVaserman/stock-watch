@@ -533,7 +533,7 @@ function fcRow(s){var f=s.forecast,box=el("div","fc");
   var d=dirOf(f.dir);box.appendChild(el("span",d==="up"?"c-up":d==="down"?"c-down":"mute",ARROW[d]+" "+DIR[d]));
   if(isNum(f.confidence)){box.appendChild(meter(f.confidence,d));box.appendChild(el("span","num mute",Math.round(f.confidence)+"%"))}
   if(f.strong){var sg=el("span","tag","תחזית חזקה");sg.title="בחמש שנים של המניות במעקב, תחזיות בביטחון כזה פגעו ב-63% מהמקרים";box.appendChild(sg)}
-  if(f.basis==="base")box.appendChild(el("span","tag",f.newsDir?"לפי הרגל, החדשות נבדקות ברקע":"לפי הרגל, בלי חדשות"));if(f.basis==="filing")box.appendChild(el("span","tag","לפי סוג הדיווח הרשמי, נמדד על שנים של דיווחים"));
+  if(f.basis==="base")box.appendChild(el("span","tag",f.newsDir?"לפי הרגל, החדשות נבדקות ברקע":"לפי הרגל, בלי חדשות"));if(f.basis==="filing")box.appendChild(el("span","tag","לפי סוג הדיווח הרשמי, נמדד על שנים של דיווחים"));if(f.basis==="memory")box.appendChild(el("span","tag","לפי ידיעות דומות מהעבר"));
   return box}
 function chg(n){var p=el("span","pill num "+(n>0?"up":n<0?"down":""),fmtPct(n));return p}
 function expectBox(u){var ex=u.expect,box=el("div","exrow");
@@ -757,6 +757,16 @@ function renderDetailInner(){var box=clear($("detail")),s=stock(S.sel);
       past.forEach(function(x){var rw=el("div","fh"),dd=dirOf(x.dir),o=x.outcome==="correct"?["pill up","פגעה"]:x.outcome==="wrong"?["pill down","החטיאה"]:["pill","ממתינה"];
         add(rw,el("span","num mute",fmtTime(x.at)),el("span",null,DIR[dd]+(isNum(x.horizonDays)?(x.horizonDays===1?" · ליום מסחר":" · ל-"+x.horizonDays+" ימי מסחר"):"")),el("span",o[0],o[1]));fp.appendChild(rw)})}
     main.appendChild(fp)}
+
+  var M=s.memory;
+  if(M&&isNum(M.n)){var mp=panel("ידיעות דומות מהעבר"),MT=((S.research||{}).memory||{}).test||{};
+    mp.appendChild(el("p",null,"הידיעה האחרונה: "+M.title));
+    mp.appendChild(el("p","sub",(M.scope==="own"?"ב-"+M.n+" ידיעות קודמות מאותו סוג על המניה הזאת":"ב-"+M.n+" ידיעות קודמות מאותו סוג על כל המניות במעקב")+", ביום המסחר שאחריהן:"));
+    var mg=el("div","kgrid");add(mg,kbox(M.up+"%","עלייה של יותר מחצי אחוז","c-up"),kbox(M.down+"%","ירידה של יותר מחצי אחוז","c-down"),kbox(M.flat+"%","בטווח של אחוז וחצי"),kbox(fpi(M.avg1),"תנועה ממוצעת"));mp.appendChild(mg);
+    if(M.n5)mp.appendChild(el("p","sub","ב-5 ימי המסחר שאחרי ("+M.n5+" מקרים): עלייה של יותר מאחוז ב-"+M.up5+"%, ירידה ב-"+M.down5+"%, תנועה ממוצעת "+fpi(M.avg5)+"."));
+    if(Array.isArray(M.examples)&&M.examples.length){mp.appendChild(el("h4","lbl","מקרים קודמים של המניה"));M.examples.forEach(function(x){var rw=el("div","fh");add(rw,el("span","num mute",shortDay(x.at)),el("span",null,x.title),el("span","num "+(x.x1>0?"c-up":x.x1<0?"c-down":"mute"),fpi(x.x1)+" למחרת"+(isNum(x.x5)?", "+fpi(x.x5)+" בשבוע":"")));mp.appendChild(rw)})}
+    mp.appendChild(el("p","note",isNum(MT.hit)?(MT.promoted?"במבחן לאורך זמן הזיכרון עבר את ההרגל של המניה ("+MT.hit+"% מול "+MT.habit+"%, ב-"+MT.sessions+" ימי מסחר), ולכן הוא יכול לקבוע את התחזית.":"במבחן לאורך זמן, שבו כל ידיעה נבדקת רק מול ידיעות שקדמו לה, הזיכרון פגע ב-"+MT.hit+"% מול "+MT.habit+"% להרגל של המניה, ב-"+MT.sessions+" ימי מסחר. לכן הוא מוצג כאן אבל עוד לא קובע את התחזית, ונבדק מחדש בכל סריקה."):"הזיכרון עוד נבנה. הוא יקבע תחזית רק אחרי שיעבור את ההרגל של המניה במבחן לאורך זמן."));
+    main.appendChild(mp)}
 
   var th=s.thesis;
   if(th&&(th.summary||th.bull||th.bear)){var tp=panel("ניתוח מלא של החברה");
