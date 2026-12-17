@@ -12,11 +12,18 @@
       "status": "traded",
       "queries": [
         "בנק הפועלים",
-        "Bank Hapoalim"
+        "Bank Hapoalim",
+        "הפועלים",
+        "בנק הפועלים דיווח",
+        "Hapoalim"
       ],
       "match": [
         "הפועלים",
         "hapoalim"
+      ],
+      "focus": true,
+      "leaders": [
+        "ידין ענתבי"
       ]
     },
     {
@@ -34,12 +41,16 @@
       "queries": [
         "Anthropic stock",
         "Anthropic",
-        "אנתרופיק"
+        "אנתרופיק",
+        "Anthropic shares",
+        "אנתרופיק מניה"
       ],
       "match": [
         "anthropic",
         "אנתרופיק",
-        "claude"
+        "claude",
+        "אנטרופיק",
+        "אנת'רופיק"
       ],
       "leaders": [
         "Dario Amodei"
@@ -47,7 +58,8 @@
       "x": [
         "AnthropicAI",
         "DarioAmodei"
-      ]
+      ],
+      "focus": true
     },
     {
       "id": "iai",
@@ -167,14 +179,25 @@
       "status": "traded",
       "queries": [
         "אלביט מערכות",
-        "Elbit Systems"
+        "Elbit Systems",
+        "Elbit Systems contract",
+        "ESLT stock",
+        "אלביט"
       ],
       "match": [
         "אלביט מערכות",
-        "elbit systems"
+        "elbit systems",
+        "אלביט",
+        "elbit"
       ],
       "leaders": [
         "בצלאל מכליס"
+      ],
+      "focus": true,
+      "notMatch": [
+        "אלביט הדמיה",
+        "elbit imaging",
+        "אלביט אימג'ינג"
       ]
     },
     {
@@ -316,17 +339,22 @@
       "currency": "USD",
       "status": "traded",
       "queries": [
-        "Palantir"
+        "Palantir",
+        "Palantir stock",
+        "פלנטיר"
       ],
       "match": [
-        "palantir"
+        "palantir",
+        "פלנטיר",
+        "פאלנטיר"
       ],
       "leaders": [
         "Alex Karp"
       ],
       "x": [
         "PalantirTech"
-      ]
+      ],
+      "focus": true
     },
     {
       "id": "nvda",

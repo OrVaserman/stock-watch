@@ -465,12 +465,14 @@ def fetch_commands(offset):
     return out
 
 
-def fetch_news(query, lang, window=None):
+def fetch_news(query, lang, window=None, fresh=False):
     """Headlines from Google News RSS: list of {title, source, url, at}. The last three days, or with
-    window=(first day, last day) the headlines of those dates."""
+    window=(first day, last day) the headlines of those dates, or with fresh=True only the last day.
+    Google ranks by relevance, not time, so on a busy name a new story can sit below older ones: the whole
+    feed (up to 100) is read, and focus stocks also get a last-day search where nothing older competes."""
     import feedparser
     hl, gl, ceid = ("he", "IL", "IL:he") if lang == "he" else ("en-US", "US", "US:en")
-    span = "when:3d"
+    span = "when:1d" if fresh else "when:3d"
     if window:
         after = (datetime.fromisoformat(window[0]) - timedelta(days=1)).date().isoformat()
         before = (datetime.fromisoformat(window[1]) + timedelta(days=1)).date().isoformat()
@@ -485,7 +487,7 @@ def fetch_news(query, lang, window=None):
     NEWS["ok"] += 1
     feed = feedparser.parse(r.content)
     out = []
-    for e in feed.entries[:100 if window else 30]:
+    for e in feed.entries[:100]:
         src = (e.get("source") or {}).get("title", "")
         title = e.get("title", "")
         if src and title.endswith(" - " + src):
@@ -1461,9 +1463,14 @@ def collect_events(stock, known_ids, now, full=True, extra=(), ai=None, qstats=N
     match += [n.split()[-1].lower() for n in stock.get("leaders", []) if len(n.split()[-1]) >= 5]
     if stock.get("display") and len(stock["display"]) >= 3:
         match.append(f"({stock['display'].lower()})")
+    skip = [m.lower() for m in stock.get("notMatch", [])]   # a namesake company ("אלביט הדמיה")
     new = []
     qs = queries_for(stock, full, extra, ai.get("queries", []), qstats, scan_n)
     jobs = [("google", q) for q in qs]
+    if stock.get("focus") and not is_macro:     # the last day alone, in each language, every scan
+        en = next((q for q in qs if not re.search(r"[֐-׿]", q)), None)
+        he = next((q for q in qs if re.search(r"[֐-׿]", q)), None)
+        jobs += [("google-day", q) for q in (en, he) if q]
     if full and not is_macro:
         he = next((q for q in qs if re.search(r"[֐-׿]", q)), None)
         jobs += [("bing", q) for q in dict.fromkeys([qs[0], he]) if q]
@@ -1473,6 +1480,9 @@ def collect_events(stock, known_ids, now, full=True, extra=(), ai=None, qstats=N
         lang = "he" if re.search(r"[֐-׿]", q) else "en"
         if engine == "google":
             items = safe(fetch_news, q, lang, default=[]) or []
+        elif engine == "google-day":
+            items = safe(fetch_news, q, lang, None, True, default=[]) or []
+            engine = "google"
         elif engine == "bing":
             items = safe(fetch_bing, q, lang, default=[]) or []
         else:
@@ -1487,6 +1497,8 @@ def collect_events(stock, known_ids, now, full=True, extra=(), ai=None, qstats=N
             if not title or (now - item["at"]) > timedelta(days=3):
                 continue
             if match and not any(m in title.lower() for m in match):
+                continue
+            if skip and any(m in title.lower() for m in skip):
                 continue
             eid = event_id(stock["id"], title)
             if eid in known_ids:
@@ -3143,7 +3155,9 @@ def run(now=None):
         if mv:   # still looking for the reason behind a sharp move: search harder for this stock
             en, word = st.get("nameEn") or st["name"], "falls" if mv["changePct"] < 0 else "jumps"
             extra += [f"{en} stock {word}", f"{en} shares why", f"מניית {st['name']}"]
-        new_events += collect_events(st, known, now, full or bool(mv), extra, ai_terms.get(st["id"]), qstats, scan_n)
+        # focus stocks (the owner's main ones) get the wide search, Bing and Yahoo on every scan, not every third
+        new_events += collect_events(st, known, now, full or bool(mv) or bool(st.get("focus")), extra,
+                                     ai_terms.get(st["id"]), qstats, scan_n)
     more_status = (state.get("more") or {}).get("status") or {}
     if full:        # the feeds read whole and the sources that need a key (Finnhub, X)
         got_more = safe(extra_sources, watch["stocks"], known, now, state.get("more"), today_il, hour_il)
@@ -3292,7 +3306,7 @@ def run(now=None):
                                "fix": f"החיפוש \"{e.get('q', '')}\" נוסף לסריקה הקבועה של המניה.", "auto": True})
 
     for st in watch["stocks"]:
-        out = {k: st[k] for k in ("id", "name", "category", "status") if k in st}
+        out = {k: st[k] for k in ("id", "name", "category", "status", "focus") if k in st}
         out.update(nameEn=st.get("nameEn", ""), ticker=st.get("display", ""), exchange=st.get("exchange", ""),
                    currency=st.get("currency", ""), statusNote=st.get("statusNote", ""), updatedAt=iso(now))
         if st.get("muted"):

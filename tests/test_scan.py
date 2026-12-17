@@ -955,3 +955,29 @@ scan.handle_commands({"stocks": []}, _st2)
 assert _st2["push"] == [] and "לא נקרא" in said[-1]
 scan.requests.post, scan.secret, scan.say, scan.fetch_commands = _old_post, _old_secret, _old_say, _old_fetch
 print("phone push checks passed")
+
+
+# ---- focus stocks: wide search every scan, a last-day search, and a namesake left out ----
+calls = []
+def _news(q, lang, window=None, fresh=False):
+    calls.append((q, fresh))
+    now_ = datetime(2026, 12, 17, 12, 0, tzinfo=timezone.utc)
+    return [{"title": "Elbit Imaging reports results", "source": "x", "url": "u1", "at": now_},
+            {"title": "אלביט זכתה בחוזה בגרמניה", "source": "גלובס", "url": "u2", "at": now_},
+            {"title": "Elbit Systems wins $500M contract", "source": "PR", "url": "u3", "at": now_ - timedelta(hours=30)}]
+_old_news = scan.fetch_news
+scan.fetch_news = _news
+foc = {"id": "eslt", "name": "אלביט מערכות", "nameEn": "Elbit Systems", "category": "defense", "focus": True,
+       "queries": ["אלביט מערכות", "Elbit Systems"], "match": ["אלביט", "elbit"], "notMatch": ["elbit imaging"]}
+got = scan.collect_events(foc, set(), datetime(2026, 12, 17, 12, 5, tzinfo=timezone.utc), full=True)
+assert ("Elbit Systems", True) in calls and ("אלביט מערכות", True) in calls, calls
+titles = {e["title"] for e in got}
+assert "Elbit Imaging reports results" not in titles and "אלביט זכתה בחוזה בגרמניה" in titles, titles
+assert all(e["via"] == "google" for e in got)
+calls.clear()
+scan.collect_events(dict(foc, focus=False), set(), datetime(2026, 12, 17, 12, 5, tzinfo=timezone.utc), full=True)
+assert not any(f for _, f in calls), "only focus stocks get the last-day search"
+scan.fetch_news = _old_news
+_src = Path(scan.__file__).read_text(encoding="utf-8")
+assert "for e in feed.entries[:100]:" in _src and "entries[:100 if window else 30]" not in _src, "the whole feed is read"
+print("focus search checks passed")

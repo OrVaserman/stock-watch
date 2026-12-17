@@ -597,7 +597,7 @@ function stockCard(s){var f=s.forecast,d=f&&f.dir?dirOf(f.dir):"flat",b=el("butt
   var av=el("span","av",s.ticker?String(s.ticker).slice(0,4):String(s.name||"?").slice(0,2));av.style.setProperty("--h",HUE[s.category]||220);idb.appendChild(av);
   if(recentImportant(s.id)){var dot=el("span","dot");dot.title="עדכון חשוב ב-24 השעות האחרונות";av.appendChild(dot)}
   if(isFav(s.id)){var st=el("span","star","★");st.title="מועדפת";av.appendChild(st)}
-  l.appendChild(el("div","c-name",s.name||s.id));
+  var cn=el("div","c-name",s.name||s.id);if(s.focus){var fb=el("small","mute"," · בפוקוס");fb.title="מניה בפוקוס: חיפוש חדשות רחב בכל סריקה";cn.appendChild(fb)}l.appendChild(cn);
   if(s.ticker)sub.appendChild(el("span","num",s.ticker));
   var ex=CAT[s.category]||"";if(ex)sub.appendChild(document.createTextNode((s.ticker?" · ":"")+ex));
   l.appendChild(sub);idb.appendChild(l);top.appendChild(idb);
@@ -632,7 +632,7 @@ function renderStocks(){var box=clear($("stockList")),q=S.q.trim().toLowerCase()
   if(!S.loaded){for(var k=0;k<3;k++)box.appendChild(el("div","card skel"));return}
   var F=favs(),sf=sortFn();
   var list=active().filter(function(s){if(S.cat==="fav"){if(F.indexOf(s.id)<0)return false}else if(S.cat!=="all"&&(s.category||"other")!==S.cat)return false;if(!q)return true;
-    return [s.name,s.nameEn,s.ticker].some(function(v){return typeof v==="string"&&v.toLowerCase().indexOf(q)>=0})}).sort(function(a,b){return (F.indexOf(b.id)>=0)-(F.indexOf(a.id)>=0)||sf(a,b)});
+    return [s.name,s.nameEn,s.ticker].some(function(v){return typeof v==="string"&&v.toLowerCase().indexOf(q)>=0})}).sort(function(a,b){return (F.indexOf(b.id)>=0)-(F.indexOf(a.id)>=0)||(b.focus?1:0)-(a.focus?1:0)||sf(a,b)});
   var tr=list.filter(function(s){return !s.status||s.status==="traded"}),nt=list.filter(function(s){return s.status&&s.status!=="traded"});
   tr.forEach(function(s){box.appendChild(stockCard(s))});
   if(nt.length){if(tr.length)box.appendChild(el("h3","sec","במעקב חדשות, לא נסחרות"));nt.forEach(function(s){box.appendChild(stockCard(s))})}
