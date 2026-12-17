@@ -779,7 +779,15 @@ weak = scan.make_forecast(9.0, ["חוזה (+)"], None, t13, base=dict(habit13, u
 assert weak["basis"] == "base" and weak["dir"] == "down" and weak["newsDir"] == "up", weak
 assert "11 מתוך 27" in weak["reason"] and weak["confidence"] <= 55
 same = scan.make_forecast(9.0, ["חוזה (+)"], None, t13, base=habit13, trust=0.43, record=(11, 27))
-assert same["dir"] == "up" and same["basis"] == "news" and same["confidence"] <= 47, "habit agrees: the news call stands, at the trust it has earned"
+assert same["dir"] == "up" and same["basis"] == "base" and "11 מתוך 27" not in same["reason"], "habit agrees: the habit speaks, the news is judged in the background"
+# unproven news never makes the official call, however hopeful the starting belief (Dec 17: news hit 2 of 9, habit 5)
+for rec in ((0, 0), (20, 29), (16, 30)):
+    nb = scan.make_forecast(9.0, ["חוזה (+)"], None, t13, base=habit13, trust=0.6, record=rec)
+    assert nb["basis"] == "base" and nb["newsDir"] == "up", (rec, nb)
+assert scan.news_proven(130, 200, 47) and not scan.news_proven(14, 30, 43) and not scan.news_proven(20, 29, 30)
+qs = scan.make_forecast(0.2, [], None, t13, base={"n": 60, "up": 0.1, "down": 0.1, "flat": 0.8}, trust=0.43)
+assert qs["dir"] == "flat" and qs.get("strong") and qs["confidence"] >= scan.STRONG_CONF, qs
+assert not weak.get("strong"), "up or down habit calls are not strong calls"
 strong = scan.make_forecast(9.0, ["חוזה (+)"], None, t13, base=dict(habit13, up=0.40, down=0.48), trust=0.62, record=(130, 200))
 assert strong["dir"] == "up" and strong["basis"] == "news" and 62 <= strong["confidence"] <= 66, strong
 quiet = scan.make_forecast(0.2, [], None, t13, base=habit13, trust=0.43)
@@ -884,7 +892,8 @@ plain = scan.make_forecast(0.2, [], None, t15, base=calm15, trust=0.43)
 react = scan.make_forecast(0.2, [], None, t15, base=calm15, trust=0.43, event=rule15)
 assert plain["dir"] == "flat" and react["dir"] == "up" and react["confidence"] == 50 and react["basis"] == "base", react
 assert "91" in react["reason"] and "5.5%" in react["reason"]
-news15 = scan.make_forecast(9.0, ["חוזה (+)"], None, t15, base={"n": 60, "up": 0.5, "down": 0.3, "flat": 0.3}, trust=0.6, event=rule15)
+news15 = scan.make_forecast(9.0, ["חוזה (+)"], None, t15, base={"n": 60, "up": 0.5, "down": 0.3, "flat": 0.3}, trust=0.6,
+                           record=(130, 200), event=rule15)
 assert news15["dir"] == "up" and news15["basis"] == "news", "a call that already names a direction is left alone"
 assert "דיווחים רשמיים" in scan.filing_lines(study15)[0] and scan.filing_lines({}) == []
 print("results-day checks passed")

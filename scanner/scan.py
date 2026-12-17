@@ -2231,6 +2231,22 @@ def fast_words(base, direction):
             f"(כ-{fast['usual']}%), ולכן ההערכה {'מצפה לתזוזה' if direction != 'flat' else 'נוטה להישארות בטווח'}.")
 
 
+NEWS_PROVE_N = 30         # judged news calls needed before the news may make the official call
+STRONG_CONF = 60          # a habit call this sure is a "strong call": on five years of the watched stocks, right 63%
+
+
+def news_proven(k, n, earned):
+    """Whether calls named by the news have earned the right to replace the habit: on their own record alone,
+    with no starting belief, even the low end of a fair range (one-sided 90%) must beat the habit's measured
+    hit. Until Dec 17 the news won whenever a hopeful starting belief (45%) said so, and on the bot's own
+    record those calls were right 2 times in 9 where the habit would have been right 5 times."""
+    if n < NEWS_PROVE_N:
+        return False
+    p, z = k / n, 1.2816
+    low = (p + z * z / (2 * n) - z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n))) / (1 + z * z / n)
+    return low > earned / 100
+
+
 def make_forecast(score, reasons, accuracy, now, cap=None, earnings_in=None, base=None, trust=None, record=None,
                   event=None, filing=None):
     thr = PARAMS["threshold"]
@@ -2245,10 +2261,12 @@ def make_forecast(score, reasons, accuracy, now, cap=None, earnings_in=None, bas
         move = max(("up", "down"), key=lambda d: rt[d])
         lean, earned = ((move, habit_confidence("move", rt[move])) if rt[move] >= rt["flat"] + BASE_MARGIN
                         else ("flat", habit_confidence("flat", rt["flat"])))
-        if earned / 100 > trust and lean != said:
-            k, n = record or (0, 0)
-            reasons = list(reasons) + [f"החדשות מצביעות על {'עלייה' if said == 'up' else 'ירידה'}, אבל תחזיות לפי חדשות "
-                                       f"פגעו עד עכשיו ב-{k} מתוך {n}, פחות מההרגל של המניה. הן ממשיכות להיבדק ברקע"]
+        k, n = record or (0, 0)
+        if not news_proven(k, n, earned):
+            if lean != said:
+                reasons = list(reasons) + [f"החדשות מצביעות על {'עלייה' if said == 'up' else 'ירידה'}, אבל תחזיות לפי "
+                                           f"חדשות פגעו עד עכשיו ב-{k} מתוך {n}, לא יותר מההרגל של המניה. הן ממשיכות "
+                                           f"להיבדק ברקע"]
             direction = "flat"                                  # falls through to the habit call below
     # a smooth curve: strong signals approach 70%, never past it, until the record says otherwise
     conf = 40 + 30 * (1 - math.exp(-abs(score) / 5)) if direction != "flat" else 40
@@ -2312,8 +2330,11 @@ def make_forecast(score, reasons, accuracy, now, cap=None, earnings_in=None, bas
             conf = min(conf, 55)   # headlines were sorted by keywords only, so do not sound sure
     text = "אותות: " + ", ".join(reasons) + "." if reasons else "" if base_text else "אין אותות מספיק חזקים לכיוון כלשהו."
     text = (text + " " + base_text).strip()
-    return {"dir": direction, "confidence": round(conf), "reason": text, "at": iso(now), "score": round(score, 2),
-            "basis": basis, "newsDir": said}
+    out = {"dir": direction, "confidence": round(conf), "reason": text, "at": iso(now), "score": round(score, 2),
+           "basis": basis, "newsDir": said}
+    if basis == "base" and round(conf) >= STRONG_CONF:
+        out["strong"] = True
+    return out
 
 
 def resolve_forecasts(forecasts, prices, now, weights, bars=None):
@@ -2708,6 +2729,10 @@ def kpi_snapshot(forecasts, search, paper_sum, lessons, model, now):
             snap["trdAvg"] = round(sum(trd) / len(trd), 2)
             snap["trdPos"] = round(100 * sum(t > 0 for t in trd) / len(trd))
         snap["trust"] = round(100 * news_trust(forecasts))
+        strong = [f for f in done if f.get("basis") == "base" and (f.get("confidence") or 0) >= STRONG_CONF]
+        snap["strongN"] = len(strong)
+        if strong:                             # the calls the site marks as strong, judged on their own
+            snap["strongHit"] = round(100 * sum(f["outcome"] == "correct" for f in strong) / len(strong))
         d = [f for f in done if f["dir"] != "flat"]
         snap["dirN"] = len(d)
         if d:
