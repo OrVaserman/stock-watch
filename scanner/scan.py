@@ -67,12 +67,27 @@ MODEL_RESERVE = 25        # kept for the digests, post-mortems and the nightly r
                           # of it, and it is paced through the day so evening news is read by the model too
 
 
+# How the day's headline-reading calls are spread over the hours in Israel: (from, to, weight). News comes
+# mostly while the markets trade. Until Dec 19 the calls were spread evenly and a little ahead, so 38 of the
+# 85 were allowed by 07:00 and the last one was gone by 20:50: in the second half of the US session and after
+# its close, when results come out, no headline was read by the model at all. On a trading day the reader
+# was at its limit in every scan (67 of 67 on Dec 18), so the hours the calls go to decide what gets read.
+PACE = ((0, 2, 1.0),      # US after-hours: results and the first reactions to them
+        (2, 7, 0.25),     # the quiet hours
+        (7, 15, 1.0),     # Tel Aviv's session and the US pre-market
+        (15, 24, 1.6))    # the US session and its close
+PACE_START = 8            # calls that may be used straight after midnight
+
+
 def classify_allowance(now=None):
     """How many headline-reading calls may have been used by this time of day."""
     now = now or datetime.now(timezone.utc)
     t = now.astimezone(IL)
-    frac = (t.hour * 60 + t.minute) / 1440
-    return min(MODEL_DAILY_CAP - MODEL_RESERVE, 15 + int((MODEL_DAILY_CAP - MODEL_RESERVE - 15) * frac * 1.15))
+    h = t.hour + t.minute / 60
+    total = sum((b - a) * w for a, b, w in PACE)
+    done = sum((min(h, b) - a) * w for a, b, w in PACE if h > a)
+    cap = MODEL_DAILY_CAP - MODEL_RESERVE
+    return min(cap, PACE_START + int((cap - PACE_START) * done / total))
 MIN_SAMPLES = 8           # forecasts of one signal type needed before its weight is adjusted
 
 # Language model for reading headlines and writing the daily analysis. Any provider with an
@@ -1307,13 +1322,48 @@ Return only JSON: {"score":<-100..100, overall lean>,"summary":<3-5 sentences>,"
 READ_IDS = set()     # headlines the model read in this run (kept or judged irrelevant)
 
 
+READ_IDLE_MIN = 45
+
+
+def reader_idle(now=None):
+    """Has the model answered nothing for READ_IDLE_MIN minutes?"""
+    try:
+        last = datetime.fromisoformat(LLM["ok"])
+    except (KeyError, TypeError, ValueError):
+        return True
+    return (now or datetime.now(timezone.utc)) - last >= timedelta(minutes=READ_IDLE_MIN)
+
+
+def reading_order(candidates, stocks_by_id):
+    """The order headlines go to the model in. The day has fewer calls than headlines, so what is read first
+    matters: every stock's best headline before any stock's second (a flood about one stock does not hold the
+    others back), the focus stocks first among them, and within a stock a headline a keyword rule already
+    found weighty, from a better source, newer."""
+    worth = lambda e: (not e.get("norule") and e.get("weight", 1) >= 3, e.get("quality", 0), e.get("at", ""))
+    by = {}
+    for e in candidates:
+        by.setdefault(e["stockId"], []).append(e)
+    ranked = []
+    for sid, evs in by.items():
+        focus = bool((stocks_by_id.get(sid) or {}).get("focus"))
+        ranked += [(k, not focus, e) for k, e in enumerate(sorted(evs, key=worth, reverse=True))]
+    ranked.sort(key=lambda x: (x[0], x[1]))
+    return [e for _, _, e in ranked]
+
+
 def refine_with_model(candidates, stocks_by_id, allow=None):
     """Let the language model re-read the new headlines. Returns the events to keep. allow: the number of
     model calls that may have been used today (default: the paced allowance for live news)."""
     calls = 0
+    candidates = reading_order(candidates, stocks_by_id)
     for start in range(0, len(candidates), CLASSIFY_BATCH):
-        if calls >= CLASSIFY_MAX_CALLS or BUDGET["used"] >= (classify_allowance() if allow is None else allow):
+        if calls >= CLASSIFY_MAX_CALLS:
             break
+        if BUDGET["used"] >= (classify_allowance() if allow is None else allow):
+            # past the pace for this hour. Live news still gets one call when the reader has been silent for
+            # READ_IDLE_MIN minutes, so new headlines never wait much longer than that while the day's calls last
+            if not (allow is None and calls == 0 and BUDGET["used"] < MODEL_DAILY_CAP - MODEL_RESERVE and reader_idle()):
+                break
         chunk = candidates[start:start + CLASSIFY_BATCH]
         payload = []
         for i, e in enumerate(chunk):

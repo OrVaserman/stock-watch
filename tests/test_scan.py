@@ -1079,3 +1079,54 @@ assert "nvdabig" in ids and "nvdaold" not in ids and "esltdeal" in ids and "eslt
 assert sum(e.get("story") == "same" for e in kept) == 2, "one story does not fill the memory"
 assert len(scan.retain_events(flood + [item(f"s{k}", i, i) for k in range(20) for i in range(80)], rn)) == scan.MAX_EVENTS
 print("news memory size checks passed")
+
+# ---- the day's reading calls follow the news, and the best headline of every stock is read first -------------
+il = lambda hh, mm=0: datetime(2026, 12, 21, hh, mm, tzinfo=scan.IL)
+cap = scan.MODEL_DAILY_CAP - scan.MODEL_RESERVE
+al = scan.classify_allowance
+assert al(il(0, 0)) == scan.PACE_START and al(il(23, 59)) in (cap - 1, cap), "the last call is kept for the end of the day"
+assert [al(il(h)) for h in range(24)] == sorted(al(il(h)) for h in range(24)), "never goes down within a day"
+assert al(il(7)) <= 20, "the quiet hours take little"
+assert al(il(21)) <= cap - 12, "calls are left for the end of the US session and the results after it"
+assert al(il(24 - 1)) - al(il(15)) >= 2 * (al(il(15)) - al(il(7))) * 0.6, "the US session gets the larger share"
+assert al(il(2)) - al(il(0)) >= 4, "the two hours after the US close are read at full pace"
+sb = {"poli": {"focus": True}, "nvda": {}, "ktos": {}}
+cand = ([{"id": f"n{i}", "stockId": "nvda", "at": f"2026-12-21T10:{i:02d}:00Z", "norule": True, "weight": 1, "quality": 0.7} for i in range(20)]
+        + [{"id": "nbig", "stockId": "nvda", "at": "2026-12-21T09:00:00Z", "norule": False, "weight": 4, "quality": 0.7},
+           {"id": "k1", "stockId": "ktos", "at": "2026-12-21T08:00:00Z", "norule": True, "weight": 1, "quality": 0.6},
+           {"id": "k2", "stockId": "ktos", "at": "2026-12-21T08:30:00Z", "norule": True, "weight": 1, "quality": 1.0},
+           {"id": "p1", "stockId": "poli", "at": "2026-12-21T07:00:00Z", "norule": True, "weight": 1, "quality": 0.6}])
+order = [e["id"] for e in scan.reading_order(cand, sb)]
+assert order[:3] == ["p1", "nbig", "k2"], order[:5]            # the focus stock, then each stock's best
+assert order[3:5] == ["n19", "k1"] and sorted(order) == sorted(e["id"] for e in cand), order[:6]
+print("reading pace and order checks passed")
+
+# past the hour's pace, live news still gets one call when the reader has been silent for 45 minutes
+asked = []
+def counting_model(models, system, user, max_tokens=0):
+    asked.append(1)
+    return {"items": []}
+real_ask, real_allow = scan.ask_model, scan.classify_allowance
+scan.ask_model, scan.classify_allowance = counting_model, lambda now=None: 20
+mk_c = lambda i: {"id": f"c{i}", "stockId": "nvda", "at": "2026-12-21T10:00:00Z", "title": f"headline {i}", "source": "Reuters",
+                  "norule": True, "weight": 1, "quality": 1.0, "classifiedBy": "rules"}
+ago = lambda m: (datetime.now(timezone.utc) - timedelta(minutes=m)).isoformat(timespec="seconds")
+scan.BUDGET["used"] = 30
+scan.LLM["ok"] = ago(10)
+scan.refine_with_model([mk_c(i) for i in range(40)], {"nvda": {}})
+assert asked == [], "past the pace and the reader answered ten minutes ago: wait"
+scan.LLM["ok"] = ago(50)
+scan.refine_with_model([mk_c(i) for i in range(40)], {"nvda": {}})
+assert asked == [1], "silent for 50 minutes: one call, not three"
+asked.clear()
+scan.refine_with_model([mk_c(i) for i in range(40)], {"nvda": {}}, allow=20)
+assert asked == [], "old headlines (the backfill passes its own limit) never get the extra call"
+scan.BUDGET["used"] = scan.MODEL_DAILY_CAP - scan.MODEL_RESERVE
+scan.refine_with_model([mk_c(i) for i in range(40)], {"nvda": {}})
+assert asked == [], "the day's reading calls are used up: the reserve is not touched"
+scan.BUDGET["used"] = 5
+scan.refine_with_model([mk_c(i) for i in range(40)], {"nvda": {}})
+assert len(asked) == scan.CLASSIFY_MAX_CALLS, "under the pace: as before"
+scan.ask_model, scan.classify_allowance = real_ask, real_allow
+scan.BUDGET["used"] = 0
+print("reader idle checks passed")
