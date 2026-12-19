@@ -1007,6 +1007,131 @@ def ask_gemini_native(model, system, user, max_tokens):
     return r
 
 
+# Appended to every instruction: the slips that made answers unreadable. On Dec 18-19 about one answer in
+# four was thrown away for one of them, most often a double quote inside Hebrew text (ארה"ב, מנכ"ל).
+JSON_RULES = ("\n\nOutput rules: answer with one valid JSON object and nothing else, no code fences. Inside a string "
+              "value never write the double-quote character: write Hebrew acronyms with ״ (ארה״ב, מנכ״ל, דו״ח) and "
+              "quote names with single quotes. Numbers carry no plus sign (1, not +1). No comma before a closing "
+              "bracket.")
+_WS = " \t\r\n"
+
+
+def _repair_json(s):
+    """Mend the slips a model makes in JSON it writes by hand: a double quote inside a string (Hebrew acronyms
+    carry one), a comma before a closing bracket, a plus sign on a number, a raw line break inside a string,
+    Python's True/False/None. A quote ends its string only if what follows could follow a string."""
+    out, i, n, in_str, is_value, last = [], 0, len(s), False, False, ""
+    while i < n:
+        ch = s[i]
+        if in_str:
+            if ch == "\\" and i + 1 < n:
+                out.append(s[i:i + 2])
+                i += 2
+                continue
+            if ch == '"':
+                j = i + 1
+                while j < n and s[j] in _WS:
+                    j += 1
+                nxt = s[j] if j < n else ""
+                ends = nxt in ("", "}", "]") or (nxt == ":" and not is_value)
+                if nxt == ",":                      # a comma ends the string only if a new item starts after it
+                    k = j + 1
+                    while k < n and s[k] in _WS:
+                        k += 1
+                    ends = k >= n or s[k] in '"{[}]'
+                if ends:
+                    in_str, last = False, '"'
+                    out.append(ch)
+                else:
+                    out.append('\\"')
+            elif ch == "\n":
+                out.append("\\n")
+            elif ch == "\r":
+                pass
+            elif ch == "\t":
+                out.append("\\t")
+            else:
+                out.append(ch)
+            i += 1
+            continue
+        if ch == '"':
+            in_str, is_value = True, last == ":"
+            out.append(ch)
+        elif ch == ",":
+            j = i + 1
+            while j < n and s[j] in _WS:
+                j += 1
+            if j < n and s[j] in "}]":
+                i += 1                              # a comma before a closing bracket
+                continue
+            out.append(ch)
+            last = ch
+        elif ch == "+" and last in (":", "[", ",") and i + 1 < n and s[i + 1].isdigit():
+            pass                                    # +1
+        elif s.startswith(("True", "False", "None"), i) and last in (":", "[", ","):
+            word = "True" if s.startswith("True", i) else "False" if s.startswith("False", i) else "None"
+            out.append({"True": "true", "False": "false", "None": "null"}[word])
+            i += len(word)
+            last = "e"
+            continue
+        else:
+            out.append(ch)
+            if ch not in _WS:
+                last = ch
+        i += 1
+    return "".join(out)
+
+
+def _salvage_items(s):
+    """When part of an answer is beyond repair (one broken item, or the answer was cut off), keep the items that
+    are whole: each object of the "items" list read on its own."""
+    m = re.search(r'"items"\s*:\s*\[', s)
+    if not m:
+        return None
+    items, depth, start = [], 0, None
+    for i in range(m.end(), len(s)):
+        ch = s[i]
+        if ch == "{":
+            if depth == 0:
+                start = i
+            depth += 1
+        elif ch == "}" and depth:
+            depth -= 1
+            if depth == 0:
+                for text in (s[start:i + 1], _repair_json(s[start:i + 1])):
+                    try:
+                        obj = json.loads(text)
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(obj, dict):
+                        items.append(obj)
+                    break
+        elif ch == "]" and depth == 0:
+            break
+    return items or None
+
+
+def parse_model_json(text):
+    """The JSON object in a model's answer, mended where it can be. Returns (object, how): how is "" for a clean
+    answer, "mended" when slips were repaired, "partial" when only the whole items could be kept."""
+    s = re.sub(r"\s*```\s*$", "", re.sub(r"^\s*```[a-zA-Z]*\s*", "", text or ""))
+    a, b = s.find("{"), s.rfind("}")
+    if a < 0:
+        raise ValueError("no JSON object in the answer")
+    body = s[a:b + 1] if b > a else s[a:]
+    try:
+        return json.loads(body), ""
+    except json.JSONDecodeError as first:
+        fixed = _repair_json(body)
+        try:
+            return json.loads(fixed), "mended"
+        except json.JSONDecodeError:
+            items = _salvage_items(_repair_json(s[a:])) or _salvage_items(s[a:])
+            if items:
+                return {"items": items}, "partial"
+            raise first
+
+
 def ask_model(kind, system, user, max_tokens=3000):
     """One chat request to the configured provider. Returns parsed JSON, or None when unavailable."""
     provider = llm_provider()
@@ -1022,6 +1147,7 @@ def ask_model(kind, system, user, max_tokens=3000):
         print(f"[info] {provider['name']} models for {kind}: {LLM[kind]}")
     if not LLM[kind]:
         return None
+    system = system + JSON_RULES
     for model in list(LLM[kind]):
         for attempt in (1, 2):
             r = None
@@ -1030,12 +1156,22 @@ def ask_model(kind, system, user, max_tokens=3000):
                 if native:
                     r = ask_gemini_native(model, system, user, max_tokens)
                 else:
-                    r = requests.post(provider["base"] + "/chat/completions", timeout=90,
-                                      headers={"Authorization": "Bearer " + secret(provider["env"]),
-                                               "Content-Type": "application/json"},
-                                      json={"model": model, "temperature": 0.1, "max_tokens": max_tokens,
-                                            "messages": [{"role": "system", "content": system},
-                                                         {"role": "user", "content": user}]})
+                    # JSON mode makes the provider itself keep the answer well-formed. A model that refuses
+                    # the setting (HTTP 400) is asked again without it, and remembered for the rest of the run.
+                    plain = LLM.setdefault("plainJson", [])
+                    body = {"model": model, "temperature": 0.1, "max_tokens": max_tokens,
+                            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
+                    post = lambda payload: requests.post(
+                        provider["base"] + "/chat/completions", timeout=90, json=payload,
+                        headers={"Authorization": "Bearer " + secret(provider["env"]), "Content-Type": "application/json"})
+                    if model in plain:
+                        r = post(body)
+                    else:
+                        r = post(dict(body, response_format={"type": "json_object"}))
+                        if r.status_code == 400 and "api key" not in r.text.lower():
+                            plain.append(model)
+                            print(f"[info] model {model} refused JSON mode (HTTP 400): asking without it")
+                            r = post(body)
                     if (r.status_code in (400, 401, 403) and provider["name"] == "Gemini"
                             and "api key" in r.text.lower()):
                         LLM["native"] = True       # this key works only through Gemini's own API: use that from now on
@@ -1070,13 +1206,19 @@ def ask_model(kind, system, user, max_tokens=3000):
                     text = r.json()["candidates"][0]["content"]["parts"][0]["text"]
                 else:
                     text = r.json()["choices"][0]["message"]["content"]
-                got = json.loads(text[text.index("{"): text.rindex("}") + 1])
+                got, how = parse_model_json(text)
+                if how:
+                    LLM["mended"] = LLM.get("mended", 0) + 1
+                    print(f"[info] model {model}: answer {how}"
+                          + (f" ({len(got.get('items') or [])} whole items kept)" if how == "partial" else ""))
                 BUDGET["used"] += 1              # only answered calls count against the day's allowance
                 LLM["ok"], LLM["model"] = datetime.now(timezone.utc).isoformat(timespec="seconds"), model
                 LLM.pop("error", None)
                 return got
             except Exception as exc:
                 body = f" | body={r.text[:200]!r}" if r is not None else ""
+                if isinstance(exc, json.JSONDecodeError):      # show the place the answer broke, not the envelope
+                    body = f" | near={exc.doc[max(0, exc.pos - 90):exc.pos + 40]!r}"
                 print(f"[warn] model {model}: {exc}{body}")
                 LLM["error"] = f"{model}: {exc}"[:200]
                 break

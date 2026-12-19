@@ -1,0 +1,99 @@
+"""The model's answers: reading JSON that was written with slips, and asking for JSON mode safely.
+Nothing here touches the network."""
+import json
+import os
+import sys
+import time
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scanner"))
+os.environ["GEMINI_API_KEY"] = "test-key"
+import scan  # noqa: E402
+
+P = scan.parse_model_json
+
+# a clean answer, with or without a code fence, is read as it is
+assert P('{"items":[{"i":0,"dir":1}]}') == ({"items": [{"i": 0, "dir": 1}]}, "")
+assert P('```json\n{"items": [{"i": 0}]}\n```') == ({"items": [{"i": 0}]}, "")
+assert P('Here you go:\n{"a": 1}\nThanks') == ({"a": 1}, "")
+
+# a double quote inside Hebrew text: acronyms, a quoted name before a comma, before a colon
+got, how = P('{"items":[{"i":0,"he":"ארה"ב הטילה מכס על שבבים","why":"מנכ"ל החברה אמר: "טוב", ואז עזב","dir":1}]}')
+assert how == "mended" and got["items"][0]["he"] == 'ארה"ב הטילה מכס על שבבים', got
+assert got["items"][0]["why"] == 'מנכ"ל החברה אמר: "טוב", ואז עזב' and got["items"][0]["dir"] == 1
+got, how = P('{"items":[{"i":0,"why":"לפי "גלובס": החברה זכתה בחוזה","he":"דו"ח שנתי"}]}')
+assert how == "mended" and got["items"][0]["why"] == 'לפי "גלובס": החברה זכתה בחוזה' and got["items"][0]["he"] == 'דו"ח שנתי'
+# the last value of an object may end with a quoted word
+got, how = P('{"items":[{"i":0,"he":"החברה קוראת לזה "מהפכה""}]}')
+assert how == "mended" and got["items"][0]["he"] == 'החברה קוראת לזה "מהפכה"', got
+
+# a plus sign, commas before closing brackets, Python's words, a raw line break in a string
+got, how = P('{"items": [\n  {"i": 0, "dir": +1, "relevant": True, "effect": None, "effects": [1, 2,],\n   "why": "שורה\nשנייה",\n  },\n],}')
+assert how == "mended" and got == {"items": [{"i": 0, "dir": 1, "relevant": True, "effect": None, "effects": [1, 2], "why": "שורה\nשנייה"}]}, got
+# words that only look like Python's inside a string are left alone
+assert P('{"a": "None of these, True story", "b": [1,]}')[0] == {"a": "None of these, True story", "b": [1]}
+
+# one item beyond repair among three: the other two are kept
+got, how = P('{"items":[{"i":0,"dir":1},{"i":1,"dir": ,"weight":2},{"i":2,"dir":-1,"he":"צה"ל הזמין"}]}')
+assert how == "partial" and [x["i"] for x in got["items"]] == [0, 2] and got["items"][1]["he"] == 'צה"ל הזמין', got
+# an answer cut off in the middle of the third item
+got, how = P('```json\n{"items":[{"i":0,"dir":1,"effects":[{"s":"amd","d":1}]},{"i":1,"dir":0},{"i":2,"dir":1,"he":"חצי משפ')
+assert how == "partial" and [x["i"] for x in got["items"]] == [0, 1] and got["items"][0]["effects"] == [{"s": "amd", "d": 1}], got
+
+# nothing to read: the first error is the one reported
+for bad in ("no json here", '{"digest": "טקסט "שבור" , ועוד'):
+    try:
+        P(bad)
+        raise AssertionError("should not parse: " + bad)
+    except ValueError:
+        pass
+print("answer parsing checks passed")
+
+
+# ---- asking: JSON mode, and a model that refuses it ---------------------------------------
+class R:
+    def __init__(self, status, text):
+        self.status_code, self.text = status, text
+
+    def json(self):
+        return json.loads(self.text)
+
+
+def answer(content):
+    return R(200, json.dumps({"choices": [{"message": {"content": content}}]}))
+
+
+calls = []
+
+
+def fake_post(url, timeout=0, headers=None, json=None, **kw):
+    calls.append(json)
+    if json["model"] == "old-model" and "response_format" in json:
+        return R(400, '{"error": {"message": "JSON mode is not enabled for this model"}}')
+    return answer('{"items":[{"i":0,"he":"ארה"ב","dir":+1}]}')
+
+
+scan.requests.post = fake_post
+scan.LLM.clear()
+scan.LLM.update(provider="Gemini", fast=["old-model", "new-model"])
+scan.BUDGET["used"] = 0
+scan.CLOCK["start"] = time.monotonic()
+got = scan.ask_model("fast", "system text", "user text")
+assert got == {"items": [{"i": 0, "he": 'ארה"ב', "dir": 1}]}, got
+assert len(calls) == 2 and "response_format" in calls[0] and "response_format" not in calls[1]
+assert calls[0]["messages"][0]["content"].startswith("system text") and "ארה״ב" in calls[0]["messages"][0]["content"]
+assert scan.LLM["fast"] == ["old-model", "new-model"], "a model that refuses JSON mode is kept, not dropped"
+assert scan.LLM["plainJson"] == ["old-model"] and scan.LLM["mended"] == 1 and scan.BUDGET["used"] == 1
+calls.clear()
+scan.ask_model("fast", "s", "u")
+assert len(calls) == 1 and "response_format" not in calls[0], "remembered: not asked for JSON mode again"
+# a model that takes JSON mode is asked with it, once
+scan.LLM.update(fast=["new-model"])
+calls.clear()
+assert scan.ask_model("fast", "s", "u")["items"][0]["dir"] == 1
+assert len(calls) == 1 and calls[0]["response_format"] == {"type": "json_object"}
+# a 400 about the key is not mistaken for a refusal of JSON mode
+scan.requests.post = lambda url, **kw: R(400, '{"error": {"message": "API key not valid"}}')
+scan.LLM.update(fast=["new-model"], plainJson=[])
+scan.ask_model("fast", "s", "u")
+assert scan.LLM["plainJson"] == []
+print("asking checks passed")
