@@ -1084,7 +1084,7 @@ print("news memory size checks passed")
 
 # ---- the day's reading calls follow the news, and the best headline of every stock is read first -------------
 il = lambda hh, mm=0: datetime(2026, 12, 21, hh, mm, tzinfo=scan.IL)
-cap = scan.MODEL_DAILY_CAP - scan.MODEL_RESERVE
+cap = scan.MODEL_DAILY_CAP - scan.MODEL_RESERVE - scan.BACKFILL_DAILY
 al = scan.classify_allowance
 assert al(il(0, 0)) == scan.PACE_START and al(il(23, 59)) in (cap - 1, cap), "the last call is kept for the end of the day"
 assert [al(il(h)) for h in range(24)] == sorted(al(il(h)) for h in range(24)), "never goes down within a day"
@@ -1132,3 +1132,45 @@ assert len(asked) == scan.CLASSIFY_MAX_CALLS, "under the pace: as before"
 scan.ask_model, scan.classify_allowance = real_ask, real_allow
 scan.BUDGET["used"] = 0
 print("reader idle checks passed")
+
+
+# old headlines keep a few calls a day of their own, in the quiet hours, and live news is not charged for them
+real_ask = scan.ask_model
+took = []
+def reading_model(models, system, user, max_tokens=0):
+    took.append(1)
+    scan.BUDGET["used"] += 1
+    return {"items": [{"i": i, "relevant": True, "type": "other", "dir": 0, "weight": 1} for i in range(len(json.loads(user)))]}
+scan.ask_model = reading_model
+scan.llm_ready = lambda: True
+qd = lambda n: [{"id": f"q{i}", "stockId": "amd", "at": "2026-11-20T10:00:00Z", "title": f"old headline {i}", "source": "Reuters",
+                 "norule": True, "weight": 1, "quality": 1.0, "classifiedBy": "rules", "via": "backfill"} for i in range(n)]
+wl = [{"id": "amd", "name": "AMD", "status": "traded", "queries": ["AMD"], "match": ["amd"]}]
+night = datetime(2026, 12, 21, 3, 0, tzinfo=scan.IL)
+scan.BUDGET["used"] = scan.classify_allowance(night) + 3          # live news is already past its pace
+bfq = {"v": 2, "i": 1, "seen": 50, "inWindow": 50, "kept": 0, "queue": qd(200), "anchor": "2026-12-09", "at": "2026-12-20", "used": 9}
+out_bf, arch = scan.backfill_step(bfq, wl, {"amd": wl[0]}, night, "2026-12-21")
+assert len(took) == min(scan.BACKFILL_DAILY, scan.CLASSIFY_MAX_CALLS) and out_bf["used"] == len(took) and len(arch) == 16 * len(took), (len(took), out_bf["used"])
+out_bf, _ = scan.backfill_step(out_bf, wl, {"amd": wl[0]}, night, "2026-12-21")
+assert out_bf["used"] == scan.BACKFILL_DAILY, "the rest of the day's own calls"
+n_before = len(took)
+out_bf, _ = scan.backfill_step(out_bf, wl, {"amd": wl[0]}, night, "2026-12-21")
+assert len(took) == n_before, "its own calls are used up: it waits for spare ones"
+noon = datetime(2026, 12, 21, 12, 0, tzinfo=scan.IL)
+scan.BUDGET["used"] = scan.classify_allowance(noon)
+day_bf, _ = scan.backfill_step(dict(bfq, at="2026-12-21", used=0), wl, {"amd": wl[0]}, noon, "2026-12-21")
+assert len(took) == n_before and day_bf["used"] == 0, "outside the quiet hours it takes only what live news leaves"
+# live news: the calls old headlines took are not held against its pace
+scan.classify_allowance = lambda now=None: 20
+scan.LLM["ok"] = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat(timespec="seconds")
+scan.BUDGET["used"], scan.BF_USED["n"] = 23, 5
+took.clear()
+scan.refine_with_model([dict(e, via="google") for e in qd(10)], {"amd": wl[0]})
+assert len(took) == 1, "18 live calls against a pace of 20: read"
+scan.BUDGET["used"], scan.BF_USED["n"] = 23, 0
+took.clear()
+scan.refine_with_model([dict(e, via="google") for e in qd(10)], {"amd": wl[0]})
+assert took == [], "23 live calls against a pace of 20: wait"
+scan.ask_model, scan.classify_allowance = real_ask, real_allow
+scan.BUDGET["used"], scan.BF_USED["n"] = 0, 0
+print("backfill allotment checks passed")

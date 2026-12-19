@@ -77,6 +77,9 @@ PACE = ((0, 2, 1.0),      # US after-hours: results and the first reactions to t
         (7, 15, 1.0),     # Tel Aviv's session and the US pre-market
         (15, 24, 1.6))    # the US session and its close
 PACE_START = 8            # calls that may be used straight after midnight
+BACKFILL_DAILY = 5        # calls a day that old headlines get for themselves, taken in the quiet hours: the pace
+BACKFILL_HOURS = (1, 6)   # above leaves them nothing to spare otherwise (Israel time)
+BF_USED = {"n": 0}        # how many of today's calls the old headlines took (set each run)
 
 
 def classify_allowance(now=None):
@@ -86,7 +89,7 @@ def classify_allowance(now=None):
     h = t.hour + t.minute / 60
     total = sum((b - a) * w for a, b, w in PACE)
     done = sum((min(h, b) - a) * w for a, b, w in PACE if h > a)
-    cap = MODEL_DAILY_CAP - MODEL_RESERVE
+    cap = MODEL_DAILY_CAP - MODEL_RESERVE - BACKFILL_DAILY      # the old headlines' own calls are not live news's
     return min(cap, PACE_START + int((cap - PACE_START) * done / total))
 MIN_SAMPLES = 8           # forecasts of one signal type needed before its weight is adjusted
 
@@ -1359,7 +1362,8 @@ def refine_with_model(candidates, stocks_by_id, allow=None):
     for start in range(0, len(candidates), CLASSIFY_BATCH):
         if calls >= CLASSIFY_MAX_CALLS:
             break
-        if BUDGET["used"] >= (classify_allowance() if allow is None else allow):
+        # live news is paced on its own count: the calls old headlines took in the night are not held against it
+        if BUDGET["used"] - (BF_USED["n"] if allow is None else 0) >= (classify_allowance() if allow is None else allow):
             # past the pace for this hour. Live news still gets one call when the reader has been silent for
             # READ_IDLE_MIN minutes, so new headlines never wait much longer than that while the day's calls last
             if not (allow is None and calls == 0 and BUDGET["used"] < MODEL_DAILY_CAP - MODEL_RESERVE and reader_idle()):
@@ -3193,6 +3197,8 @@ def backfill_step(bf, stocks, stocks_by_id, now, today):
               "anchor": bf.get("anchor") or (now - timedelta(days=3)).date().isoformat()}
     traded = [s for s in stocks if s.get("status") == "traded" and s.get("queries")]
     total = (BACKFILL_DAYS // BACKFILL_WINDOW) * len(traded)
+    if bf.get("at") != today:
+        bf["used"] = 0                                # calls taken today
     bf["total"], bf["at"] = total, today
     queue = list(bf.get("queue") or [])
     if bf.get("unsupported") or not traded or (bf.get("done") and not queue):
@@ -3200,6 +3206,11 @@ def backfill_step(bf, stocks, stocks_by_id, now, today):
     # only what live news leaves unused: the day's reading budget is paced, and weekend statements are what
     # Monday's calls depend on, so old headlines never get ahead of it
     allow = classify_allowance(now) - BACKFILL_SPARE
+    # ... and a few calls a day of their own in the quiet hours, so the learning from old news keeps moving
+    own = BACKFILL_DAILY - bf.get("used", 0)
+    if (own > 0 and BACKFILL_HOURS[0] <= now.astimezone(IL).hour < BACKFILL_HOURS[1]
+            and BUDGET["used"] < MODEL_DAILY_CAP - MODEL_RESERVE):
+        allow = max(allow, BUDGET["used"] + own)
     if not llm_ready() or BUDGET["used"] >= allow:
         return bf, []                                 # nobody to read them now: wait, do not skip
     if not queue and not NEWS["paused"]:
@@ -3248,7 +3259,10 @@ def backfill_step(bf, stocks, stocks_by_id, now, today):
             bf.update(done=True, unsupported=True, queue=[])
             return bf, []
     chunk, rest = queue[:CLASSIFY_BATCH * CLASSIFY_MAX_CALLS], queue[CLASSIFY_BATCH * CLASSIFY_MAX_CALLS:]
+    before = BUDGET["used"]
     kept = refine_with_model(chunk, stocks_by_id, allow) if chunk else []
+    bf["used"] = bf.get("used", 0) + BUDGET["used"] - before
+    BF_USED["n"] = bf["used"]
     read = [e for e in kept if e.get("classifiedBy") == "model"]
     unread = [e for e in chunk if e.get("classifiedBy") != "model"]        # the model stopped early: they wait
     for e in read:
@@ -3416,6 +3430,7 @@ def run(now=None):
     today_il = now.astimezone(IL).date().isoformat()
     hour_il = now.astimezone(IL).hour
     BUDGET["used"] = (state.get("modelCalls") or {}).get(today_il, 0)
+    BF_USED["n"] = (state.get("backfill") or {}).get("used", 0) if (state.get("backfill") or {}).get("at") == today_il else 0
     LLM.clear()
     if (state.get("llm") or {}).get("day") == today_il:
         if state["llm"].get("v") == 2:        # model lists chosen by an older version are chosen again
