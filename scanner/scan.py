@@ -1884,8 +1884,8 @@ MARKET_CLOSE = {".TA": (IL, 17, 25), "": (ZoneInfo("America/New_York"), 16, 0)}
 TA_FRIDAY_CLOSE = (13, 50)
 # Minutes after the close before a day's bar is taken as final. The price feed runs about a quarter of an hour
 # behind and the closing auction prints last. Until Dec 19 calls were judged at 17:00 in Tel Aviv, 25 minutes
-# before the close, and in the closing minute itself in New York: 26 of 106 next-day calls were judged against
-# a price up to 3% away from the official close.
+# before the close, and in the closing minute itself in New York: 29 of 106 next-day calls were judged against
+# a price more than 0.05% (and up to 3%) away from the official close.
 SETTLE_MIN = 35
 JUDGE_V = 3
 
