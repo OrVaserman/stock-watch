@@ -931,7 +931,7 @@ function renderConn(){var cp=clear($("connPanel"));cp.hidden=S.mode!=="static";i
   var R=(S.model&&S.model.reader)||{};
   if(!R.name)cp.appendChild(connRow("warn","קריאת כותרות: מילות מפתח","אין מפתח מודל שפה. מוסיפים סוד GEMINI_API_KEY במאגר, לפי המדריך."));
   else if(R.exhausted)cp.appendChild(connRow("warn","קריאת כותרות: "+R.name,"המכסה היומית החינמית נגמרה. עד מחר הסיווג לפי מילות מפתח."));
-  else if(R.ok)cp.appendChild(connRow("ok","קריאת כותרות: "+R.name+(R.model?" ("+R.model+")":""),"עובד. תשובה אחרונה "+ago(R.ok)+", "+(R.callsToday||0)+" קריאות היום."+(R.error?" שגיאה אחרונה: "+R.error:"")));
+  else if(R.ok)cp.appendChild(connRow("ok","קריאת כותרות: "+R.name+(R.model?" ("+R.model+")":""),"עובד. תשובה אחרונה "+ago(R.ok)+", "+(R.callsToday||0)+" קריאות היום."+(isNum(R.readToday)?" היום נקראו "+R.readToday+" כותרות חדשות"+(R.lostToday?", ו-"+R.lostToday+" לא נקראו, כי קריאות המודל של אותה שעה נגמרו או שהמודל לא ענה (המכסה: "+(R.cap||85)+" קריאות ביום).":"."):"")+(R.mendedToday?" "+R.mendedToday+" תשובות עם שגיאת כתיב תוקנו ונקראו.":"")+(R.error?" שגיאה אחרונה: "+R.error:"")));
   else if(R.badKey)cp.appendChild(connRow("bad","קריאת כותרות: "+R.name+" דחה את המפתח","המפתח שבסוד GEMINI_API_KEY לא תקין. יוצרים מפתח חדש ב-AI Studio ומדביקים אותו בסוד, בלי רווחים. ("+(R.error||"")+")"));
   else cp.appendChild(connRow(R.error?"bad":"warn","קריאת כותרות: "+R.name,R.error?"המפתח הוגדר אבל המודל לא ענה: "+R.error:"המפתח הוגדר. ממתין לכותרות חדשות כדי לבדוק."));
   var T=M.telegram,TT={"no-token":["bad","טלגרם: לא מוגדר","אין סוד TELEGRAM_TOKEN במאגר."],"waiting-start":["warn","טלגרם: ממתין ל-Start","הטוקן תקין. פותחים את הבוט בטלגרם ולוחצים Start. האישור מגיע בסריקה הבאה."],

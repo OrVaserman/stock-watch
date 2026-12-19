@@ -115,6 +115,8 @@ saved = json.loads(scan.STATE.read_text(encoding="utf-8"))
 assert "backlog-id" in saved["seen"] and got[0]["id"] in saved["seen"]
 assert scan.event_id("amd", "AMD to present at an investor conference in January") not in saved["seen"], "unread: the next scan retries it"
 assert res["meta"]["sources"]["more"]["globenewswire"]["new"] == 2 and saved["more"]["status"]["globenewswire"]["s"] == "ok"
+rd = res["model"]["reader"]
+assert rd["readToday"] == 0 and rd["lostToday"] == 0 and rd["cap"] == scan.MODEL_DAILY_CAP - scan.MODEL_RESERVE, rd   # the feed item waits; it is not given up
 n_events = len(res["updates"])
 scan.extra_sources = lambda *a, **k: ([], [], {}, {})
 

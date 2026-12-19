@@ -3522,7 +3522,12 @@ def run(now=None):
     seen = (seen + [e["id"] for e in new_events])[-SEEN_KEEP:]   # remember rejected headlines too
     stocks_by_id = {s["id"]: s for s in watch["stocks"]}
     unread = {e["id"] for e in new_events if e.get("via") in SOURCE_NAMES}
+    offered = {e["id"] for e in new_events}
     new_events = refine_with_model(new_events, stocks_by_id)
+    # the day's count of what the reader got to: headlines read, and headlines given up unread for lack of
+    # calls (not kept by a keyword rule, and not from a feed that offers them again)
+    LLM["readN"] = LLM.get("readN", 0) + len(offered & READ_IDS)
+    LLM["lostN"] = LLM.get("lostN", 0) + len(offered - READ_IDS - {e["id"] for e in new_events} - unread)
     # a headline from a feed read whole that the model did not get to (budget, outage) is not kept on a name
     # match alone, and is not forgotten either: the next scan brings it again
     unread -= {e["id"] for e in new_events}
@@ -4032,7 +4037,9 @@ def run(now=None):
     model["reader"] = {"name": prov["name"] if prov else None, "callsToday": BUDGET["used"],
                        "byModel": sum(e.get("classifiedBy") == "model" for e in events),
                        "model": LLM.get("model"), "ok": LLM.get("ok"), "error": LLM.get("error"),
-                       "exhausted": bool(LLM.get("exhausted")), "badKey": bool(LLM.get("badKey"))}
+                       "exhausted": bool(LLM.get("exhausted")), "badKey": bool(LLM.get("badKey")),
+                       "readToday": LLM.get("readN", 0), "lostToday": LLM.get("lostN", 0),
+                       "mendedToday": LLM.get("mended", 0), "cap": MODEL_DAILY_CAP - MODEL_RESERVE}
     if NEWS["fail"] >= 5 and NEWS["ok"] == 0:      # the news source is refusing us: give it a quarter of an hour
         state["newsPauseUntil"] = iso(now + timedelta(minutes=15))
     elif not NEWS["paused"]:
