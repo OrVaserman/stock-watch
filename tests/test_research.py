@@ -92,6 +92,18 @@ def main():
     assert ns["follow"]["hit"] == 1 and ns["byReader"]["rules"]["n"] == 1 and ns["first"] == "2026-11-10T14:00:00Z"
     assert ns["followDays"] == 2 and ns["byViaC"]["live"]["dir"] == 2, "evidence is counted in sessions, and old headlines apart"
     assert research.news_study([dict(evs[0], via="backfill")], book, {"amd": "AMD"})["byViaC"]["backfill"]["hit"] == 1
+    # Tel Aviv's short Friday: news at 15:00 on a Friday came after the close, so its day is Monday
+    tdays = days
+    tpx = [10.0] * len(tdays)
+    fri, mon = tdays.index("2026-11-13"), tdays.index("2026-11-16")
+    for j in range(fri, len(tdays)):
+        tpx[j] = 10.5 if j < mon else 10.5 * 1.02      # +5% on Friday (before the news), +2% on Monday
+    tbook = {"POLI.TA": {"d": tdays, "c": tpx}, "^TA125.TA": {"d": tdays, "c": [50.0] * len(tdays)}}
+    tev = {"id": "t1", "stockId": "poli", "at": "2026-11-13T13:00:00Z", "rule": "contract", "dir": 1, "classifiedBy": "model"}
+    tn = research.news_study([tev], tbook, {"poli": "POLI.TA"})
+    assert abs(tn["byType"]["contract"]["sum"] - 2.0) < 1e-6, ("Friday's own rise came before the news", tn["byType"])
+    thu = dict(tev, at="2026-11-12T13:00:00Z")           # 15:00 on a Thursday is still inside the session
+    assert abs(research.news_study([thu], tbook, {"poli": "POLI.TA"})["byType"]["contract"]["sum"]) < 1e-6
     nk = research.news_study([dict(evs[0], kind="fact"), dict(evs[2], kind="opinion")], book, {"amd": "AMD"})
     assert nk["byKind"]["fact"]["hit"] == 1 and nk["byKindC"]["fact"]["hit"] == 1 and nk["byKind"]["opinion"]["opp"] == 1, nk["byKind"]
     assert ns["byKind"] == {} and ns["byKindC"] == {}, "headlines read before the model named their kind are not counted by kind"

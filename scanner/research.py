@@ -162,6 +162,7 @@ def refresh_sec(archive, ciks, today, fetch_recent, per_scan=1):
 
 INDEX = {"ta": "^TA125.TA", "us": "^GSPC"}
 MARKET_CLOSE = {"ta": (ZoneInfo("Asia/Jerusalem"), 17, 25), "us": (ZoneInfo("America/New_York"), 16, 0)}
+TA_FRIDAY_CLOSE = (13, 50)                # news after it on a Friday belongs to Monday's session
 MOVE = 0.15                               # percent beyond the market that counts as the price having moved
 
 
@@ -203,6 +204,8 @@ def news_study(events, book, ticker_of):
         m = "ta" if t.endswith(".TA") else "us"
         tz, hh, mm = MARKET_CLOSE[m]              # by the market's own clock, so summer time does not shift a day
         at = datetime.fromisoformat(e["at"].replace("Z", "+00:00")).astimezone(tz)
+        if m == "ta" and at.weekday() == 4:
+            hh, mm = TA_FRIDAY_CLOSE              # Tel Aviv's short Friday (since January 2026)
         # the first session that closes after the news: today's if it came before the close, else the next
         i = bisect.bisect_left(days, at.date().toordinal() + (1 if (at.hour, at.minute) >= (hh, mm) else 0))
         if i < 1 or i >= len(days):

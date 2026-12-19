@@ -1044,8 +1044,9 @@ def ask_gemini_native(model, system, user, max_tokens):
     return r
 
 
-# Appended to every instruction: the slips that made answers unreadable. On Dec 18-19 about one answer in
-# four was thrown away for one of them, most often a double quote inside Hebrew text (ארה"ב, מנכ"ל).
+# Appended to every instruction: the slips that made answers unreadable. In two runs on Dec 18-19, 9 of 58
+# answers (about one in six) were thrown away for one of them, among them a double quote inside Hebrew
+# text (ארה"ב, מנכ"ל), a comma before a closing bracket and a plus sign on a number.
 JSON_RULES = ("\n\nOutput rules: answer with one valid JSON object and nothing else, no code fences. Inside a string "
               "value never write the double-quote character: write Hebrew acronyms with ״ (ארה״ב, מנכ״ל, דו״ח) and "
               "quote names with single quotes. Numbers carry no plus sign (1, not +1). No comma before a closing "
