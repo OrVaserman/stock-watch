@@ -1174,3 +1174,52 @@ assert took == [], "23 live calls against a pace of 20: wait"
 scan.ask_model, scan.classify_allowance = real_ask, real_allow
 scan.BUDGET["used"], scan.BF_USED["n"] = 0, 0
 print("backfill allotment checks passed")
+
+
+# ---- a headline the reader did not get to waits for a later call instead of being dropped ----------------
+wnow = datetime(2026, 12, 21, 14, 0, tzinfo=timezone.utc)
+def hd(i, sid="nvda", hours=0.2, **kw):
+    return dict({"id": f"h{i}", "stockId": sid, "at": scan.iso(wnow - timedelta(hours=hours)), "foundAt": scan.iso(wnow - timedelta(hours=hours)),
+                 "title": f"some headline {i}", "source": "Small Blog", "norule": True, "weight": 1, "quality": 0.5,
+                 "classifiedBy": "rules", "via": "google"}, **kw)
+sbw = {"nvda": {"name": "Nvidia"}, "poli": {"name": "Hapoalim", "focus": True}}
+answered = []
+def model_reads(models, system, user, max_tokens=0):
+    items = json.loads(user)
+    answered.append(len(items))
+    scan.BUDGET["used"] += 1
+    return {"items": [{"i": it["i"], "relevant": "7" not in it["headline"], "type": "other", "dir": 0, "weight": 2} for it in items]}
+real_ask, real_allow, real_ready = scan.ask_model, scan.classify_allowance, scan.llm_ready
+scan.ask_model, scan.llm_ready = model_reads, (lambda: True)
+scan.LLM.pop("exhausted", None); scan.LLM.pop("badKey", None)
+scan.LLM["ok"] = scan.iso(datetime.now(timezone.utc))            # the reader answered a moment ago
+scan.READ_IDS.clear()
+scan.BF_USED["n"] = 0
+# 1. the hour's calls are used up: nothing is read, and the headlines wait (a rule-kept one is kept as before)
+scan.BUDGET["used"], scan.classify_allowance = 50, (lambda now=None: 20)
+first = [hd(i) for i in range(5)] + [hd("r", norule=False, weight=3, quality=0.7), hd("f", via="finnhub")]
+kept, wait1, n_read, n_lost = scan.read_with_queue(first, [], sbw, wnow, feed_ids={"hf"})
+assert [e["id"] for e in kept] == ["hr"] and sorted(e["id"] for e in wait1) == [f"h{i}" for i in range(5)] and (n_read, n_lost) == (0, 0), (kept, wait1)
+# 2. a later scan has calls: the waiting ones are read with the new one, the stock in focus first
+scan.READ_IDS.clear()
+scan.BUDGET["used"], scan.classify_allowance = 5, (lambda now=None: 20)
+kept, wait2, n_read, n_lost = scan.read_with_queue([hd(7, sid="poli"), hd(8, sid="poli")], wait1, sbw, wnow + timedelta(minutes=15), set())
+assert answered == [7] and wait2 == [] and (n_read, n_lost) == (7, 0), (answered, wait2, n_read)
+assert sorted(e["id"] for e in kept) == ["h0", "h1", "h2", "h3", "h4", "h8"] and all(e["classifiedBy"] == "model" for e in kept), "h7 was judged irrelevant"
+# 3. a headline that has waited a day, and one whose stock left the list, are given up; the count says so
+old_q = [hd(20, hours=25), hd(21, sid="gone"), hd(22)]
+scan.BUDGET["used"], scan.classify_allowance = 50, (lambda now=None: 20)
+kept, wait3, n_read, n_lost = scan.read_with_queue([], old_q, sbw, wnow, set())
+assert kept == [] and [e["id"] for e in wait3] == ["h22"] and (n_read, n_lost) == (0, 2)
+# 4. without a model nothing waits: it is as it was (dropped), and counted
+scan.llm_ready = lambda: False
+kept, wait4, n_read, n_lost = scan.read_with_queue([hd(30), hd(31)], [], sbw, wnow, set())
+assert kept == [] and wait4 == [] and n_lost == 2
+# 5. the queue has a ceiling: the least promising are given up
+scan.llm_ready = lambda: True
+kept, wait5, n_read, n_lost = scan.read_with_queue([hd(100 + i) for i in range(scan.WAIT_MAX + 7)], [], sbw, wnow, set())
+assert len(wait5) == scan.WAIT_MAX and n_lost == 7
+scan.ask_model, scan.classify_allowance, scan.llm_ready = real_ask, real_allow, real_ready
+scan.BUDGET["used"] = 0
+scan.READ_IDS.clear()
+print("waiting queue checks passed")

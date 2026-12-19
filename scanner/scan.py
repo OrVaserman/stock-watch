@@ -1326,6 +1326,31 @@ READ_IDS = set()     # headlines the model read in this run (kept or judged irre
 
 
 READ_IDLE_MIN = 45
+WAIT_HOURS = 24           # a headline the reader has not got to waits this long for a call, then is given up
+WAIT_MAX = 300            # headlines waiting at most; beyond it the least promising are given up
+
+
+def read_with_queue(new_events, waiting, stocks_by_id, now, feed_ids=()):
+    """Read the new headlines together with the ones still waiting from earlier scans, best first. Until Dec 19
+    a headline with no keyword match that the model did not get to in its own scan was dropped for good, so a
+    burst of news at a busy hour was mostly lost; now it waits for a later call. Headlines from the feeds read
+    whole (feed_ids) are offered again by their own source, so they do not wait here.
+    Returns (events to keep, headlines still waiting, how many were read now, how many were given up)."""
+    can_wait = llm_ready() and not LLM.get("exhausted") and not LLM.get("badKey")
+    fresh = [e for e in waiting or [] if now - parse_iso(e.get("foundAt") or e["at"]) < timedelta(hours=WAIT_HOURS)
+             and (e["stockId"] in stocks_by_id or e["stockId"] == "macro")]        # its stock may have left the list
+    given_up = len(waiting or []) - len(fresh)
+    have = {e["id"] for e in new_events}
+    cands = list(new_events) + [e for e in fresh if e["id"] not in have]
+    kept = refine_with_model(cands, stocks_by_id)
+    kept_ids = {e["id"] for e in kept}
+    left = [e for e in cands if e["id"] not in READ_IDS and e["id"] not in kept_ids and e["id"] not in feed_ids]
+    if not can_wait:
+        return kept, [], 0, given_up + len(left)
+    left = reading_order(left, stocks_by_id)
+    return kept, left[:WAIT_MAX], sum(e["id"] in READ_IDS for e in cands), given_up + max(0, len(left) - WAIT_MAX)
+
+
 
 
 def reader_idle(now=None):
@@ -3537,12 +3562,11 @@ def run(now=None):
     seen = (seen + [e["id"] for e in new_events])[-SEEN_KEEP:]   # remember rejected headlines too
     stocks_by_id = {s["id"]: s for s in watch["stocks"]}
     unread = {e["id"] for e in new_events if e.get("via") in SOURCE_NAMES}
-    offered = {e["id"] for e in new_events}
-    new_events = refine_with_model(new_events, stocks_by_id)
-    # the day's count of what the reader got to: headlines read, and headlines given up unread for lack of
-    # calls (not kept by a keyword rule, and not from a feed that offers them again)
-    LLM["readN"] = LLM.get("readN", 0) + len(offered & READ_IDS)
-    LLM["lostN"] = LLM.get("lostN", 0) + len(offered - READ_IDS - {e["id"] for e in new_events} - unread)
+    # new headlines are read together with the ones still waiting for a call; the day's count of what the
+    # reader got to is kept: headlines read, and headlines given up after waiting a day
+    new_events, state["waiting"], n_read, n_lost = read_with_queue(new_events, state.get("waiting"), stocks_by_id, now, unread)
+    LLM["readN"] = LLM.get("readN", 0) + n_read
+    LLM["lostN"] = LLM.get("lostN", 0) + n_lost
     # a headline from a feed read whole that the model did not get to (budget, outage) is not kept on a name
     # match alone, and is not forgotten either: the next scan brings it again
     unread -= {e["id"] for e in new_events}
@@ -4054,6 +4078,7 @@ def run(now=None):
                        "model": LLM.get("model"), "ok": LLM.get("ok"), "error": LLM.get("error"),
                        "exhausted": bool(LLM.get("exhausted")), "badKey": bool(LLM.get("badKey")),
                        "readToday": LLM.get("readN", 0), "lostToday": LLM.get("lostN", 0),
+                       "waiting": len(state.get("waiting") or []),
                        "mendedToday": LLM.get("mended", 0), "cap": MODEL_DAILY_CAP - MODEL_RESERVE}
     if NEWS["fail"] >= 5 and NEWS["ok"] == 0:      # the news source is refusing us: give it a quarter of an hour
         state["newsPauseUntil"] = iso(now + timedelta(minutes=15))
@@ -4087,6 +4112,7 @@ def run(now=None):
                "push": state.get("push") or [], "lastPush": state.get("lastPush"),
                "toldStories": state.get("toldStories"), "paper": paper_state, "paperAvoid": avoid, "fx": fx,
                "bars": seen_bars, "judgeV": state.get("judgeV"), "memV": state.get("memV"),
+               "waiting": state.get("waiting") or [],
                "kpi": kpis, "research": state.get("research"), "study": state.get("study"),
                "backfill": state.get("backfill"), "more": state.get("more")}
     # a refused key can only be fixed in GitHub's secrets, which a running job does not see: ask the loop
