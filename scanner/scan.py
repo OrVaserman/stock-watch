@@ -52,7 +52,12 @@ TUNE_DAYS = 45            # trading days replayed
 TUNE_MIN_CALLS = 40       # directional calls a setting must make in the replay to be trusted
 TUNE_MARGIN = 0.05        # a new setting must beat the current one by this much
 BIG_MOVE_PCT = 4.0        # daily move that triggers an alert
-MAX_EVENTS = 400
+MAX_EVENTS = 900          # ceiling on the news items kept in memory (see retain_events)
+KEEP_NEWEST = 40          # per stock: its newest items stay whatever they are
+KEEP_PER_STOCK = 90       # per stock in all: beyond the newest, the items that still weigh on its score
+KEEP_DAYS = 12            # an item with a days-long effect is forgotten by the score after ten days
+KEEP_DAYS_LONG = 30       # a weighty item whose effect lasts weeks or months
+SEEN_KEEP = 8000          # headline ids remembered, so a headline is not taken twice (headlines are read up to 3 days back)
 MAX_FORECASTS = 600
 DIGEST_HOURS = (9, 13, 17, 22)   # Israel time
 UNEXPLAINED_PCT = 3.0     # a move this big with no stored reason is investigated
@@ -398,6 +403,38 @@ def words(title, drop=()):
             continue
         out.add(w[:5])
     return out
+
+
+def retain_events(events, now):
+    """Which news items stay in memory, newest first. Until Dec 19 it was simply the newest 400 of all stocks
+    together: two heavily covered stocks (Nvidia and Anthropic, 291 of the 400) pushed everything else out
+    within 31 hours. A stock's score, built to weigh news for ten days, saw one day of it, and no item lived
+    long enough for the price reaction after it to be measured. Now each stock keeps its own newest items and,
+    beyond them, the ones that matter most (one story at most twice), for up to 12 days, or 30 for a weighty
+    item with a long effect."""
+    by = {}
+    for e in sorted(events, key=lambda e: e["at"], reverse=True):
+        age = now - parse_iso(e["at"])
+        long = e.get("weight", 1) >= 3 and e.get("horizon") in ("weeks", "months")
+        if age <= timedelta(days=KEEP_DAYS_LONG if long else KEEP_DAYS):
+            by.setdefault(e["stockId"], []).append(e)
+    kept = []
+    for evs in by.values():
+        head, tail = evs[:KEEP_NEWEST], evs[KEEP_NEWEST:]
+        tail.sort(key=lambda e: (bool(e.get("important")), e.get("weight", 1) >= 3, bool(e.get("dir")),
+                                 e.get("weight", 1), e["at"]), reverse=True)
+        stories = {}
+        for e in head:
+            stories[e.get("story") or e["id"]] = stories.get(e.get("story") or e["id"], 0) + 1
+        for e in tail:
+            if len(head) >= KEEP_PER_STOCK:
+                break
+            k = e.get("story") or e["id"]
+            if stories.get(k, 0) < 2:
+                stories[k] = stories.get(k, 0) + 1
+                head.append(e)
+        kept += head
+    return sorted(kept, key=lambda e: e["at"], reverse=True)[:MAX_EVENTS]
 
 
 def group_stories(events, names=None, hours=48):
@@ -1757,15 +1794,31 @@ def score_stock(stock, events, change_pct, momentum_pct, sentiment, now, weights
 
 REACT = {}        # learned price reactions, set at the start of each run (see update_reactions)
 BENCH = {".TA": "^TA125.TA", "": "^GSPC"}   # market index each stock's moves are measured against
-CLOSE_UTC_HOUR = {".TA": 15, "": 21}         # roughly when each market's session has ended (UTC)
 REACT_MIN = 6            # cases of one kind before its learned reaction is used
 
 
 MARKET_OPEN = {".TA": (IL, 9, 45), "": (ZoneInfo("America/New_York"), 9, 30)}
+# When each market's session ends, on its own clock, so summer time takes care of itself. Tel Aviv has traded
+# a short Friday since January 2026 (shares stop at 13:50).
+MARKET_CLOSE = {".TA": (IL, 17, 25), "": (ZoneInfo("America/New_York"), 16, 0)}
+TA_FRIDAY_CLOSE = (13, 50)
+# Minutes after the close before a day's bar is taken as final. The price feed runs about a quarter of an hour
+# behind and the closing auction prints last. Until Dec 19 calls were judged at 17:00 in Tel Aviv, 25 minutes
+# before the close, and in the closing minute itself in New York: 26 of 106 next-day calls were judged against
+# a price up to 3% away from the official close.
+SETTLE_MIN = 35
+JUDGE_V = 3
 
 
 def _close_time(t, suffix):
-    return datetime(t.year, t.month, t.day, CLOSE_UTC_HOUR[suffix], tzinfo=timezone.utc)
+    tz, hh, mm = MARKET_CLOSE[suffix]
+    if suffix == ".TA" and t.weekday() == 4:
+        hh, mm = TA_FRIDAY_CLOSE
+    return datetime(t.year, t.month, t.day, hh, mm, tzinfo=tz)
+
+
+def _settled_time(t, suffix):
+    return _close_time(t, suffix) + timedelta(minutes=SETTLE_MIN)
 
 
 def _open_time(t, suffix):
@@ -1810,7 +1863,7 @@ def judge_window(f, closes, suffix, now):
     if len(idx) < h or idx[0] == 0:
         return None
     t2, p2 = closes[idx[h - 1]]
-    if _close_time(t2, suffix) > now:
+    if _settled_time(t2, suffix) > now:
         return None
     t1, p1 = closes[idx[0] - 1]
     live = _close_time(t1, suffix) > made and f.get("priceAt")
@@ -1897,6 +1950,32 @@ def rejudge(forecasts, bars, weights, lessons, now):
     return changed, dups, len(gone)
 
 
+def settle_closes(forecasts, bars, weights, now):
+    """Bring every judged call to the official close of its target session: the price it was judged against may
+    have been taken before the session ended. Returns (prices corrected, verdicts changed). A call whose session
+    is not in the bars any more is left as it is."""
+    fixed = flipped = 0
+    for f in forecasts:
+        if not f.get("outcome") or f["stockId"] not in bars:
+            continue
+        suffix, closes = bars[f["stockId"]]
+        w = judge_window(dict(f), closes, suffix, now)
+        if not w or w[3] != f.get("targetDate"):
+            continue
+        ref, ref_date, price, _ = w
+        h = int(f.get("horizonDays") or 1)
+        if round(price, 2) == f.get("priceAfter") and round(ref, 2) == f.get("priceAt"):
+            continue
+        verdict = "correct" if _outcome(f["dir"], (price / ref - 1) * 100, h) else "wrong"
+        flipped += verdict != f["outcome"]
+        fixed += 1
+        f.update(outcome=verdict, priceAt=round(ref, 2), barDate=ref_date, priceAfter=round(price, 2))
+        grade_extras(f, ref, price, h)
+    if flipped:
+        rebuild_weights(forecasts, weights)
+    return fixed, flipped
+
+
 def _stat_add(bucket, key, signed, move):
     """n counts every case (for the typical size of the move); dir, hit and opp count only news that named a
     direction: how many, how many times the price went that way, how many times the other way."""
@@ -1931,7 +2010,7 @@ def update_reactions(events, hist_by_id, bench, react, now):
         suffix = ".TA" if ticker.endswith(".TA") else ""
         at = parse_iso(e["at"])
         before = [(t, c) for t, c in closes if _close_time(t, suffix) <= at]
-        after = [(t, c) for t, c in closes if _close_time(t, suffix) > at and _close_time(t, suffix) <= now]
+        after = [(t, c) for t, c in closes if _close_time(t, suffix) > at and _settled_time(t, suffix) <= now]
         if not before or not after:
             continue
         b_t, base = before[-1]
@@ -3389,7 +3468,7 @@ def run(now=None):
             got = ai_search_terms(st, recent)
             if got:
                 ai_terms[st["id"]] = dict(got, day=today_il)
-    seen = (seen + [e["id"] for e in new_events])[-4000:]   # remember rejected headlines too
+    seen = (seen + [e["id"] for e in new_events])[-SEEN_KEEP:]   # remember rejected headlines too
     stocks_by_id = {s["id"]: s for s in watch["stocks"]}
     unread = {e["id"] for e in new_events if e.get("via") in SOURCE_NAMES}
     new_events = refine_with_model(new_events, stocks_by_id)
@@ -3468,7 +3547,7 @@ def run(now=None):
             state["reddit"] = rd
         sources_state = dict(SOURCES, at=iso(now), more=more_status)
     reddit_now = {sid: dict(h.get("now") or {}, base=h.get("base")) for sid, h in (state.get("reddit") or {}).items()}
-    events = sorted(events + new_events, key=lambda e: e["at"], reverse=True)[:MAX_EVENTS]
+    events = retain_events(events + new_events, now)
     names = {s["id"]: s["name"] for s in watch["stocks"]}
 
     lags = state.get("lags") or []
@@ -3669,7 +3748,25 @@ def run(now=None):
         if (not f.get("outcome") and "fillPrice" not in f and q and paper.fresh(q, now)
                 and parse_iso(q["t"]) > parse_iso(f["at"])):
             f["fillPrice"], f["fillAt"] = q["p"], q["t"]
-    if state.get("judgeV") != 2 and judge_bars:
+    if not state.get("memV"):
+        add_lesson(lessons, "l-fix-memory-v1", now, "זיכרון החדשות הורחב מיום אחד ל-12 ימים",
+                   "הבוט שמר רק את 400 הידיעות האחרונות של כל המניות יחד. שתי מניות עם סיקור כבד (Nvidia ו-Anthropic, "
+                   "291 מתוך 400) דחקו החוצה את כל השאר בתוך כ-31 שעות. הציון של כל מניה, שנבנה לשקול חדשות לאורך "
+                   "עשרה ימים, ראה בפועל יום אחד, ואף ידיעה לא נשארה מספיק זמן כדי שתגובת המחיר אחריה תימדד.",
+                   "לכל מניה נשמרות עכשיו 40 הידיעות האחרונות שלה ועוד עד 50 חשובות (אותו סיפור לכל היותר פעמיים), "
+                   "עד 12 ימים, ו-30 ימים לידיעה כבדת משקל עם השפעה ארוכה.", sig=3, cat="fix")
+        state["memV"] = 1
+    if state.get("judgeV") == 2 and judge_bars:      # judged before the close (see SETTLE_MIN): take the official close
+        n_fix, n_flip = settle_closes(forecasts, judge_bars, weights, now)
+        if n_fix:
+            add_lesson(lessons, "l-fix-judging-v3", now, "בדיקת התחזיות עברה למחיר הסגירה הרשמי",
+                       f"תחזיות על מניות תל אביב נבדקו ב-17:00, כ-25 דקות לפני סוף המסחר, ותחזיות על מניות ארה\"ב "
+                       f"נבדקו בדקת הסגירה עצמה, לפני שהתקבל מחיר הסגירה הרשמי. ב-{n_fix} בדיקות המחיר עודכן "
+                       f"למחיר הסגירה הרשמי (ההפרש הגיע עד כ-3%), ו-{n_flip} תוצאות השתנו.",
+                       "כל תחזית נבדקת עכשיו כ-35 דקות אחרי סוף המסחר בשוק שלה (18:00 בתל אביב, 14:25 ביום שישי, "
+                       "16:35 שעון ניו יורק), מול מחיר הסגירה הרשמי.", sig=2, cat="fix")
+        state["judgeV"] = JUDGE_V
+    if state.get("judgeV") != JUDGE_V and judge_bars:
         if any(f.get("outcome") for f in forecasts):
             n_ch, n_dup, n_gone = rejudge(forecasts, judge_bars, weights, lessons, now)
             if n_ch or n_dup:
@@ -3681,7 +3778,7 @@ def run(now=None):
                            "נתוני יום חסרים מושלמים מסריקות קודמות. אחוזי הפגיעה, משקלי האותות והכיול חושבו מחדש, "
                            "והשוואת השיפור היומי מתחילה מחדש מהיום.", sig=3, cat="fix")
                 state["kpi"] = []                 # the earlier snapshots were taken with the wrong verdicts
-        state["judgeV"] = 2
+        state["judgeV"] = JUDGE_V
     resolve_forecasts(forecasts, prices, now, weights, judge_bars)
     post_mortems(forecasts, events, stocks_by_id, lessons, now)
     weight_lessons(weights, lessons, now)
@@ -3915,7 +4012,7 @@ def run(now=None):
                "weeklyText": state.get("weeklyText"), "tgBot": state.get("tgBot"), "lastAlert": state.get("lastAlert"),
                "push": state.get("push") or [], "lastPush": state.get("lastPush"),
                "toldStories": state.get("toldStories"), "paper": paper_state, "paperAvoid": avoid, "fx": fx,
-               "bars": seen_bars, "judgeV": state.get("judgeV"),
+               "bars": seen_bars, "judgeV": state.get("judgeV"), "memV": state.get("memV"),
                "kpi": kpis, "research": state.get("research"), "study": state.get("study"),
                "backfill": state.get("backfill"), "more": state.get("more")}
     # a refused key can only be fixed in GitHub's secrets, which a running job does not see: ask the loop

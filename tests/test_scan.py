@@ -679,7 +679,7 @@ scan.fetch_prices = holed_prices
 res, _ = scan.run(thu + timedelta(hours=15, minutes=5))                 # Friday 09:05 in Israel
 f11 = [f for f in res["forecasts"] if f["id"] == "poli-2026-12-18"][0]
 assert f11["priceAt"] == 110.0 and f11["barDate"] == "2026-12-17", f11
-assert json.loads(scan.STATE.read_text(encoding="utf-8"))["judgeV"] == 2
+assert json.loads(scan.STATE.read_text(encoding="utf-8"))["judgeV"] == scan.JUDGE_V
 print("missing-bar scan checks passed")
 
 
@@ -1010,3 +1010,72 @@ news_fc = {"dir": "up", "confidence": 60, "basis": "filing"}
 assert scan.memory_call(news_fc, got_m, dict(mem_m["test"], promoted=True)) is news_fc, "a proven filing rule stays"
 assert scan.news_dir({"dir": "up", "basis": "memory"}) is None, "a memory call is not a news call"
 print("news memory checks passed")
+
+# ---- judging waits for the official close, on each market's own clock ----------------------
+from zoneinfo import ZoneInfo as _Z
+_il, _ny = _Z("Asia/Jerusalem"), _Z("America/New_York")
+bar = lambda tz, y, m, d, c: (datetime(y, m, d, tzinfo=tz), c)
+utc = lambda y, m, d, hh, mm=0: datetime(y, m, d, hh, mm, tzinfo=timezone.utc)
+ta_bars = [bar(_il, 2026, 12, 10, 10.0), bar(_il, 2026, 12, 11, 10.0), bar(_il, 2026, 12, 14, 10.3), bar(_il, 2026, 12, 18, 10.4)]
+mon = {"at": "2026-12-14T07:00:00Z", "barDate": "2026-12-11", "priceAt": 10.0, "horizonDays": 1, "dir": "up"}
+assert scan.judge_window(dict(mon), ta_bars[:3], ".TA", utc(2026, 12, 14, 15, 10)) is None, "17:10 in Tel Aviv: still trading"
+assert scan.judge_window(dict(mon), ta_bars[:3], ".TA", utc(2026, 12, 14, 15, 50)) is None, "17:50: the closing price may not be in yet"
+assert scan.judge_window(dict(mon), ta_bars[:3], ".TA", utc(2026, 12, 14, 16, 1))[2:] == (10.3, "2026-12-14")
+fri = {"at": "2026-12-18T07:00:00Z", "barDate": "2026-12-14", "priceAt": 10.3, "horizonDays": 1, "dir": "up"}
+assert scan.judge_window(dict(fri), ta_bars, ".TA", utc(2026, 12, 18, 12, 0)) is None, "Friday closes at 13:50; 14:00 is too soon"
+assert scan.judge_window(dict(fri), ta_bars, ".TA", utc(2026, 12, 18, 12, 30))[2:] == (10.4, "2026-12-18"), "Friday 14:30 in Tel Aviv"
+us_bars = [bar(_ny, 2026, 12, 11, 100.0), bar(_ny, 2026, 12, 14, 102.0)]
+assert scan.judge_window(dict(mon, priceAt=100.0), us_bars, "", utc(2026, 12, 14, 21, 10)) is None, "16:10 in New York"
+assert scan.judge_window(dict(mon, priceAt=100.0), us_bars, "", utc(2026, 12, 14, 21, 36))[2:] == (102.0, "2026-12-14")
+# summer time moves the UTC hour, not the local one
+su_ta = [bar(_il, 2026, 7, 6, 10.0), bar(_il, 2026, 7, 7, 10.2)]
+su = {"at": "2026-07-07T06:00:00Z", "barDate": "2026-07-06", "priceAt": 10.0, "horizonDays": 1, "dir": "up"}
+assert scan.judge_window(dict(su), su_ta, ".TA", utc(2026, 7, 7, 14, 50)) is None and scan.judge_window(dict(su), su_ta, ".TA", utc(2026, 7, 7, 15, 1))
+su_us = [bar(_ny, 2026, 7, 6, 100.0), bar(_ny, 2026, 7, 7, 101.0)]
+assert scan.judge_window(dict(su, priceAt=100.0), su_us, "", utc(2026, 7, 7, 20, 30)) is None and scan.judge_window(dict(su, priceAt=100.0), su_us, "", utc(2026, 7, 7, 20, 36))
+# a news event at 17:10 in Tel Aviv still belongs to that day's session
+assert scan._close_time(datetime(2026, 12, 14, tzinfo=_il), ".TA") > utc(2026, 12, 14, 15, 10)
+
+# calls judged before the close are brought to the official close; a verdict that depended on it changes
+late = utc(2026, 12, 19, 7)
+early = [{"id": "a-2026-12-14", "stockId": "a", "at": "2026-12-14T07:00:00Z", "dir": "up", "horizonDays": 1, "signal": "macro",
+          "priceAt": 10.0, "barDate": "2026-12-11", "priceAfter": 10.02, "targetDate": "2026-12-14", "outcome": "wrong",
+          "resolvedAt": "2026-12-14T15:00:00Z", "newsDir": "down", "newsOk": False, "fillPrice": 10.1},
+         {"id": "b-2026-12-14", "stockId": "b", "at": "2026-12-14T07:00:00Z", "dir": "up", "horizonDays": 1, "signal": "macro",
+          "priceAt": 10.0, "barDate": "2026-12-11", "priceAfter": 10.3, "targetDate": "2026-12-14", "outcome": "correct",
+          "resolvedAt": "2026-12-14T15:00:00Z"},
+         {"id": "c-2026-11-02", "stockId": "a", "at": "2026-11-02T07:00:00Z", "dir": "up", "horizonDays": 1, "signal": "macro",
+          "priceAt": 9.0, "barDate": "2026-10-30", "priceAfter": 9.5, "targetDate": "2026-11-02", "outcome": "correct",
+          "resolvedAt": "2026-11-02T15:00:00Z"},
+         {"id": "d-2026-12-18", "stockId": "a", "at": "2026-12-18T07:00:00Z", "dir": "up", "horizonDays": 1, "outcome": None,
+          "priceAt": 10.3, "barDate": "2026-12-14"}]
+snap = json.dumps(early[1:])
+wts = {}
+n_fix, n_flip = scan.settle_closes(early, {"a": (".TA", ta_bars), "b": (".TA", ta_bars)}, wts, late)
+assert (n_fix, n_flip) == (1, 1), (n_fix, n_flip)
+assert early[0]["outcome"] == "correct" and early[0]["priceAfter"] == 10.3 and early[0]["resolvedAt"] == "2026-12-14T15:00:00Z"
+assert early[0]["newsOk"] is False and early[0]["trd"] == round((10.3 / 10.1 - 1) * 100, 2), early[0]
+assert json.dumps(early[1:]) == snap, "a call already at the close, one whose session left the bars, and an open one are untouched"
+assert scan.settle_closes(early, {"a": (".TA", ta_bars), "b": (".TA", ta_bars)}, wts, late) == (0, 0), "nothing left to correct"
+print("official-close judging checks passed")
+
+# ---- which news items stay in memory ----------------------------------------------------------
+rn = datetime(2026, 12, 19, 7, 0, tzinfo=timezone.utc)
+def item(sid, i, hours, **kw):
+    return dict({"id": f"{sid}{i}", "stockId": sid, "at": scan.iso(rn - timedelta(hours=hours)), "weight": 1, "dir": 0}, **kw)
+flood = [item("nvda", i, i * 0.06) for i in range(500)]                       # 500 Nvidia items in 30 hours
+flood += [item("poli", i, 24 * i + 5, weight=2, dir=1) for i in range(9)]     # one Hapoalim item a day
+flood += [item("nvda", "big", 120, weight=4, dir=1, important=True),          # an important one from five days ago
+          item("nvda", "old", 24 * 13, weight=2, dir=1),                      # past twelve days: forgotten
+          item("eslt", "deal", 24 * 20, weight=4, dir=1, horizon="months"),   # a weighty item with a long effect: kept
+          item("eslt", "small", 24 * 20, weight=2, dir=1, horizon="months")]  # a light one of that age: not
+flood += [item("nvda", f"s{i}", 40 + i, weight=3, dir=1, story="same") for i in range(30)]   # one story told 30 times
+kept = scan.retain_events(flood, rn)
+ids = {e["id"] for e in kept}
+assert [e["at"] for e in kept] == sorted((e["at"] for e in kept), reverse=True)
+assert sum(e["stockId"] == "poli" for e in kept) == 9, "a quiet stock keeps all of its week"
+assert sum(e["stockId"] == "nvda" for e in kept) == scan.KEEP_PER_STOCK and {f"nvda{i}" for i in range(scan.KEEP_NEWEST)} <= ids
+assert "nvdabig" in ids and "nvdaold" not in ids and "esltdeal" in ids and "esltsmall" not in ids
+assert sum(e.get("story") == "same" for e in kept) == 2, "one story does not fill the memory"
+assert len(scan.retain_events(flood + [item(f"s{k}", i, i) for k in range(20) for i in range(80)], rn)) == scan.MAX_EVENTS
+print("news memory size checks passed")
