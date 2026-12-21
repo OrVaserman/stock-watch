@@ -13,6 +13,7 @@ import os
 import random
 import re
 import time
+import warnings
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote_plus
@@ -24,6 +25,10 @@ import model as fmodel
 import paper
 import research
 import sources
+
+# yfinance prints this on every quote (2,730 lines a day), which buries the warnings that matter. Its version
+# is pinned in requirements.txt, so the day fast_info goes away is a day we choose.
+warnings.filterwarnings("ignore", message=".*fast_info.*")
 import webpush
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -79,7 +84,21 @@ PACE = ((0, 2, 1.0),      # US after-hours: results and the first reactions to t
 PACE_START = 8            # calls that may be used straight after midnight
 BACKFILL_DAILY = 5        # calls a day that old headlines get for themselves, taken in the quiet hours: the pace
 BACKFILL_HOURS = (1, 6)   # above leaves them nothing to spare otherwise (Israel time)
-BF_USED = {"n": 0}        # how many of today's calls the old headlines took (set each run)
+# Today's answered calls by the two callers that read headlines: "read" (new and stored ones) and "backfill"
+# (old ones). The pace above is the reader's alone. Until Dec 22 it was compared with every call of the day, so
+# the morning analyses, the search-term suggestions and the summaries came out of the reader's share while
+# the 25 calls kept for them were never used: on Dec 21 the day ended at 83 of 110 calls with 600 headlines
+# given up unread, and through Tel Aviv's session the reader got one call an hour.
+CALLS = {}
+CALLS_KEPT = 5            # the day's last calls are not for reading: the evening summary and the lessons need them
+READ_CAP = MODEL_DAILY_CAP - MODEL_RESERVE - BACKFILL_DAILY      # the reader's calls in a day, at most
+
+
+def read_cap():
+    """The reader's calls for today: its full share, less whatever the other callers have taken beyond theirs,
+    so that the pace still ends at midnight under the day's ceiling instead of running into it in the evening."""
+    others = max(0, BUDGET["used"] - CALLS.get("read", 0) - CALLS.get("backfill", 0))
+    return max(0, min(READ_CAP, MODEL_DAILY_CAP - CALLS_KEPT - BACKFILL_DAILY - others))
 
 
 def classify_allowance(now=None):
@@ -89,8 +108,8 @@ def classify_allowance(now=None):
     h = t.hour + t.minute / 60
     total = sum((b - a) * w for a, b, w in PACE)
     done = sum((min(h, b) - a) * w for a, b, w in PACE if h > a)
-    cap = MODEL_DAILY_CAP - MODEL_RESERVE - BACKFILL_DAILY      # the old headlines' own calls are not live news's
-    return min(cap, PACE_START + int((cap - PACE_START) * done / total))
+    cap = read_cap()
+    return min(cap, PACE_START + int(max(0, cap - PACE_START) * done / total))
 MIN_SAMPLES = 8           # forecasts of one signal type needed before its weight is adjusted
 
 # Language model for reading headlines and writing the daily analysis. Any provider with an
@@ -470,8 +489,7 @@ def group_stories(events, names=None, hours=48):
         for other_at, other_w, sid in reversed(mine):
             if (at - other_at) > timedelta(hours=hours):
                 break
-            common = len(w & other_w)
-            if common >= 2 and common / len(w | other_w) >= 0.2:
+            if same_story(w, other_w):
                 story = sid
                 break
         e["story"] = story or e["id"]
@@ -1167,6 +1185,39 @@ def _salvage_items(s):
     return items or None
 
 
+def _close_truncated(s):
+    """An answer cut off in the middle (the length limit ran out): keep what was whole. Cuts back to the last
+    comma that stood outside a string and closes the brackets that were open there."""
+    stack, in_str, esc, cuts = [], False, False, []
+    for i, ch in enumerate(s):
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+        elif ch == '"':
+            in_str = True
+        elif ch in "{[":
+            stack.append("}" if ch == "{" else "]")
+        elif ch in "}]":
+            if stack:
+                stack.pop()
+        elif ch == ",":
+            cuts.append((i, "".join(reversed(stack))))
+    if not (in_str or stack):
+        return None                       # it was not cut off: whatever is wrong with it, this is not the cure
+    for i, closers in reversed(cuts[-40:]):
+        try:
+            got = json.loads(s[:i] + closers)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(got, dict) and got:
+            return got
+    return None
+
+
 def parse_model_json(text):
     """The JSON object in a model's answer, mended where it can be. Returns (object, how): how is "" for a clean
     answer, "mended" when slips were repaired, "partial" when only the whole items could be kept."""
@@ -1185,7 +1236,20 @@ def parse_model_json(text):
             items = _salvage_items(_repair_json(s[a:])) or _salvage_items(s[a:])
             if items:
                 return {"items": items}, "partial"
+            cut = _close_truncated(s[a:])
+            if cut:
+                return cut, "partial"
             raise first
+
+
+# The provider answered "overloaded" (or not at all) for every model in one round: nobody is asked again in
+# this scan. On Dec 21, between 17:00 and 19:00, 54 such answers were collected by going round the six models
+# again for every caller, and one scan took 328 seconds of a 300-second cycle.
+OUTAGE = {"on": False}
+# The "strong" models think before they answer and the thinking is counted in the answer's length limit: a
+# search-terms answer limited to 500 was cut after fifty characters four times in one night. They get this
+# much room on top of what the caller asked for.
+THINK_ROOM = 3000
 
 
 def ask_model(kind, system, user, max_tokens=3000):
@@ -1193,8 +1257,8 @@ def ask_model(kind, system, user, max_tokens=3000):
     provider = llm_provider()
     if not provider or LLM.get("exhausted") or LLM.get("badKey"):
         return None
-    if BUDGET["used"] >= MODEL_DAILY_CAP + 20:
-        return None                     # stay inside the free daily allowance
+    if BUDGET["used"] >= MODEL_DAILY_CAP or OUTAGE["on"]:
+        return None                     # stay inside the free daily allowance; no asking during an outage
     if CLOCK["start"] and time.monotonic() - CLOCK["start"] > MODEL_SECONDS:
         return None
     if LLM.get("provider") != provider["name"] or not LLM.get(kind):
@@ -1204,7 +1268,11 @@ def ask_model(kind, system, user, max_tokens=3000):
     if not LLM[kind]:
         return None
     system = system + JSON_RULES
+    if kind == THESIS_MODELS:
+        max_tokens += THINK_ROOM
+    tried = busy = 0
     for model in list(LLM[kind]):
+        tried += 1
         for attempt in (1, 2):
             r = None
             try:
@@ -1245,6 +1313,7 @@ def ask_model(kind, system, user, max_tokens=3000):
                     time.sleep(10)            # per-minute limit: wait once, then move on
                     continue
                 if r.status_code != 200:
+                    busy += r.status_code >= 500
                     print(f"[warn] model {model}: HTTP {r.status_code} {r.text[:200]!r}")
                     try:
                         msg = (r.json()[0] if isinstance(r.json(), list) else r.json()).get("error", {}).get("message", "")
@@ -1266,18 +1335,26 @@ def ask_model(kind, system, user, max_tokens=3000):
                 if how:
                     LLM["mended"] = LLM.get("mended", 0) + 1
                     print(f"[info] model {model}: answer {how}"
-                          + (f" ({len(got.get('items') or [])} whole items kept)" if how == "partial" else ""))
+                          + (f" ({len(got.get('items') or [])} whole items kept)" if how == "partial" and "items" in got else ""))
                 BUDGET["used"] += 1              # only answered calls count against the day's allowance
                 LLM["ok"], LLM["model"] = datetime.now(timezone.utc).isoformat(timespec="seconds"), model
                 LLM.pop("error", None)
                 return got
             except Exception as exc:
                 body = f" | body={r.text[:200]!r}" if r is not None else ""
+                busy += isinstance(exc, requests.RequestException)      # no answer at all counts as overloaded
                 if isinstance(exc, json.JSONDecodeError):      # show the place the answer broke, not the envelope
-                    body = f" | near={exc.doc[max(0, exc.pos - 90):exc.pos + 40]!r}"
+                    try:
+                        why = r.json()["choices"][0].get("finish_reason")
+                    except Exception:
+                        why = None
+                    body = f" | finish={why} | near={exc.doc[max(0, exc.pos - 90):exc.pos + 40]!r}"
                 print(f"[warn] model {model}: {exc}{body}")
                 LLM["error"] = f"{model}: {exc}"[:200]
                 break
+    if tried and busy == tried:
+        OUTAGE["on"] = True
+        print(f"[warn] every model is overloaded or silent ({tried}): no more model calls in this scan")
     return None
 
 
@@ -1330,25 +1407,31 @@ WAIT_HOURS = 24           # a headline the reader has not got to waits this long
 WAIT_MAX = 300            # headlines waiting at most; beyond it the least promising are given up
 
 
-def read_with_queue(new_events, waiting, stocks_by_id, now, feed_ids=()):
+def read_with_queue(new_events, waiting, stocks_by_id, now, feed_ids=(), known=None):
     """Read the new headlines together with the ones still waiting from earlier scans, best first. Until Dec 19
     a headline with no keyword match that the model did not get to in its own scan was dropped for good, so a
     burst of news at a busy hour was mostly lost; now it waits for a later call. Headlines from the feeds read
-    whole (feed_ids) are offered again by their own source, so they do not wait here.
-    Returns (events to keep, headlines still waiting, how many were read now, how many were given up)."""
+    whole (feed_ids) are offered again by their own source, so they do not wait here. known: the stored items,
+    so a headline repeating a story already read waits behind the ones that tell something new.
+    Returns (events to keep, headlines still waiting, counts): counts has read (read now), kept (of them, found
+    relevant), lost (given up unread, a new story) and lostRep (given up unread, a repeat of a story)."""
     can_wait = llm_ready() and not LLM.get("exhausted") and not LLM.get("badKey")
-    fresh = [e for e in waiting or [] if now - parse_iso(e.get("foundAt") or e["at"]) < timedelta(hours=WAIT_HOURS)
-             and (e["stockId"] in stocks_by_id or e["stockId"] == "macro")]        # its stock may have left the list
-    given_up = len(waiting or []) - len(fresh)
+    fresh, gone = [], []
+    for e in waiting or []:
+        ok = (now - parse_iso(e.get("foundAt") or e["at"]) < timedelta(hours=WAIT_HOURS)
+              and (e["stockId"] in stocks_by_id or e["stockId"] == "macro"))      # its stock may have left the list
+        (fresh if ok else gone).append(e)
     have = {e["id"] for e in new_events}
-    cands = list(new_events) + [e for e in fresh if e["id"] not in have]
+    cands = mark_repeats(list(new_events) + [e for e in fresh if e["id"] not in have], known, stocks_by_id)
     kept = refine_with_model(cands, stocks_by_id)
     kept_ids = {e["id"] for e in kept}
     left = [e for e in cands if e["id"] not in READ_IDS and e["id"] not in kept_ids and e["id"] not in feed_ids]
-    if not can_wait:
-        return kept, [], 0, given_up + len(left)
-    left = reading_order(left, stocks_by_id)
-    return kept, left[:WAIT_MAX], sum(e["id"] in READ_IDS for e in cands), given_up + max(0, len(left) - WAIT_MAX)
+    left = reading_order(left, stocks_by_id) if can_wait else []
+    gone += ([] if can_wait else [e for e in cands if e["id"] not in READ_IDS and e["id"] not in kept_ids
+                                  and e["id"] not in feed_ids]) + left[WAIT_MAX:]
+    return kept, left[:WAIT_MAX], {"read": sum(e["id"] in READ_IDS for e in cands),
+                                   "kept": sum(e["id"] in READ_IDS for e in kept),
+                                   "lost": sum(not e.get("rep") for e in gone), "lostRep": sum(bool(e.get("rep")) for e in gone)}
 
 
 
@@ -1362,36 +1445,81 @@ def reader_idle(now=None):
     return (now or datetime.now(timezone.utc)) - last >= timedelta(minutes=READ_IDLE_MIN)
 
 
+def worth(e):
+    """How promising an unread headline is: a keyword rule found it weighty, a better source, newer."""
+    return (not e.get("norule") and e.get("weight", 1) >= 3, e.get("quality", 0), e.get("at", ""))
+
+
+def same_story(w1, w2):
+    """Two headlines' meaningful words overlap enough to be one story (the rule group_stories uses)."""
+    common = len(w1 & w2)
+    return common >= 2 and common / len(w1 | w2) >= 0.2
+
+
+def mark_repeats(candidates, known, stocks_by_id):
+    """Mark the unread headlines that tell a story again: e["rep"] is 2 when the model has already read that
+    story for the stock (a stored item within 48 hours of it), 1 when a better unread headline in the list tells
+    it, 0 otherwise. Of the 298 headlines waiting on the night of Dec 21, 123 repeated a story already read.
+    A repeat is not dropped or given the first one's reading (the match is loose: two different stories can
+    share words); it goes to the back of the reading order. The leading press (quality 0.9 and up) is never marked."""
+    def toks(e):
+        st = stocks_by_id.get(e["stockId"]) or {}
+        drop = set()
+        for n in [st.get("name") or "", st.get("nameEn") or ""] + list(st.get("match") or []):
+            drop |= set(str(n).lower().split())
+        return words(e["title"], drop)
+    read = {}
+    for e in known or []:
+        if e.get("classifiedBy") == "model" and e.get("at"):
+            read.setdefault(e["stockId"], []).append((parse_iso(e["at"]), toks(e)))
+    told = {}
+    for e in sorted(candidates, key=worth, reverse=True):
+        w, at = toks(e), parse_iso(e["at"])
+        near = lambda pool: any(abs((at - t).total_seconds()) <= 48 * 3600 and same_story(w, w2) for t, w2 in pool)
+        if e.get("quality", 0) >= 0.9 or not w:
+            e["rep"] = 0
+        elif near(read.get(e["stockId"], [])):
+            e["rep"] = 2
+        elif near(told.get(e["stockId"], [])):
+            e["rep"] = 1
+        else:
+            e["rep"] = 0
+        told.setdefault(e["stockId"], []).append((at, w))
+    return candidates
+
+
 def reading_order(candidates, stocks_by_id):
     """The order headlines go to the model in. The day has fewer calls than headlines, so what is read first
-    matters: every stock's best headline before any stock's second (a flood about one stock does not hold the
-    others back), the focus stocks first among them, and within a stock a headline a keyword rule already
-    found weighty, from a better source, newer."""
-    worth = lambda e: (not e.get("norule") and e.get("weight", 1) >= 3, e.get("quality", 0), e.get("at", ""))
+    matters: headlines that tell a new story before repeats of one (see mark_repeats); among them every
+    stock's best headline before any stock's second (a flood about one stock does not hold the others back),
+    the focus stocks first, and within a stock by worth."""
     by = {}
     for e in candidates:
-        by.setdefault(e["stockId"], []).append(e)
+        by.setdefault((e["stockId"], e.get("rep", 0)), []).append(e)
     ranked = []
-    for sid, evs in by.items():
+    for (sid, tier), evs in by.items():
         focus = bool((stocks_by_id.get(sid) or {}).get("focus"))
-        ranked += [(k, not focus, e) for k, e in enumerate(sorted(evs, key=worth, reverse=True))]
-    ranked.sort(key=lambda x: (x[0], x[1]))
-    return [e for _, _, e in ranked]
+        ranked += [(tier, k, not focus, e) for k, e in enumerate(sorted(evs, key=worth, reverse=True))]
+    ranked.sort(key=lambda x: x[:3])
+    return [e for _, _, _, e in ranked]
 
 
-def refine_with_model(candidates, stocks_by_id, allow=None):
-    """Let the language model re-read the new headlines. Returns the events to keep. allow: the number of
-    model calls that may have been used today (default: the paced allowance for live news)."""
-    calls = 0
+def refine_with_model(candidates, stocks_by_id, granted=None):
+    """Let the language model re-read the new headlines. Returns the events to keep. granted: None for live news,
+    which is paced through the day on the reader's own count; a number for old headlines (the backfill), which
+    may make that many calls now."""
+    calls, who = 0, "read" if granted is None else "backfill"
     candidates = reading_order(candidates, stocks_by_id)
     for start in range(0, len(candidates), CLASSIFY_BATCH):
-        if calls >= CLASSIFY_MAX_CALLS:
+        if calls >= CLASSIFY_MAX_CALLS or BUDGET["used"] >= MODEL_DAILY_CAP - CALLS_KEPT:
             break
-        # live news is paced on its own count: the calls old headlines took in the night are not held against it
-        if BUDGET["used"] - (BF_USED["n"] if allow is None else 0) >= (classify_allowance() if allow is None else allow):
+        if granted is not None:
+            if calls >= granted:
+                break
+        elif CALLS.get("read", 0) >= classify_allowance():
             # past the pace for this hour. Live news still gets one call when the reader has been silent for
             # READ_IDLE_MIN minutes, so new headlines never wait much longer than that while the day's calls last
-            if not (allow is None and calls == 0 and BUDGET["used"] < MODEL_DAILY_CAP - MODEL_RESERVE and reader_idle()):
+            if not (calls == 0 and CALLS.get("read", 0) < read_cap() and reader_idle()):
                 break
         chunk = candidates[start:start + CLASSIFY_BATCH]
         payload = []
@@ -1408,6 +1536,7 @@ def refine_with_model(candidates, stocks_by_id, allow=None):
         got = ask_model(CLASSIFY_MODELS, CLASSIFY_SYSTEM, json.dumps(payload, ensure_ascii=False), max_tokens=8000)
         if not got:
             break   # model unavailable: the remaining headlines keep their keyword classification
+        CALLS[who] = CALLS.get(who, 0) + 1
         for item in got.get("items", []):
             try:
                 e = chunk[int(item["i"])]
@@ -1452,6 +1581,7 @@ def refine_with_model(candidates, stocks_by_id, allow=None):
                        # worth keeping. A feed read whole matches on a name alone ("רפאל" is also a first name)
         e.pop("norule", None)
         e.pop("relevant", None)
+        e.pop("rep", None)
         keep.append(e)
     return keep
 
@@ -1581,7 +1711,7 @@ def event_id(stock_id, title):
 
 SOURCE_CAP = 10              # new items one extra source may add in one scan; the rest wait for the next
 SOURCE_FIRST_HOURS = 3       # a source read for the first time brings only what is this fresh, not days of backlog
-SOURCE_NAMES = {"globes": "גלובס שוק ההון", "globenewswire": "GlobeNewswire", "finnhub": "Finnhub", "x": "X"}
+SOURCE_NAMES = {"globes": "גלובס שוק ההון", "prnewswire": "PR Newswire", "finnhub": "Finnhub", "x": "X"}
 
 
 def cap_text(sid):
@@ -3222,21 +3352,18 @@ def backfill_step(bf, stocks, stocks_by_id, now, today):
               "anchor": bf.get("anchor") or (now - timedelta(days=3)).date().isoformat()}
     traded = [s for s in stocks if s.get("status") == "traded" and s.get("queries")]
     total = (BACKFILL_DAYS // BACKFILL_WINDOW) * len(traded)
-    if bf.get("at") != today:
-        bf["used"] = 0                                # calls taken today
-    bf["total"], bf["at"] = total, today
+    bf["total"], bf["at"], bf["used"] = total, today, CALLS.get("backfill", 0)     # used: calls taken today
     queue = list(bf.get("queue") or [])
     if bf.get("unsupported") or not traded or (bf.get("done") and not queue):
         return bf, []
     # only what live news leaves unused: the day's reading budget is paced, and weekend statements are what
     # Monday's calls depend on, so old headlines never get ahead of it
-    allow = classify_allowance(now) - BACKFILL_SPARE
+    took = CALLS.get("backfill", 0)
+    spare = classify_allowance(now) - BACKFILL_SPARE - CALLS.get("read", 0) - max(0, took - BACKFILL_DAILY)
     # ... and a few calls a day of their own in the quiet hours, so the learning from old news keeps moving
-    own = BACKFILL_DAILY - bf.get("used", 0)
-    if (own > 0 and BACKFILL_HOURS[0] <= now.astimezone(IL).hour < BACKFILL_HOURS[1]
-            and BUDGET["used"] < MODEL_DAILY_CAP - MODEL_RESERVE):
-        allow = max(allow, BUDGET["used"] + own)
-    if not llm_ready() or BUDGET["used"] >= allow:
+    own = BACKFILL_DAILY - took if BACKFILL_HOURS[0] <= now.astimezone(IL).hour < BACKFILL_HOURS[1] else 0
+    grant = max(spare, own)
+    if not llm_ready() or grant <= 0 or BUDGET["used"] >= MODEL_DAILY_CAP - CALLS_KEPT:
         return bf, []                                 # nobody to read them now: wait, do not skip
     if not queue and not NEWS["paused"]:
         for _ in range(BACKFILL_PER_SCAN):
@@ -3284,10 +3411,8 @@ def backfill_step(bf, stocks, stocks_by_id, now, today):
             bf.update(done=True, unsupported=True, queue=[])
             return bf, []
     chunk, rest = queue[:CLASSIFY_BATCH * CLASSIFY_MAX_CALLS], queue[CLASSIFY_BATCH * CLASSIFY_MAX_CALLS:]
-    before = BUDGET["used"]
-    kept = refine_with_model(chunk, stocks_by_id, allow) if chunk else []
-    bf["used"] = bf.get("used", 0) + BUDGET["used"] - before
-    BF_USED["n"] = bf["used"]
+    kept = refine_with_model(chunk, stocks_by_id, grant) if chunk else []
+    bf["used"] = CALLS.get("backfill", 0)
     read = [e for e in kept if e.get("classifiedBy") == "model"]
     unread = [e for e in chunk if e.get("classifiedBy") != "model"]        # the model stopped early: they wait
     for e in read:
@@ -3455,7 +3580,10 @@ def run(now=None):
     today_il = now.astimezone(IL).date().isoformat()
     hour_il = now.astimezone(IL).hour
     BUDGET["used"] = (state.get("modelCalls") or {}).get(today_il, 0)
-    BF_USED["n"] = (state.get("backfill") or {}).get("used", 0) if (state.get("backfill") or {}).get("at") == today_il else 0
+    CALLS.clear()
+    if (state.get("calls") or {}).get("day") == today_il:
+        CALLS.update({k: int(v) for k, v in state["calls"].items() if k in ("read", "backfill")})
+    OUTAGE["on"] = False
     LLM.clear()
     if (state.get("llm") or {}).get("day") == today_il:
         if state["llm"].get("v") == 2:        # model lists chosen by an older version are chosen again
@@ -3564,9 +3692,9 @@ def run(now=None):
     unread = {e["id"] for e in new_events if e.get("via") in SOURCE_NAMES}
     # new headlines are read together with the ones still waiting for a call; the day's count of what the
     # reader got to is kept: headlines read, and headlines given up after waiting a day
-    new_events, state["waiting"], n_read, n_lost = read_with_queue(new_events, state.get("waiting"), stocks_by_id, now, unread)
-    LLM["readN"] = LLM.get("readN", 0) + n_read
-    LLM["lostN"] = LLM.get("lostN", 0) + n_lost
+    new_events, state["waiting"], rd = read_with_queue(new_events, state.get("waiting"), stocks_by_id, now, unread, events)
+    for key, name in (("readN", "read"), ("keptN", "kept"), ("lostN", "lost"), ("lostRepN", "lostRep")):
+        LLM[key] = LLM.get(key, 0) + rd[name]
     # a headline from a feed read whole that the model did not get to (budget, outage) is not kept on a name
     # match alone, and is not forgotten either: the next scan brings it again
     unread -= {e["id"] for e in new_events}
@@ -4077,9 +4205,14 @@ def run(now=None):
                        "byModel": sum(e.get("classifiedBy") == "model" for e in events),
                        "model": LLM.get("model"), "ok": LLM.get("ok"), "error": LLM.get("error"),
                        "exhausted": bool(LLM.get("exhausted")), "badKey": bool(LLM.get("badKey")),
-                       "readToday": LLM.get("readN", 0), "lostToday": LLM.get("lostN", 0),
+                       "readToday": LLM.get("readN", 0), "keptToday": LLM.get("keptN", 0),
+                       "lostToday": LLM.get("lostN", 0), "lostRepToday": LLM.get("lostRepN", 0),
                        "waiting": len(state.get("waiting") or []),
-                       "mendedToday": LLM.get("mended", 0), "cap": MODEL_DAILY_CAP - MODEL_RESERVE}
+                       "waitingNew": sum(not e.get("rep") for e in state.get("waiting") or []),
+                       "mendedToday": LLM.get("mended", 0), "cap": MODEL_DAILY_CAP - MODEL_RESERVE,
+                       "readCalls": CALLS.get("read", 0), "backfillCalls": CALLS.get("backfill", 0),
+                       "otherCalls": max(0, BUDGET["used"] - CALLS.get("read", 0) - CALLS.get("backfill", 0)),
+                       "capTotal": MODEL_DAILY_CAP}
     if NEWS["fail"] >= 5 and NEWS["ok"] == 0:      # the news source is refusing us: give it a quarter of an hour
         state["newsPauseUntil"] = iso(now + timedelta(minutes=15))
     elif not NEWS["paused"]:
@@ -4102,7 +4235,7 @@ def run(now=None):
     private = {"unexplained": unexplained[-60:], "learnedQueries": learned, "alerted": alerted,
                "lastDigest": state.get("lastDigest"), "seen": seen, "tgOffset": state.get("tgOffset", 0),
                "tgChat": TG["chat"],
-               "modelCalls": {today_il: BUDGET["used"]}, "llm": dict(LLM, day=today_il),
+               "modelCalls": {today_il: BUDGET["used"]}, "calls": dict(CALLS, day=today_il), "llm": dict(LLM, day=today_il),
                "reactions": REACT, "scanN": scan_n, "bench": bench, "fund": fund,
                "newsPauseUntil": state.get("newsPauseUntil"), "sources": sources_state, "cik": state.get("cik"),
                "qstats": dict(sorted(qstats.items(), key=lambda kv: -kv[1][0])[:600]), "aiSearch": ai_terms,

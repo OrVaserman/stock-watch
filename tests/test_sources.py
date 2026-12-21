@@ -65,12 +65,10 @@ calls = []
 
 def get(url, headers=None, params=None, **kw):
     calls.append((url, headers or {}, params or {}))
-    if "globenewswire" in url:
+    if "prnewswire" in url:
         return R(content=GNW)
     if "globes" in url:
         return R(content=GLOBES)
-    if "prnewswire" in url:
-        return R(403)                       # a wire that refuses: reported, the others still read
     if "finnhub" in url:
         assert (headers or {}).get("X-Finnhub-Token") == "fh-secret" and "token" not in (params or {})
         if params["symbol"] == "AMD":
@@ -102,25 +100,25 @@ out, skip, book, status = scan.extra_sources(STOCKS, known, NOW, None, "2026-12-
 by = {(e["stockId"], e["via"]): e for e in out}
 # no keys: the two feeds only, and the keyed sources say so
 assert status["finnhub"] == {"s": "no-key"} and status["x"] == {"s": "no-key"}
-assert status["globenewswire"]["s"] == "ok" and status["globes"]["s"] == "ok"
-assert status["prnewswire"] == {"s": "error", "why": "HTTP 403"}
-assert set(by) == {("ktos", "globenewswire"), ("poli", "globes")}, set(by)
-k = by[("ktos", "globenewswire")]
-assert k["rule"] == "contract" and k["dir"] == 1 and k["q"] == "" and k["source"] == "GlobeNewswire" and k["quality"] == 0.9
+assert status["prnewswire"]["s"] == "ok" and status["globes"]["s"] == "ok"
+assert [f["id"] for f in sources.FEEDS] == ["globes", "prnewswire"] and "prnewswire" in scan.SOURCE_NAMES
+assert set(by) == {("ktos", "prnewswire"), ("poli", "globes")}, set(by)
+k = by[("ktos", "prnewswire")]
+assert k["rule"] == "contract" and k["dir"] == 1 and k["q"] == "" and k["source"] == "PR Newswire" and k["quality"] == 0.9
 assert "production award" in k["snippet"] and k["classifiedBy"] == "rules" and k["url"].startswith("https://")
 assert k["id"] == scan.event_id("ktos", k["title"])          # the same id a searched copy of the story would get
 # first reading of a source: a 30-hour-old item is remembered, not reported; a 5-day-old one is ignored
-assert len(skip) == 1 and book["started"] == {"globenewswire": "2026-12-11", "globes": "2026-12-11"}
+assert len(skip) == 1 and book["started"] == {"prnewswire": "2026-12-11", "globes": "2026-12-11"}
 assert not any(e["stockId"] == "amd" for e in out)            # "Amdocs" is not AMD
 # a second scan brings nothing twice
 out2, skip2, book, status = scan.extra_sources(STOCKS, known, NOW, book, "2026-12-11", 23, get)
-assert out2 == [] and skip2 == [] and status["globenewswire"]["new"] == 0
+assert out2 == [] and skip2 == [] and status["prnewswire"]["new"] == 0
 
 # after the first day a late item from a known source is taken, and one scan takes at most SOURCE_CAP
 many = rss([(f"Kratos wins order number {i} for drones", "Kratos (Nasdaq: KTOS) " + "details " * 10, NOW - timedelta(hours=5, minutes=i), "") for i in range(14)])
-get_many = lambda url, **kw: R(content=many if "globenewswire" in url else rss([]))
+get_many = lambda url, **kw: R(content=many if "prnewswire" in url else rss([]))
 out3, _, book, status = scan.extra_sources(STOCKS, known, NOW, book, "2026-12-12", 23, get_many)
-assert len(out3) == scan.SOURCE_CAP and status["globenewswire"] == {"s": "ok", "items": 14, "new": scan.SOURCE_CAP}
+assert len(out3) == scan.SOURCE_CAP and status["prnewswire"] == {"s": "ok", "items": 14, "new": scan.SOURCE_CAP}
 out4, _, book, _ = scan.extra_sources(STOCKS, known, NOW, book, "2026-12-12", 23, get_many)
 assert len(out4) == 4
 
@@ -130,7 +128,7 @@ def refusing(url, **kw):
         raise ConnectionError("HTTPSConnectionPool(host='x', url=/secret?token=abc)")
     return R(503)
 _, _, _, status = scan.extra_sources(STOCKS, set(), NOW, None, "2026-12-11", 23, refusing)
-assert status["globes"] == {"s": "error", "why": "ConnectionError"} and status["globenewswire"] == {"s": "error", "why": "HTTP 503"}
+assert status["globes"] == {"s": "error", "why": "ConnectionError"} and status["prnewswire"] == {"s": "error", "why": "HTTP 503"}
 
 # law firms advertising for clients name tickers every day: not company news
 ads = rss([("INVESTOR ALERT: Law Firm Reminds Kratos Investors of Class Action Deadline", "Kratos (Nasdaq: KTOS)", NOW, ""),
@@ -147,7 +145,7 @@ os.environ["FINNHUB_API_KEY"] = "fh-secret"
 os.environ["X_BEARER_TOKEN"] = "x-secret"
 known = set()
 calls.clear()
-out, skip, book, status = scan.extra_sources(STOCKS, known, NOW, {"started": {"finnhub": "2026-12-01", "x": "2026-12-01", "globes": "2026-12-01", "globenewswire": "2026-12-01"}},
+out, skip, book, status = scan.extra_sources(STOCKS, known, NOW, {"started": {"finnhub": "2026-12-01", "x": "2026-12-01", "globes": "2026-12-01", "prnewswire": "2026-12-01"}},
                                              "2026-12-11", 23, get)
 fh = [e for e in out if e["via"] == "finnhub"]
 assert len(fh) == 2 and {e["stockId"] for e in fh} == {"amd"}, [e["title"] for e in fh]

@@ -102,21 +102,23 @@ assert len(res["updates"]) == n_events and n1(res) == n_traded
 t35 = day1 + timedelta(minutes=35)
 amd = next(x for x in json.loads(scan.WATCH.read_text(encoding="utf-8"))["stocks"] if x["id"] == "amd")
 def feed_items(*a, **k):
-    mk = lambda title: scan.build_event(amd, {"title": title, "summary": "", "source": "GlobeNewswire", "url": "", "at": t35},
-                                        scan.event_id("amd", title), "", "globenewswire", t35, scan.COMPANY_RULES, ["amd"], 0.9)
+    mk = lambda title: scan.build_event(amd, {"title": title, "summary": "", "source": "PR Newswire", "url": "", "at": t35},
+                                        scan.event_id("amd", title), "", "prnewswire", t35, scan.COMPANY_RULES, ["amd"], 0.9)
     return ([mk("AMD to present at an investor conference in January"), mk("AMD awarded contract worth $900 million by cloud provider")],
-            ["backlog-id"], {"status": {"globenewswire": {"s": "ok", "items": 2, "new": 2}}}, {"globenewswire": {"s": "ok", "items": 2, "new": 2}})
+            ["backlog-id"], {"status": {"prnewswire": {"s": "ok", "items": 2, "new": 2}}}, {"prnewswire": {"s": "ok", "items": 2, "new": 2}})
 scan.run(day1 + timedelta(minutes=32))            # the feeds are read on the wide scans: every third one
 scan.extra_sources = feed_items
 res, msg = scan.run(t35)
-got = [e for e in res["updates"] if e.get("via") == "globenewswire"]
+got = [e for e in res["updates"] if e.get("via") == "prnewswire"]
 assert [e["rule"] for e in got] == ["contract"] and all("snippet" not in e for e in res["updates"]), got
 saved = json.loads(scan.STATE.read_text(encoding="utf-8"))
 assert "backlog-id" in saved["seen"] and got[0]["id"] in saved["seen"]
 assert scan.event_id("amd", "AMD to present at an investor conference in January") not in saved["seen"], "unread: the next scan retries it"
-assert res["meta"]["sources"]["more"]["globenewswire"]["new"] == 2 and saved["more"]["status"]["globenewswire"]["s"] == "ok"
+assert res["meta"]["sources"]["more"]["prnewswire"]["new"] == 2 and saved["more"]["status"]["prnewswire"]["s"] == "ok"
 rd = res["model"]["reader"]
 assert rd["readToday"] == 0 and rd["lostToday"] == 0 and rd["cap"] == scan.MODEL_DAILY_CAP - scan.MODEL_RESERVE, rd   # the feed item waits; it is not given up
+assert (rd["readCalls"], rd["backfillCalls"], rd["otherCalls"], rd["capTotal"]) == (0, 0, 0, scan.MODEL_DAILY_CAP) and rd["lostRepToday"] == 0, rd
+assert set(saved["calls"]) == {"day"} and saved["calls"]["day"], saved["calls"]      # no model answered: nothing to count yet
 n_events = len(res["updates"])
 scan.extra_sources = lambda *a, **k: ([], [], {}, {})
 
@@ -846,6 +848,7 @@ def reader14(kind, system, user, max_tokens=3000):
 scan.ask_model = reader14
 scan.llm_ready = lambda: True
 scan.BUDGET["used"] = 0
+scan.CALLS.clear()
 bf14, ev14 = scan.backfill_step(None, w14, by14, now14, "2026-12-12")
 assert bf14["i"] == scan.BACKFILL_PER_SCAN and bf14["anchor"] == "2026-12-09" and asked14[0][1] == ("2026-12-03", "2026-12-09"), (bf14, asked14[0])
 assert bf14["seen"] == bf14["inWindow"] and ev14 and all(e["via"] == "backfill" and e["classifiedBy"] == "model" and "norule" not in e
@@ -1101,9 +1104,25 @@ cand = ([{"id": f"n{i}", "stockId": "nvda", "at": f"2026-12-21T10:{i:02d}:00Z", 
 order = [e["id"] for e in scan.reading_order(cand, sb)]
 assert order[:3] == ["p1", "nbig", "k2"], order[:5]            # the focus stock, then each stock's best
 assert order[3:5] == ["n19", "k1"] and sorted(order) == sorted(e["id"] for e in cand), order[:6]
+# the reader's share shrinks when the other callers take more than theirs, and the pace still ends at midnight
+scan.CALLS.clear()
+scan.BUDGET["used"] = 0
+assert scan.read_cap() == scan.READ_CAP == cap
+scan.BUDGET["used"] = scan.MODEL_RESERVE - scan.CALLS_KEPT          # the others used exactly their share
+assert scan.read_cap() == scan.READ_CAP
+scan.BUDGET["used"] = 30                                             # ... and ten more than it
+assert scan.read_cap() == scan.READ_CAP - 10 and al(il(23, 59)) in (scan.READ_CAP - 11, scan.READ_CAP - 10)
+scan.CALLS.update(read=40, backfill=5)
+scan.BUDGET["used"] = 45 + 30
+assert scan.read_cap() == scan.READ_CAP - 10, "its own calls and the old headlines' are not the others'"
+scan.CALLS.clear()
+scan.BUDGET["used"] = 500
+assert scan.read_cap() == 0 and al(il(12)) == 0
+scan.BUDGET["used"] = 0
 print("reading pace and order checks passed")
 
-# past the hour's pace, live news still gets one call when the reader has been silent for 45 minutes
+# past the hour's pace, live news still gets one call when the reader has been silent for 45 minutes.
+# The pace is the reader's own: calls made by the analyses and the summaries are not held against it.
 asked = []
 def counting_model(models, system, user, max_tokens=0):
     asked.append(1)
@@ -1113,26 +1132,40 @@ scan.ask_model, scan.classify_allowance = counting_model, lambda now=None: 20
 mk_c = lambda i: {"id": f"c{i}", "stockId": "nvda", "at": "2026-12-21T10:00:00Z", "title": f"headline {i}", "source": "Reuters",
                   "norule": True, "weight": 1, "quality": 1.0, "classifiedBy": "rules"}
 ago = lambda m: (datetime.now(timezone.utc) - timedelta(minutes=m)).isoformat(timespec="seconds")
-scan.BUDGET["used"] = 30
+def reading(read=0, backfill=0, total=None):
+    scan.CALLS.clear()
+    scan.CALLS.update(read=read, backfill=backfill)
+    scan.BUDGET["used"] = read + backfill if total is None else total
+    asked.clear()
+reading(read=30)
 scan.LLM["ok"] = ago(10)
 scan.refine_with_model([mk_c(i) for i in range(40)], {"nvda": {}})
 assert asked == [], "past the pace and the reader answered ten minutes ago: wait"
 scan.LLM["ok"] = ago(50)
 scan.refine_with_model([mk_c(i) for i in range(40)], {"nvda": {}})
-assert asked == [1], "silent for 50 minutes: one call, not three"
-asked.clear()
-scan.refine_with_model([mk_c(i) for i in range(40)], {"nvda": {}}, allow=20)
-assert asked == [], "old headlines (the backfill passes its own limit) never get the extra call"
-scan.BUDGET["used"] = scan.MODEL_DAILY_CAP - scan.MODEL_RESERVE
+assert asked == [1] and scan.CALLS["read"] == 31, "silent for 50 minutes: one call, not three"
+reading(read=30)
+scan.refine_with_model([mk_c(i) for i in range(40)], {"nvda": {}}, 0)
+assert asked == [], "old headlines get only the calls they were granted"
+scan.refine_with_model([mk_c(i) for i in range(80)], {"nvda": {}}, 2)
+assert asked == [1, 1] and scan.CALLS == {"read": 30, "backfill": 2}, scan.CALLS
+reading(read=scan.READ_CAP)
 scan.refine_with_model([mk_c(i) for i in range(40)], {"nvda": {}})
-assert asked == [], "the day's reading calls are used up: the reserve is not touched"
-scan.BUDGET["used"] = 5
+assert asked == [], "the reader's calls for the day are used up"
+reading(read=5)
 scan.refine_with_model([mk_c(i) for i in range(40)], {"nvda": {}})
-assert len(asked) == scan.CLASSIFY_MAX_CALLS, "under the pace: as before"
+assert len(asked) == scan.CLASSIFY_MAX_CALLS and scan.CALLS["read"] == 5 + scan.CLASSIFY_MAX_CALLS, "under the pace: as before"
+# forty calls by the analyses and the summaries do not slow the reader down ...
+reading(read=5, total=45)
+scan.refine_with_model([mk_c(i) for i in range(40)], {"nvda": {}})
+assert len(asked) == scan.CLASSIFY_MAX_CALLS, "the reader is paced on its own five calls, not on the day's 45"
+# ... but the day's ceiling holds for everyone, and its last calls are not the reader's
+reading(read=5, total=scan.MODEL_DAILY_CAP - scan.CALLS_KEPT)
+scan.refine_with_model([mk_c(i) for i in range(40)], {"nvda": {}})
+assert asked == []
 scan.ask_model, scan.classify_allowance = real_ask, real_allow
-scan.BUDGET["used"] = 0
+reading()
 print("reader idle checks passed")
-
 
 # old headlines keep a few calls a day of their own, in the quiet hours, and live news is not charged for them
 real_ask = scan.ask_model
@@ -1147,79 +1180,117 @@ qd = lambda n: [{"id": f"q{i}", "stockId": "amd", "at": "2026-11-20T10:00:00Z", 
                  "norule": True, "weight": 1, "quality": 1.0, "classifiedBy": "rules", "via": "backfill"} for i in range(n)]
 wl = [{"id": "amd", "name": "AMD", "status": "traded", "queries": ["AMD"], "match": ["amd"]}]
 night = datetime(2026, 12, 21, 3, 0, tzinfo=scan.IL)
-scan.BUDGET["used"] = scan.classify_allowance(night) + 3          # live news is already past its pace
+reading(read=scan.classify_allowance(night) + 3)                  # live news is already past its pace
 bfq = {"v": 2, "i": 1, "seen": 50, "inWindow": 50, "kept": 0, "queue": qd(200), "anchor": "2026-12-09", "at": "2026-12-20", "used": 9}
 out_bf, arch = scan.backfill_step(bfq, wl, {"amd": wl[0]}, night, "2026-12-21")
 assert len(took) == min(scan.BACKFILL_DAILY, scan.CLASSIFY_MAX_CALLS) and out_bf["used"] == len(took) and len(arch) == 16 * len(took), (len(took), out_bf["used"])
 out_bf, _ = scan.backfill_step(out_bf, wl, {"amd": wl[0]}, night, "2026-12-21")
-assert out_bf["used"] == scan.BACKFILL_DAILY, "the rest of the day's own calls"
+assert out_bf["used"] == scan.BACKFILL_DAILY == scan.CALLS["backfill"], "the rest of the day's own calls"
 n_before = len(took)
 out_bf, _ = scan.backfill_step(out_bf, wl, {"amd": wl[0]}, night, "2026-12-21")
 assert len(took) == n_before, "its own calls are used up: it waits for spare ones"
 noon = datetime(2026, 12, 21, 12, 0, tzinfo=scan.IL)
-scan.BUDGET["used"] = scan.classify_allowance(noon)
-day_bf, _ = scan.backfill_step(dict(bfq, at="2026-12-21", used=0), wl, {"amd": wl[0]}, noon, "2026-12-21")
-assert len(took) == n_before and day_bf["used"] == 0, "outside the quiet hours it takes only what live news leaves"
+reading(read=scan.classify_allowance(noon))
+took.clear()
+day_bf, _ = scan.backfill_step(dict(bfq, at="2026-12-21"), wl, {"amd": wl[0]}, noon, "2026-12-21")
+assert took == [] and day_bf["used"] == 0, "outside the quiet hours it takes only what live news leaves"
+reading(read=scan.classify_allowance(noon) - scan.BACKFILL_SPARE - 2)
+took.clear()
+day_bf, _ = scan.backfill_step(dict(bfq, at="2026-12-21"), wl, {"amd": wl[0]}, noon, "2026-12-21")
+assert len(took) == 2 and day_bf["used"] == 2, "live news left two calls unused: old headlines take exactly those"
 # live news: the calls old headlines took are not held against its pace
 scan.classify_allowance = lambda now=None: 20
 scan.LLM["ok"] = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat(timespec="seconds")
-scan.BUDGET["used"], scan.BF_USED["n"] = 23, 5
+reading(read=18, backfill=5)
 took.clear()
 scan.refine_with_model([dict(e, via="google") for e in qd(10)], {"amd": wl[0]})
 assert len(took) == 1, "18 live calls against a pace of 20: read"
-scan.BUDGET["used"], scan.BF_USED["n"] = 23, 0
+reading(read=23)
 took.clear()
 scan.refine_with_model([dict(e, via="google") for e in qd(10)], {"amd": wl[0]})
 assert took == [], "23 live calls against a pace of 20: wait"
 scan.ask_model, scan.classify_allowance = real_ask, real_allow
-scan.BUDGET["used"], scan.BF_USED["n"] = 0, 0
+reading()
 print("backfill allotment checks passed")
 
 
 # ---- a headline the reader did not get to waits for a later call instead of being dropped ----------------
 wnow = datetime(2026, 12, 21, 14, 0, tzinfo=timezone.utc)
-def hd(i, sid="nvda", hours=0.2, **kw):
+def hd(i, sid="nvda", hours=0.2, title=None, **kw):
     return dict({"id": f"h{i}", "stockId": sid, "at": scan.iso(wnow - timedelta(hours=hours)), "foundAt": scan.iso(wnow - timedelta(hours=hours)),
-                 "title": f"some headline {i}", "source": "Small Blog", "norule": True, "weight": 1, "quality": 0.5,
+                 "title": title or f"{i}alpha {i}beta {i}gamma {i}delta", "source": "Small Blog", "norule": True, "weight": 1, "quality": 0.5,
                  "classifiedBy": "rules", "via": "google"}, **kw)
-sbw = {"nvda": {"name": "Nvidia"}, "poli": {"name": "Hapoalim", "focus": True}}
+sbw = {"nvda": {"name": "Nvidia", "nameEn": "Nvidia", "match": ["nvidia"]}, "poli": {"name": "Hapoalim", "focus": True}}
 answered = []
 def model_reads(models, system, user, max_tokens=0):
     items = json.loads(user)
-    answered.append(len(items))
+    answered.append([it["headline"] for it in items])
     scan.BUDGET["used"] += 1
-    return {"items": [{"i": it["i"], "relevant": "7" not in it["headline"], "type": "other", "dir": 0, "weight": 2} for it in items]}
+    return {"items": [{"i": it["i"], "relevant": not it["headline"].startswith("7alpha"), "type": "other", "dir": 0, "weight": 2} for it in items]}
 real_ask, real_allow, real_ready = scan.ask_model, scan.classify_allowance, scan.llm_ready
 scan.ask_model, scan.llm_ready = model_reads, (lambda: True)
 scan.LLM.pop("exhausted", None); scan.LLM.pop("badKey", None)
 scan.LLM["ok"] = scan.iso(datetime.now(timezone.utc))            # the reader answered a moment ago
 scan.READ_IDS.clear()
-scan.BF_USED["n"] = 0
+scan.classify_allowance = lambda now=None: 20
 # 1. the hour's calls are used up: nothing is read, and the headlines wait (a rule-kept one is kept as before)
-scan.BUDGET["used"], scan.classify_allowance = 50, (lambda now=None: 20)
+reading(read=50)
 first = [hd(i) for i in range(5)] + [hd("r", norule=False, weight=3, quality=0.7), hd("f", via="finnhub")]
-kept, wait1, n_read, n_lost = scan.read_with_queue(first, [], sbw, wnow, feed_ids={"hf"})
-assert [e["id"] for e in kept] == ["hr"] and sorted(e["id"] for e in wait1) == [f"h{i}" for i in range(5)] and (n_read, n_lost) == (0, 0), (kept, wait1)
+kept, wait1, c1 = scan.read_with_queue(first, [], sbw, wnow, feed_ids={"hf"})
+assert [e["id"] for e in kept] == ["hr"] and sorted(e["id"] for e in wait1) == [f"h{i}" for i in range(5)], (kept, wait1)
+assert c1 == {"read": 0, "kept": 0, "lost": 0, "lostRep": 0} and "rep" not in kept[0], c1
 # 2. a later scan has calls: the waiting ones are read with the new one, the stock in focus first
 scan.READ_IDS.clear()
-scan.BUDGET["used"], scan.classify_allowance = 5, (lambda now=None: 20)
-kept, wait2, n_read, n_lost = scan.read_with_queue([hd(7, sid="poli"), hd(8, sid="poli")], wait1, sbw, wnow + timedelta(minutes=15), set())
-assert answered == [7] and wait2 == [] and (n_read, n_lost) == (7, 0), (answered, wait2, n_read)
+reading(read=5)
+answered.clear()
+kept, wait2, c2 = scan.read_with_queue([hd(7, sid="poli"), hd(8, sid="poli")], wait1, sbw, wnow + timedelta(minutes=15), set())
+assert [len(a) for a in answered] == [7] and wait2 == [] and c2 == {"read": 7, "kept": 6, "lost": 0, "lostRep": 0}, (answered, wait2, c2)
 assert sorted(e["id"] for e in kept) == ["h0", "h1", "h2", "h3", "h4", "h8"] and all(e["classifiedBy"] == "model" for e in kept), "h7 was judged irrelevant"
 # 3. a headline that has waited a day, and one whose stock left the list, are given up; the count says so
 old_q = [hd(20, hours=25), hd(21, sid="gone"), hd(22)]
-scan.BUDGET["used"], scan.classify_allowance = 50, (lambda now=None: 20)
-kept, wait3, n_read, n_lost = scan.read_with_queue([], old_q, sbw, wnow, set())
-assert kept == [] and [e["id"] for e in wait3] == ["h22"] and (n_read, n_lost) == (0, 2)
+reading(read=50)
+kept, wait3, c3 = scan.read_with_queue([], old_q, sbw, wnow, set())
+assert kept == [] and [e["id"] for e in wait3] == ["h22"] and (c3["read"], c3["lost"]) == (0, 2)
 # 4. without a model nothing waits: it is as it was (dropped), and counted
 scan.llm_ready = lambda: False
-kept, wait4, n_read, n_lost = scan.read_with_queue([hd(30), hd(31)], [], sbw, wnow, set())
-assert kept == [] and wait4 == [] and n_lost == 2
+kept, wait4, c4 = scan.read_with_queue([hd(30), hd(31)], [], sbw, wnow, set())
+assert kept == [] and wait4 == [] and c4["lost"] == 2
 # 5. the queue has a ceiling: the least promising are given up
 scan.llm_ready = lambda: True
-kept, wait5, n_read, n_lost = scan.read_with_queue([hd(100 + i) for i in range(scan.WAIT_MAX + 7)], [], sbw, wnow, set())
-assert len(wait5) == scan.WAIT_MAX and n_lost == 7
-scan.ask_model, scan.classify_allowance, scan.llm_ready = real_ask, real_allow, real_ready
-scan.BUDGET["used"] = 0
-scan.READ_IDS.clear()
+kept, wait5, c5 = scan.read_with_queue([hd(100 + i) for i in range(scan.WAIT_MAX + 7)], [], sbw, wnow, set())
+assert len(wait5) == scan.WAIT_MAX and c5["lost"] == 7 and c5["lostRep"] == 0
 print("waiting queue checks passed")
+
+# ---- a story the model has already read waits behind the ones that tell something new -----------------------
+stored = [{"id": "s1", "stockId": "nvda", "at": scan.iso(wnow - timedelta(hours=3)), "classifiedBy": "model",
+           "title": "Congress passes bill tightening chip export controls on Nvidia"},
+          {"id": "s2", "stockId": "nvda", "at": scan.iso(wnow - timedelta(hours=3)), "classifiedBy": "rules",
+           "title": "Nvidia unveils robotics platform for factories"},                      # stored, but nobody read it
+          {"id": "s3", "stockId": "nvda", "at": scan.iso(wnow - timedelta(hours=80)), "classifiedBy": "model",
+           "title": "Nvidia quarterly revenue forecast beats estimates"}]                   # read, but days ago
+flood = [hd("a", title="House approves chip export controls bill, Nvidia shares slip"),      # the story s1 told
+         hd("b", title="Nvidia robotics platform for factories unveiled"),                  # s2 was never read: new
+         hd("c", title="Nvidia revenue forecast beats estimates again"),                    # s3 is old: new
+         hd("d", title="Samsung wins Nvidia memory chip supply order", quality=0.7),
+         hd("e", title="Nvidia memory chip supply order goes to Samsung"),                  # tells d's story, worse source
+         hd("g", title="Congress chip export controls bill passes, Nvidia reacts", quality=0.95, source="Reuters")]
+scan.mark_repeats(flood, stored, sbw)
+assert {e["id"]: e["rep"] for e in flood} == {"ha": 2, "hb": 0, "hc": 0, "hd": 0, "he": 1, "hg": 0}, {e["id"]: e["rep"] for e in flood}
+assert [e["id"] for e in scan.reading_order(flood, sbw)] == ["hg", "hd", "hb", "hc", "he", "ha"], [e["id"] for e in scan.reading_order(flood, sbw)]
+# with one call to spend, the new stories are read and the repeats wait; when the queue overflows, repeats go first
+scan.READ_IDS.clear()
+reading(read=19)
+answered.clear()
+many = [hd(200 + i, title=f"Nvidia {i}zeta {i}kappa {i}sigma") for i in range(15)] + [flood[3], flood[0], flood[4]]
+kept, wait6, c6 = scan.read_with_queue(many, [], sbw, wnow, set(), stored)
+assert len(answered) == 1 and not any("export controls" in h or "goes to Samsung" in h for h in answered[0]), answered
+assert sorted(e["id"] for e in wait6) == ["ha", "he"] and all(e["rep"] for e in wait6) and all("rep" not in e for e in kept)
+reading(read=50)
+scan.READ_IDS.clear()
+big = [hd(300 + i, title=f"Nvidia {i}omega {i}theta {i}lambda") for i in range(scan.WAIT_MAX - 1)] + [hd("d2", title="Samsung wins Nvidia memory chip supply order", quality=0.7), dict(flood[0]), dict(flood[4])]
+kept, wait7, c7 = scan.read_with_queue(big, [], sbw, wnow, set(), stored)
+assert c7["lost"] == 0 and c7["lostRep"] == 2 and len(wait7) == scan.WAIT_MAX and not any(e["rep"] for e in wait7), c7
+scan.ask_model, scan.classify_allowance, scan.llm_ready = real_ask, real_allow, real_ready
+reading()
+scan.READ_IDS.clear()
+print("repeat story checks passed")

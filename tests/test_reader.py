@@ -97,3 +97,62 @@ scan.LLM.update(fast=["new-model"], plainJson=[])
 scan.ask_model("fast", "s", "u")
 assert scan.LLM["plainJson"] == []
 print("asking checks passed")
+
+# ---- an answer cut off by the length limit: what was whole is kept -----------------------------
+assert P('{"queries": ["Claude AI", "Dario Amodei", "Claude Opus", "') == ({"queries": ["Claude AI", "Dario Amodei", "Claude Opus"]}, "partial")
+assert P('{"text": "abc", "lines": ["one", "two", "thr') == ({"text": "abc", "lines": ["one", "two"]}, "partial")
+assert P('{"a": {"b": 1, "c": [1, 2') == ({"a": {"b": 1, "c": [1]}}, "partial")
+for bad in ('{"a": 1 "b": 2}', '{"a": [1 2]}'):          # broken, but not cut off: cutting it back is not the cure
+    try:
+        P(bad)
+        raise AssertionError("should not parse: " + bad)
+    except ValueError:
+        pass
+print("cut-off answer checks passed")
+
+# ---- thinking models get room; an outage stops the asking; the day's ceiling holds -----------------
+sent = []
+def post_ok(url, timeout=0, headers=None, json=None, **kw):
+    sent.append(json)
+    return answer('{"queries": ["a"]}')
+scan.requests.post = post_ok
+scan.LLM.clear()
+scan.LLM.update(provider="Gemini", fast=["lite-1"], strong=["flash-1"])
+scan.BUDGET["used"] = 0
+scan.OUTAGE["on"] = False
+scan.ask_model("strong", "s", "u", max_tokens=500)
+scan.ask_model("fast", "s", "u", max_tokens=500)
+assert [p["max_tokens"] for p in sent] == [500 + scan.THINK_ROOM, 500], "the thinking counts against the limit, so it gets its own room"
+
+sent.clear()
+def post_busy(url, timeout=0, headers=None, json=None, **kw):
+    sent.append(json["model"])
+    return R(503, '[{"error": {"code": 503, "message": "This model is currently experiencing high demand.", "status": "UNAVAILABLE"}}]')
+scan.requests.post = post_busy
+scan.LLM.update(fast=["lite-1", "lite-2", "lite-3"])
+assert scan.ask_model("fast", "s", "u") is None and sent == ["lite-1", "lite-2", "lite-3"] and scan.OUTAGE["on"]
+assert scan.LLM["fast"] == ["lite-1", "lite-2", "lite-3"], "overloaded is not gone: the models stay for the next scan"
+assert scan.ask_model("fast", "s", "u") is None and scan.ask_model("strong", "s", "u") is None and len(sent) == 3, "nobody asks again in this scan"
+# one model answering is not an outage
+scan.OUTAGE["on"] = False
+sent.clear()
+def post_mixed(url, timeout=0, headers=None, json=None, **kw):
+    sent.append(json["model"])
+    return post_busy(url, json=json) if json["model"] == "lite-1" else answer('{"ok": 1}')
+scan.requests.post = post_mixed
+assert scan.ask_model("fast", "s", "u") == {"ok": 1} and not scan.OUTAGE["on"]
+# no answer at all (a timeout) counts like "overloaded"
+def post_dead(url, **kw):
+    raise scan.requests.exceptions.ConnectTimeout("HTTPSConnectionPool(host='generativelanguage.googleapis.com')")
+scan.requests.post = post_dead
+assert scan.ask_model("fast", "s", "u") is None and scan.OUTAGE["on"]
+# the day's ceiling: nobody is asked past it
+scan.OUTAGE["on"] = False
+scan.requests.post = post_ok
+sent.clear()
+scan.BUDGET["used"] = scan.MODEL_DAILY_CAP
+assert scan.ask_model("fast", "s", "u") is None and sent == []
+scan.BUDGET["used"] = scan.MODEL_DAILY_CAP - 1
+assert scan.ask_model("fast", "s", "u") == {"queries": ["a"]} and scan.BUDGET["used"] == scan.MODEL_DAILY_CAP
+scan.BUDGET["used"] = 0
+print("outage and ceiling checks passed")
