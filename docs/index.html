@@ -715,7 +715,7 @@ function sentences(t){var parts=String(t||"").split(/([.!?]+)\s+/),out=[];   /* 
   for(var i=0;i<parts.length;i+=2){var x=((parts[i]||"")+(parts[i+1]||"")).trim();if(x)out.push(x)}return out}
 function toggle(key,label){var b=el("button","more",label);b.type="button";b.addEventListener("click",function(){S.open[key]=!S.open[key];renderDetail()});return b}
 /* long reasoning becomes a lead sentence plus short points, with the rest one tap away */
-function points(text,key){var Q=sentences(text),w=el("div","dcol");w.style.gap="10px";
+function points(text,key){text=bdi(text);var Q=sentences(text),w=el("div","dcol");w.style.gap="10px";
   if(Q.length<=2){var p0=el("p","prose",text);p0.dir="auto";w.appendChild(p0);return w}
   var lead=el("p","prose lead",Q[0]);lead.dir="auto";w.appendChild(lead);
   var items=[];Q.slice(1).forEach(function(x){var m=x.match(/^(לירידה|לעלייה)\s*:\s*(.+)$/);

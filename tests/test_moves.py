@@ -187,4 +187,18 @@ assert "עלו הכי הרבה" in txt and "ירדו הכי הרבה" not in txt
 info = scan.search_summary({"engines": {"2026-12-14": {"google": {"items": 5, "new": 1}, "globenewswire": {"items": 0, "new": 0}}}}, {}, {}, day)
 assert list(info["engines"]) == ["google"], info
 print("7 ok: weekly fallers really fell; a silent source is not listed")
+
+# 8. A site's index page is not news: not taken from a search, and dropped from memory if it is already there.
+assert scan.NOT_NEWS_RE.search("אלביט מערכות - כל הכתבות והמידע הקשורים לאלביט מערכות - עמוד 90")
+assert not scan.NOT_NEWS_RE.search("אלביט מערכות זכתה בחוזה: עמוד התווך של ההגנה האווירית")
+old = [{"id": "p1", "stockId": "eslt", "at": scan.iso(day), "title": "אל על - כל הכתבות והמידע הקשורים לאל על - עמוד 77"},
+       {"id": "p2", "stockId": "eslt", "at": scan.iso(day), "title": "אלביט מערכות זכתה בחוזה בגרמניה"}]
+assert [e["id"] for e in scan.retain_events(old, day)] == ["p2"]
+scan.STATE.write_text('{"seen": ["earlier"]}')
+scan.DATA.unlink()
+wed = day
+scan.fetch_news = news_for("NVIDIA - כל הכתבות והמידע הקשורים ל-NVIDIA - עמוד 12", 1, "ביזפורטל")
+res, _ = scan.run(day)
+assert not res["updates"], res["updates"]
+print("8 ok: an index page is not stored as news")
 print("ALL OK")

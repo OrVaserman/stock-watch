@@ -442,6 +442,11 @@ def words(title, drop=()):
     return out
 
 
+# A site's index page of everything it wrote about a name, which a news search returns as if it were an article
+# ("אלביט מערכות - כל הכתבות והמידע הקשורים לאלביט מערכות - עמוד 90"): 7 of the 589 items stored on Dec 22.
+NOT_NEWS_RE = re.compile(r"כל הכתבות והמידע|[-–|] עמוד \d+\s*$")
+
+
 def retain_events(events, now):
     """Which news items stay in memory, newest first. Until Dec 19 it was simply the newest 400 of all stocks
     together: two heavily covered stocks (Nvidia and Anthropic, 291 of the 400) pushed everything else out
@@ -451,6 +456,8 @@ def retain_events(events, now):
     item with a long effect."""
     by = {}
     for e in sorted(events, key=lambda e: e["at"], reverse=True):
+        if NOT_NEWS_RE.search(e.get("title") or ""):
+            continue
         age = now - parse_iso(e["at"])
         long = e.get("weight", 1) >= 3 and e.get("horizon") in ("weeks", "months")
         if age <= timedelta(days=KEEP_DAYS_LONG if long else KEEP_DAYS):
@@ -1091,7 +1098,8 @@ def ask_gemini_native(model, system, user, max_tokens):
 JSON_RULES = ("\n\nOutput rules: answer with one valid JSON object and nothing else, no code fences. Inside a string "
               "value never write the double-quote character: write Hebrew acronyms with ״ (ארה״ב, מנכ״ל, דו״ח) and "
               "quote names with single quotes. Numbers carry no plus sign (1, not +1). No comma before a closing "
-              "bracket.")
+              "bracket. Hebrew text uses Hebrew letters, digits and English names only: no Arabic, Russian or "
+              "Chinese letters, and no word left half translated.")
 _WS = " \t\r\n"
 
 
@@ -1706,10 +1714,11 @@ def daily_thesis(watch_stocks, stocks_out, events, forecasts, analysis, now):
             score = max(-100, min(100, int(got.get("score", 0))))
         except (TypeError, ValueError):
             score = 0
-        analysis[st["id"]] = {"score": score, "summary": str(got["summary"])[:1500],
-                              "bull": [str(x)[:300] for x in (got.get("bull") or [])][:4],
-                              "bear": [str(x)[:300] for x in (got.get("bear") or [])][:4],
-                              "watch": [str(x)[:300] for x in (got.get("watch") or [])][:4],
+        # the same tidying the headline readings get: the analysis of Dec 21 for Bank Hapoalim carried Arabic letters
+        analysis[st["id"]] = {"score": score, "summary": clean_he(str(got["summary"]))[:1500],
+                              "bull": [clean_he(str(x))[:300] for x in (got.get("bull") or [])][:4],
+                              "bear": [clean_he(str(x))[:300] for x in (got.get("bear") or [])][:4],
+                              "watch": [clean_he(str(x))[:300] for x in (got.get("watch") or [])][:4],
                               "updatedAt": iso(now), "source": "model"}
         changed = True
     return changed
@@ -1937,7 +1946,7 @@ def collect_events(stock, known_ids, now, full=True, extra=(), ai=None, qstats=N
         qrec[0] += 1
         for item in items:
             title = item["title"]
-            if not title or (now - item["at"]) > timedelta(days=3):
+            if not title or (now - item["at"]) > timedelta(days=3) or NOT_NEWS_RE.search(title):
                 continue
             if match and not any(m in title.lower() for m in match):
                 continue
