@@ -46,6 +46,12 @@ for bad in ("no json here", '{"digest": "טקסט "שבור" , ועוד'):
         raise AssertionError("should not parse: " + bad)
     except ValueError:
         pass
+# keys written without quotes, the way the answer of Dec 22 came: read whole, strings untouched
+got, how = P('{"items":[{i:0,relevant:true,type:"legal",dir:-1,weight:3,why:"תביעה: החברה, לפי הדיווח, תשלם קנס",he:"קנס של 2 מיליון"}, {i: 1, relevant: false}]}')
+assert how == "mended" and got["items"][0] == {"i": 0, "relevant": True, "type": "legal", "dir": -1, "weight": 3,
+                                                "why": "תביעה: החברה, לפי הדיווח, תשלם קנס", "he": "קנס של 2 מיליון"}, got
+assert got["items"][1] == {"i": 1, "relevant": False}
+assert P('{"a": [true, false, null], "b": {"c": 1}}') == ({"a": [True, False, None], "b": {"c": 1}}, "")
 print("answer parsing checks passed")
 
 

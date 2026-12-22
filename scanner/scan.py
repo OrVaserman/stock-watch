@@ -1103,10 +1103,22 @@ JSON_RULES = ("\n\nOutput rules: answer with one valid JSON object and nothing e
 _WS = " \t\r\n"
 
 
+def _bare_key(s, i):
+    """The end of a bare English word at i if a colon follows it (an object key left without quotes), else 0."""
+    j = i
+    while j < len(s) and s[j].isascii() and (s[j].isalnum() or s[j] == "_"):
+        j += 1
+    k = j
+    while k < len(s) and s[k] in _WS:
+        k += 1
+    return j if j > i and k < len(s) and s[k] == ":" else 0
+
+
 def _repair_json(s):
     """Mend the slips a model makes in JSON it writes by hand: a double quote inside a string (Hebrew acronyms
     carry one), a comma before a closing bracket, a plus sign on a number, a raw line break inside a string,
-    Python's True/False/None. A quote ends its string only if what follows could follow a string."""
+    Python's True/False/None, a key left without its quotes (one whole answer on Dec 22 was written that way
+    and lost). A quote ends its string only if what follows could follow a string."""
     out, i, n, in_str, is_value, last = [], 0, len(s), False, False, ""
     while i < n:
         ch = s[i]
@@ -1125,7 +1137,7 @@ def _repair_json(s):
                     k = j + 1
                     while k < n and s[k] in _WS:
                         k += 1
-                    ends = k >= n or s[k] in '"{[}]'
+                    ends = k >= n or s[k] in '"{[}]' or bool(_bare_key(s, k))
                 if ends:
                     in_str, last = False, '"'
                     out.append(ch)
@@ -1155,6 +1167,11 @@ def _repair_json(s):
             last = ch
         elif ch == "+" and last in (":", "[", ",") and i + 1 < n and s[i + 1].isdigit():
             pass                                    # +1
+        elif last in ("{", ",") and ch.isascii() and (ch.isalpha() or ch == "_") and _bare_key(s, i):
+            j = _bare_key(s, i)                     # a key written without its quotes: {i:0,relevant:true}
+            out.append('"' + s[i:j] + '"')
+            i, last = j, '"'
+            continue
         elif s.startswith(("True", "False", "None"), i) and last in (":", "[", ","):
             word = "True" if s.startswith("True", i) else "False" if s.startswith("False", i) else "None"
             out.append({"True": "true", "False": "false", "None": "null"}[word])
@@ -1774,7 +1791,7 @@ def event_id(stock_id, title):
 
 SOURCE_CAP = 10              # new items one extra source may add in one scan; the rest wait for the next
 SOURCE_FIRST_HOURS = 3       # a source read for the first time brings only what is this fresh, not days of backlog
-SOURCE_NAMES = {"globes": "גלובס שוק ההון", "themarker": "דה מרקר", "prnewswire": "PR Newswire", "finnhub": "Finnhub", "x": "X"}
+SOURCE_NAMES = {"globes": "גלובס שוק ההון", "prnewswire": "PR Newswire", "finnhub": "Finnhub", "x": "X"}
 
 
 def cap_text(sid):

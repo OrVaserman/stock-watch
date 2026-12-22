@@ -927,7 +927,7 @@ function renderLearn(){renderKpi();renderStudy();setTimeout(renderJump,0);var R=
   if(RL.length){me.appendChild(el("h3",null,"כללים שהבוט גיבש לעצמו מתוך הרקורד"));
     RL.slice(0,15).forEach(function(x){if(!x)return;var d=el("div","lesson");d.appendChild(el("b",null,x.text||""));if(x.evidence)d.appendChild(el("span","note","על סמך: "+x.evidence));me.appendChild(d)})}
   var SP=clear($("searchPanel")),SR=S.search;SP.hidden=!SR;
-  if(SR){SP.appendChild(el("h3",null,"מנוע החיפוש"));var EN={google:"Google News",bing:"Bing News",yahoo:"Yahoo Finance",globes:"גלובס שוק ההון (כל הכתבות)",themarker:"דה מרקר (כל הכתבות)",prnewswire:"הודעות לעיתונות (PR Newswire)",finnhub:"Finnhub",x:"X (טוויטר)"},E=SR.engines||{};
+  if(SR){SP.appendChild(el("h3",null,"מנוע החיפוש"));var EN={google:"Google News",bing:"Bing News",yahoo:"Yahoo Finance",globes:"גלובס שוק ההון (כל הכתבות)",prnewswire:"הודעות לעיתונות (PR Newswire)",finnhub:"Finnhub",x:"X (טוויטר)"},E=SR.engines||{};
     SP.appendChild(el("p","note","בכל סריקה נשאלים כמה מנועים במקביל. \"חדשות\" הן כותרות רלוונטיות שאף מנוע אחר לא הביא קודם. השבוע האחרון:"));
     Object.keys(E).forEach(function(k){var e=E[k],row=el("div","fh");add(row,el("span",null,EN[k]||k),el("span","num mute",(e.items||0).toLocaleString("en-US")+" כותרות נבדקו"),el("span","num",(e.new||0).toLocaleString("en-US")+" חדשות"));SP.appendChild(row)});
     if(isNum(SR.lagMedian))SP.appendChild(el("p",null,"זמן גילוי חציוני: "+fmtNum(SR.lagMedian,1)+" שעות מהפרסום"+(isNum(SR.lagImportant)?", ובידיעות חשובות "+fmtNum(SR.lagImportant,1)+" שעות":"")+" ("+SR.lagN+" ידיעות)."));
@@ -969,7 +969,6 @@ function renderConn(){var cp=clear($("connPanel"));cp.hidden=S.mode!=="static";i
 function renderMore(cp,SR){var M2=SR.more||{},when=SR.at?" נבדק "+ago(SR.at)+".":"";
   function feed(k,name,what){var x=M2[k];if(!x)return;cp.appendChild(connRow(x.s==="ok"?"ok":"warn",name,x.s==="ok"?what+" בסריקה האחרונה: "+(x.items||0)+" פריטים נקראו, "+(x.new||0)+" חדשים על המניות שלך."+when:"המקור לא ענה לשרת של הסריקה ("+(x.why||"שגיאה")+"). הסריקה ממשיכה בלעדיו ומנסה שוב בכל סריקה רחבה."+when))}
   feed("globes","גלובס שוק ההון","כל כתבה במדור נקראת, לא רק מה שעולה בחיפוש.");
-  feed("themarker","דה מרקר","כל כתבה נקראת, כדי לתפוס חדשות על החברות בתל אביב שלא עולות בחיפוש.");
   feed("prnewswire","הודעות לעיתונות של חברות (PR Newswire)","ההודעה המקורית של החברה, לפני שהעיתונות כותבת עליה.");
   var f=M2.finnhub;if(f)cp.appendChild(connRow(f.s==="ok"?"ok":f.s==="no-key"?"off":"warn","Finnhub (חדשות חברות אמריקאיות)",f.s==="ok"?"עובד: כותרת ותקציר של כל כתבה על המניות האמריקאיות. "+(f.new||0)+" חדשות בסריקה האחרונה."+when:f.s==="no-key"?"לא מחובר. המפתח החינמי שכבר יש לך ב-Finnhub מתאים: מוסיפים אותו ב-GitHub כסוד בשם FINNHUB_API_KEY. הבוט יקבל גם את תקציר הכתבה ולא רק את הכותרת.":"Finnhub דחה את הבקשה ("+(f.why||"שגיאה")+"). בודקים שהמפתח הועתק נכון."+when));
   var x=M2.x;if(x){var acc=Object.keys(x.accounts||{}).map(function(h){return "@"+h+" ("+x.accounts[h]+")"}),bad=Object.keys(x.bad||{}).map(function(h){return "@"+h});
