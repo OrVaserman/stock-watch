@@ -2422,7 +2422,9 @@ def reaction_lessons(lessons, now):
 
 
 DIGEST_SYSTEM = """You write a short market digest in Hebrew for a private investor's personal stock tracker.
-Use only the facts given. "top": 1-2 short sentences on the development that matters most today and what it means for
+Use only the facts given. A stock carries change_today_pct when its market has traded today, and
+change_last_session_pct when it has not opened yet today: then the change is the last session's, never "today's".
+"top": 1-2 short sentences on the development that matters most today and what it means for
 the price. "lines": one item per stock that moved or had news, most important first, at most 7: the stock's name as
 given, and one short plain sentence (what happened, and the bot's forecast where relevant). Natural Hebrew as in an
 Israeli financial newspaper, no word-for-word translation, company names as given. No advice to buy or sell, no
@@ -2444,7 +2446,13 @@ def digest(stocks_out, events, now):
         seen_story.add(e.get("story"))
         news.append({"stock": e["stockId"], "headline": e.get("titleHe") or e["title"], "why": e.get("summary", "")[:200],
                      "lean": e.get("impact"), "weight": e.get("weight", 1)})
-    facts = [{"stock": s["name"], "id": s["id"], "change_today_pct": s.get("changePct"),
+    # A change is "today's" only when the stock's last bar is today's session. The 09:00 digest runs before both
+    # markets open and the 13:00 one before New York does: until Dec 22 the last session's change was given to the
+    # model, and printed, as today's.
+    today = now.astimezone(IL).date().isoformat()
+    is_today = lambda s: s.get("barDate", today) == today
+    facts = [{"stock": s["name"], "id": s["id"],
+              ("change_today_pct" if is_today(s) else "change_last_session_pct"): s.get("changePct"),
               "forecast": DIR_HE[s["forecast"]["dir"]] if s.get("forecast") else None,
               "confidence": (s.get("forecast") or {}).get("confidence")} for s in stocks_out]
     got = ask_model(THESIS_MODELS, DIGEST_SYSTEM, json.dumps({"stocks": facts, "news": news[:15]}, ensure_ascii=False),
@@ -2462,6 +2470,10 @@ def digest(stocks_out, events, now):
             out.append(esc(clip(clean_he(got["text"]), 2500)))
         return "\n".join(out)
     out = [head]
+    any_today = any(is_today(s) for s in stocks_out if "changePct" in s)
+    if not any_today:                 # said once, instead of on every line
+        out.append("<i>השינויים הם של יום המסחר האחרון: השווקים עוד לא נפתחו היום.</i>")
+    when = lambda s: "" if not any_today else " היום" if is_today(s) else " ביום המסחר האחרון"
     top = [n["headline"] for n in news[:3]]
     if top:
         out += ["<b>מה חשוב:</b>"] + [f"• {esc(clip(t, 160))}" for t in top] + [""]
@@ -2470,7 +2482,7 @@ def digest(stocks_out, events, now):
             continue
         fc = s["forecast"]
         out.append(f"{DIR_ICON.get(fc['dir'], '⚪')} <b>{esc(s['name'])}</b>"
-                   + (f" {pct(s['changePct'])} היום" if "changePct" in s else "")
+                   + (f" {pct(s['changePct'])}{when(s)}" if "changePct" in s else "")
                    + f" · {DIR_HE[fc['dir']]} ({fc['confidence']}%)"
                    + ((" · לפי הרגל המניה, החדשות נבדקות ברקע" if fc.get("newsDir") else " · לפי הרגל המניה, בלי חדשות")
                       if fc.get("basis") == "base" else " · לפי סוג הדיווח הרשמי" if fc.get("basis") == "filing" else ""))
@@ -3955,7 +3967,7 @@ def run(now=None):
                 change = (price / closes[-2][1] - 1) * 100
                 if len(closes) >= 6:
                     momentum = (price / closes[-6][1] - 1) * 100
-                out.update(price=round(price, 2), changePct=round(change, 2),
+                out.update(price=round(price, 2), changePct=round(change, 2), barDate=closes[-1][0].date().isoformat(),
                            history=[{"t": iso(t), "p": round(c, 2)} for t, c in closes])
                 if intraday:
                     out["intraday"] = [{"t": iso(t), "p": round(c / div, 2)} for t, c in intraday[-140:]]
@@ -3992,7 +4004,7 @@ def run(now=None):
                 if st["id"] in reddit_now and reddit_now[st["id"]].get("count") is not None:
                     out["reddit"] = reddit_now[st["id"]]
             elif st["id"] in prev:   # price source failed: keep the last known numbers
-                for k in ("price", "changePct", "history", "intraday", "priceAt"):
+                for k in ("price", "changePct", "barDate", "history", "intraday", "priceAt"):
                     if k in prev[st["id"]]:
                         out[k] = prev[st["id"]][k]
             if st.get("stocktwits") and full:

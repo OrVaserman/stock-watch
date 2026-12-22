@@ -531,11 +531,15 @@ function shortMove(s){var l=liveOf(s);
   var I=pts(s.intraday);if(I.length<3)return null;var last=I[I.length-1],lt=new Date(last.t).getTime(),b=null;
   for(var j=I.length-2;j>=0;j--){var tj=new Date(I[j].t).getTime();if(new Date(I[j].t).toDateString()!==new Date(lt).toDateString())break;b=I[j];if(lt-tj>=30*6e4)break}
   if(!b||!(b.p>0))return null;return {pct:(last.p/b.p-1)*100,mins:Math.round((lt-new Date(b.t).getTime())/6e4),live:false,at:last.t}}
+/* which session a stock's daily change belongs to: "היום" only when its market has traded today */
+function ymd(d){return d.getFullYear()+"-"+("0"+(d.getMonth()+1)).slice(-2)+"-"+("0"+d.getDate()).slice(-2)}
+function sess(s){var b=s.barDate,t=new Date();if(!b||liveOf(s)||b===ymd(t))return "היום";var y=new Date(t);y.setDate(t.getDate()-1);
+  if(b===ymd(y))return "אתמול";var d=new Date(b+"T12:00:00");return isNaN(d)?"מסחר אחרון":new Intl.DateTimeFormat("he-IL",{weekday:"long"}).format(d)}
 function mvCell(label,pct,sub){var c=el("span","cell "+(pct>0.05?"up":pct<-0.05?"down":"")),b=el("b","num",(pct>0.05?"▲ ":pct<-0.05?"▼ ":"")+fmtPct(pct));
   c.appendChild(el("small",null,label));c.appendChild(b);if(sub)c.title=sub;return c}
 function moves(s,big){var v=px(s),m=shortMove(s),box=el("div","mv2"+(big?" big":""));
   if(m)box.appendChild(mvCell(m.live?"עכשיו · "+m.mins+" דק׳":(Date.now()-new Date(m.at).getTime()>90*6e4?"סוף המסחר · ":"אחרונות · ")+m.mins+" דק׳",m.pct,m.live?"תנועה ב-"+m.mins+" הדקות האחרונות, מעסקאות חיות":"תנועה ב-"+m.mins+" הדקות האחרונות שנסרקו (בעיכוב)"));
-  if(isNum(v.chg))box.appendChild(mvCell("היום",v.chg,"שינוי מאז סגירת יום המסחר הקודם"));
+  if(isNum(v.chg))box.appendChild(mvCell(sess(s),v.chg,"שינוי ביום המסחר האחרון של המניה, מאז הסגירה שלפניו"));
   return box.firstChild?box:null}
 function intr(s){var I=pts(s.intraday),l=LIVE.st[s.id];if(!l||!l.pts.length)return I;
   var last=I.length?new Date(I[I.length-1].t).getTime():0;return I.concat(l.pts.filter(function(p){return new Date(p.t).getTime()>last}))}
@@ -1126,7 +1130,7 @@ function renderHead(){var act=active();$("sStocks").textContent=S.loaded?act.len
   var lim=Date.now()-864e5;$("sImp").textContent=S.loaded?S.updates.filter(function(u){var d=dt(u.at);return u.important&&d&&d>lim&&liveUpdate(u)}).length:"–";
   var mv=clear($("movers")),T=act.filter(function(s){return isNum(px(s).chg)});mv.hidden=T.length<2;
   if(T.length>=2){T.sort(function(a,b){return px(b).chg-px(a).chg});var up=T.filter(function(s){return px(s).chg>0}).length,dn=T.filter(function(s){return px(s).chg<0}).length;
-    mv.appendChild(el("span","mute","היום: "+up+" עולות, "+dn+" יורדות"));
+    mv.appendChild(el("span","mute",(T.some(function(s){return sess(s)==="היום"})?"היום":"ביום המסחר האחרון")+": "+up+" עולות, "+dn+" יורדות"));
     [T[0],T[T.length-1]].forEach(function(s,i){var c=px(s).chg;if((i===0&&c<=0)||(i===1&&c>=0))return;var b=el("button",c>0?"up":"down");b.type="button";add(b,el("span",null,s.name),el("span","num",fmtPct(c)));
       b.addEventListener("click",function(){openStock(s.id)});mv.appendChild(b)})}
   if(!S.loaded)return;var lr=S.meta&&S.meta.lastRun,d=lr&&dt(lr);

@@ -201,4 +201,25 @@ scan.fetch_news = news_for("NVIDIA - כל הכתבות והמידע הקשורי
 res, _ = scan.run(day)
 assert not res["updates"], res["updates"]
 print("8 ok: an index page is not stored as news")
+
+# 9. The digest calls a change "today's" only when the stock's market has traded today.
+nine = datetime(2026, 12, 15, 7, 0, tzinfo=timezone.utc)                    # 09:00 in Israel: no market has opened
+rows = [{"id": "a", "name": "אלפא", "changePct": -4.2, "barDate": "2026-12-14", "forecast": {"dir": "up", "confidence": 43, "basis": "base"}},
+        {"id": "b", "name": "ביתא", "changePct": 1.0, "barDate": "2026-12-15", "forecast": {"dir": "flat", "confidence": 60, "basis": "base"}}]
+scan.llm_ready = lambda: False
+txt = scan.digest(rows, [], nine)
+la, lb = [l for l in txt.split("\n") if "אלפא" in l][0], [l for l in txt.split("\n") if "ביתא" in l][0]
+assert "ביום המסחר האחרון" in la and "היום" not in la.replace("ביום המסחר האחרון", ""), la
+assert "היום" in lb and "ביום המסחר האחרון" not in lb, lb
+early = scan.digest([dict(r, barDate="2026-12-14") for r in rows], [], nine)          # nothing has traded today: said once
+assert "השווקים עוד לא נפתחו היום" in early and " היום ·" not in early and "ביום המסחר האחרון ·" not in early, early
+asked = {}
+scan.llm_ready = lambda: True
+scan.ask_model = lambda kind, system, user, max_tokens=0: asked.update(user=json.loads(user), system=system) or None
+scan.digest(rows, [], nine)
+fa, fb = asked["user"]["stocks"]
+assert "change_last_session_pct" in fa and "change_today_pct" not in fa and "change_today_pct" in fb, (fa, fb)
+assert "change_last_session_pct" in asked["system"]
+scan.ask_model, scan.llm_ready = (lambda *a, **k: None), (lambda: False)
+print("9 ok: yesterday's change is not reported as today's")
 print("ALL OK")
