@@ -34,6 +34,7 @@ scan.research.BARS = tmp / "bars.json"       # the evidence files and their pric
 scan.research.ARCHIVE = tmp / "archive.json"
 scan.research.MODEL = tmp / "model.json"
 scan.research.HOURS, scan.research.fetch_hours = tmp / "hours.json", lambda ticker, first: []
+scan.fetch_outside = lambda ticker: []
 scan.research.fetch_daily = lambda ticker: {"d": [f"2026-{m:02d}-{d:02d}" for m in (9, 10) for d in range(1, 29)],
                                              "o": [100.0] * 56, "h": [101.0] * 56, "l": [99.0] * 56, "c": [100.5] * 56, "v": [1000] * 56}
 

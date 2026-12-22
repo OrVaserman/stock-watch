@@ -270,14 +270,37 @@ def is_sharp(change, swing):
     return change is not None and abs(change) >= sharp_step(swing)
 
 
-def grew(last, change, swing):
+def grew(last, change, swing, step=None):
     """Is a move already reported worth another word? "more" when it grew by another sharp step in the same
-    direction, "turned" when it crossed over into a sharp move the other way, "" otherwise."""
+    direction (or by the given step), "turned" when it crossed over into a sharp move the other way, "" otherwise."""
     if not is_sharp(change, swing):
         return ""
     if last * change < 0:
         return "turned"
-    return "more" if abs(change) - abs(last) >= sharp_step(swing) else ""
+    return "more" if abs(change) - abs(last) >= (step or sharp_step(swing)) else ""
+
+
+# Outside regular hours the line is lower: by the open a stock has usually made three quarters of a usual day's move,
+# not all of it. Measured on two years of hourly prices (AMD, Kratos, AeroVironment; 1,484 mornings, Dec 22): a move
+# of 0.8 of a usual day was there on one morning in eight, and nine such days in ten ended the same way.
+OUTSIDE_SWINGS = 0.8
+OUTSIDE_WORDS_MAX = 2            # alerts on one move outside regular hours, at most
+OUTSIDE_HE = {"pre": "לפני הפתיחה בניו יורק", "post": "אחרי הנעילה בניו יורק"}
+
+
+def outside_step(swing):
+    return SHARP_MIN if swing is None else min(SHARP_ALWAYS, max(SHARP_MIN, OUTSIDE_SWINGS * swing))
+
+
+def outside_word(last, held, swing):
+    """What a move outside regular hours deserves: "new", "more", "turned" or nothing. last: the size already
+    reported since the same close, or None. held: the part of the move two quarter hours in a row have shown."""
+    step = outside_step(swing)
+    if abs(held) < step:
+        return ""
+    if last is None:
+        return "new"
+    return "turned" if last * held < 0 else "more" if abs(held) - abs(last) >= step else ""
 
 
 def sector_view(change, peers, index):
@@ -294,15 +317,20 @@ def sector_view(change, peers, index):
     return ""
 
 
-def sharp_block(name, change, swing, today, how="", last=None, peers=(), index=None, market="", sector="other", why=None):
+def sharp_block(name, change, swing, today, how="", last=None, peers=(), index=None, market="", sector="other", why=None,
+                outside="", about=""):
     """The alert on a sharp move: how big it is for this stock, what its sector and its market did, and the reason
-    if one is known. peers: [(name, change)] of the sector's other stocks in the same market, on the same session."""
-    day = "היום" if today else "ביום המסחר האחרון"
+    if one is known. peers: [(name, change)] of the sector's other stocks in the same market, on the same session.
+    outside: "pre" or "post" when the move is outside regular hours in New York. about: where the reason comes from,
+    when it is not this company's own news."""
+    day = OUTSIDE_HE[outside] if outside else "היום" if today else "ביום המסחר האחרון"
     usual = f" (יום רגיל שלה: בערך {swing:.1f}% לכאן או לכאן)" if swing else ""
     if how == "more":
         head = f"⚡ <b>{_esc(name)}</b>: התנועה התחזקה, {_pct(change)} {day} (קודם דווח על {_pct(last)})"
     elif how == "turned":
         head = f"⚡ <b>{_esc(name)}</b>: התהפכה, {_pct(change)} {day} (קודם דווח על {_pct(last)})"
+    elif outside:
+        head = f"⚡ <b>{_esc(name)}</b> {day}: {_pct(change)} מול הסגירה" + (f" (יום מסחר רגיל שלם שלה: בערך {swing:.1f}%)" if swing else "")
     else:
         head = f"⚡ <b>{_esc(name)}</b>: תנועה חריגה {day}, {_pct(change)}{usual}"
     lines, seen = [head], []
@@ -316,5 +344,9 @@ def sharp_block(name, change, swing, today, how="", last=None, peers=(), index=N
              "alone": "הענף והשוק לא זזו איתה, אז כנראה מדובר בחברה עצמה."}.get(view, "")
     if seen:
         lines.append("↔️ " + ". ".join(seen) + "." + (f" {words}" if words else ""))
-    lines.append(f"💡 סיבה אפשרית: {_esc(why)}" if why else "❓ לא נמצאה סיבה בחדשות. ממשיך לחפש בסריקות הבאות.")
+    lines.append(f"💡 סיבה אפשרית{f' ({_esc(about)})' if about else ''}: {_esc(why)}" if why else
+                 "❓ עוד לא נמצאה סיבה בחדשות." if outside else "❓ לא נמצאה סיבה בחדשות. ממשיך לחפש בסריקות הבאות.")
+    if outside and how not in ("more", "turned"):
+        lines.append("🕐 המסחר עכשיו דליל, אבל הפתיחה בדרך כלל קרובה למחיר הזה." if outside == "pre" else
+                     "🕐 המסחר אחרי הנעילה דליל, ועד הפתיחה זה עוד יכול להשתנות.")
     return "\n".join(lines)

@@ -508,6 +508,165 @@ def dual_study(bars, seed=13):
     return out
 
 
+# ---- New York outside regular hours, for the American stocks ----------------------------------------------
+# The daily calls are made at 09:00 in Israel, 02:00 in New York. By then the evening's trading there (16:00 to 20:00)
+# has answered the results and the news that came after the close, and the index futures have traded on. Later in the
+# morning the prices before the open say more still. What each of those moments is worth is measured here, every
+# night, on two years of hourly prices (research.refresh_hours), and a moment is used only while it helps.
+OUT_MOMENTS = ("night", "5", "6", "7", "8", "9")   # known by 02:00 there; by the end of that hour before the open
+OUT_FUTURE = "NQ=F"
+# The expected move, in usual days of the stock, from which the rule speaks. Between 0.10 and 0.20 it was no better than
+# the habit in the latest 120 sessions, and hardly in the earlier ones; from 0.20 up it was better in both (Dec 22: 55.7
+# against 38.8 on 345 days of the watched stocks). The line was drawn with all of them in view, so the live record
+# (scan.py, "without") is the test that counts.
+OUT_MIN = 0.20
+OUT_SEEN = 0.5                          # share of the days with a price of the stock's own by that hour, for the hour to be used
+OUT_START = 120                         # sessions before the first graded month
+OUT_CLIP = 4.0                          # a move of more usual days than this counts as this
+OUT_BAD = 40.0                          # percent: a bad print
+OUT_BINS = (0.20, 0.35, 0.60)           # sizes of the expected move, each with a record of its own
+OUT_BIN_MIN = 40                        # graded calls a size needs before its record is quoted
+
+
+def _last(prices):
+    return next((p for p in reversed(prices or []) if p), None)
+
+
+def outside_path(x, days, d0, d1):
+    """What a stock's price was between the close of session d0 and the open of session d1: (the last regular price,
+    {moment: the last price known by then}). x: its rows as research.outside_rows keeps them; days: their sorted dates."""
+    a = x.get(d0)
+    if not a or not a[0]:
+        return None, {}
+    p = _last(a[1])
+    for d in days[bisect.bisect_left(days, d0):bisect.bisect_right(days, d1)]:
+        o = x[d][3] if len(x[d]) > 3 else None
+        if o:                            # the overnight session, up to 02:00 of the day itself
+            small = o[:2] if d == d1 else o[:4] if d > d0 else []
+            p = _last(small + (o[4:] if d < d1 else [])) or p
+    out = {"night": p} if p else {}
+    cur = x.get(d1)
+    for h in range(4, 10):
+        p = (cur[2][h - 4] if cur else None) or p
+        if p and str(h) in OUT_MOMENTS:
+            out[str(h)] = p
+    return a[0], out
+
+
+def future_at(fut, day, hour):
+    """An index future's price at an hour of a New York day: the close of the hour that ended then, or of the last
+    one before it. fut: {hours since 1970: close of the hour beginning then}."""
+    h = int(datetime(day.year, day.month, day.day, hour, tzinfo=NY).timestamp()) // 3600 - 1
+    return next((fut[h - j] for j in range(72) if h - j in fut), None)
+
+
+def moment_hour(moment):
+    """The hour in New York by which a moment's prices are known. The hour of the open is cut at 09:00 for the futures."""
+    return 2 if moment == "night" else min(9, int(moment) + 1)
+
+
+def outside_mu(own, future, vol, beta):
+    """The expected move of the coming session in usual days, from the two moves (percent) since the last close."""
+    v = max(float(vol), VOL_FLOOR)
+    x = max(-OUT_CLIP, min(OUT_CLIP, 100 * math.log1p(own / 100) / v))
+    return beta[0] * x + beta[1] * 100 * math.log1p(future / 100) / v
+
+
+def outside_call(own, future, vol, rec):
+    """The call for the coming session, or None when the moves are too small to say anything. rec: one moment of
+    outside_study. "rate" is how often calls on moves of this size really came true ("bin": that record), and before
+    there are enough of them the stated chance, less what such chances were overstated by."""
+    fit_ = (rec or {}).get("fit")
+    if not fit_:
+        return None
+    mu, v = outside_mu(own, future, vol, fit_["beta"]), max(float(vol), VOL_FLOOR)
+    if abs(mu) < OUT_MIN:
+        return None
+    u, d, f = (float(p[0]) for p in probs(np.array([mu]), np.array([v]), np.array(fit_["q"])))
+    k = ("up", "down", "flat")[int(np.argmax([u, d, f]))]
+    size = next((b for b in reversed(rec.get("bins") or []) if abs(mu) >= b["from"] and b["n"] >= OUT_BIN_MIN), None)
+    rate = size["hit"] if size else 100 * max(u, d, f) - max(0.0, rec.get("over") or 0.0)
+    return {"call": k, "rate": round(rate), "up": round(100 * u), "down": round(100 * d), "flat": round(100 * f), "mu": round(mu, 2),
+            **({"bin": size} if size else {})}
+
+
+def outside_study(bars, hours, seed=17):
+    """Every moment of OUT_MOMENTS graded month by month on months it was not fitted on, against the live habit on the
+    same sessions, pooled over the American stocks. Per moment: "on" when it beat the habit in the earlier sessions
+    with the whole 90% interval above zero, still did in the latest ones, and did on the watched stocks alone."""
+    book, hours = bars.get("t", bars), hours or {}
+    fut = {int(k): v for k, v in (((hours.get("f") or {}).get(OUT_FUTURE) or {}).get("x") or {}).items()}
+    rows, moves = {m: [] for m in OUT_MOMENTS}, {}
+    for t, rec in (hours.get("s") or {}).items():
+        b = book.get(t) or {}
+        if b.get("role") not in ("watch", "peer") or t in DUAL.values() or len(b.get("d") or []) < 100:
+            continue
+        x, days, d = rec["x"], sorted(rec["x"]), b["d"]
+        r = _ret(np.array(b["c"], dtype=float))
+        vol = ewma_vol(r)
+        for i in range(max(61, bisect.bisect_left(d, days[0]) + 1), len(d)):
+            ref, path = outside_path(x, days, d[i - 1], d[i])
+            if not path or abs(r[i]) > BAD_MOVE:
+                continue
+            hab, d1 = habit_one(r[max(1, i - HABIT_DAYS):i]), date.fromisoformat(d[i])
+            for m, p in path.items():
+                own = (p / ref - 1) * 100
+                k = (d[i - 1], d[i], m)
+                if k not in moves:
+                    p0, p1 = future_at(fut, date.fromisoformat(d[i - 1]), 16), future_at(fut, d1, moment_hour(m))
+                    moves[k] = (p1 / p0 - 1) * 100 if p0 and p1 else None
+                if abs(own) < OUT_BAD and moves[k] is not None:
+                    seen = True if m == "night" else any(x.get(d[i], [0, 0, []])[2][:int(m) - 3])
+                    rows[m].append((d1.toordinal(), own, moves[k], vol[i], r[i], hab, b["role"] == "watch", d1.year * 12 + d1.month, seen))
+    out = {}
+    for m, got in rows.items():
+        if len(got) < 1000:
+            continue
+        day, own, fmove, vol, r, habit, watch, month, seen = (np.array(c) for c in zip(*got))
+        X = np.column_stack([np.clip(100 * np.log1p(own / 100) / vol, -OUT_CLIP, OUT_CLIP), 100 * np.log1p(fmove / 100) / vol])
+        z = np.clip(r / vol, -6, 6)
+
+        def fit_on(s):
+            beta = np.linalg.solve(X[s].T @ X[s] + RIDGE * np.eye(2), X[s].T @ z[s])
+            return beta, np.quantile(r[s] / vol[s] - X[s] @ beta, np.linspace(0, 1, DUAL_QUANTILES))
+        calls, mu, said, done = habit.copy(), np.zeros(len(day)), np.zeros(len(day)), np.zeros(len(day), bool)
+        for q in np.unique(month):
+            past, now = month < q, month == q
+            if len(np.unique(day[past])) < OUT_START:
+                continue
+            beta, res = fit_on(past)
+            mu[now] = X[now] @ beta
+            p = np.column_stack(probs(mu[now], vol[now], res))
+            calls[now], said[now], done = np.argmax(p, axis=1), p.max(axis=1), done | now
+        used = done & (np.abs(mu) >= OUT_MIN)
+        calls = np.where(used, calls, habit)
+        if used.sum() < 100 or not (used & watch).any():
+            continue
+        ok, hok = judged(calls, r), judged(habit, r)
+        hold = day >= np.unique(day[done])[-min(HOLDOUT_SESSIONS, len(np.unique(day[done])) // 3)]
+        pct = lambda v: round(100 * float(np.mean(v)), 1) if len(v) else None
+        rng = np.random.default_rng(seed)
+        dlo, dhi = _boot(day[used & ~hold], ok[used & ~hold], hok[used & ~hold], rng)
+        w, late = used & watch, used & hold
+        lo, hi = _boot(day[w], ok[w], hok[w], rng)
+        turn = w & (calls != 2)
+        beta, res = fit_on(np.ones(len(day), bool))
+        bins = []
+        for a, b in zip(OUT_BINS, OUT_BINS[1:] + (99.0,)):
+            s = w & (np.abs(mu) >= a) & (np.abs(mu) < b)
+            if s.any():
+                bins.append({"from": a, "n": int(s.sum()), "hit": pct(ok[s]), "habit": pct(hok[s])})
+        out[m] = {"bins": bins, "n": int((done & watch).sum()), "from": date.fromordinal(int(day[done].min())).isoformat(),
+                  "to": date.fromordinal(int(day.max())).isoformat(), "hitAll": pct(ok[done & watch]), "habitAll": pct(hok[done & watch]),
+                  "used": int(w.sum()), "usedHit": pct(ok[w]), "usedHabit": pct(hok[w]), "gainLow": round(lo, 1), "gainHigh": round(hi, 1),
+                  "devLow": round(dlo, 1), "devHigh": round(dhi, 1), "lateN": int(late.sum()), "lateHit": pct(ok[late]), "lateHabit": pct(hok[late]),
+                  "turns": int(turn.sum()), "turnHit": pct(ok[turn]), "said": pct(said[w]), "over": round(pct(said[w]) - pct(ok[w]), 1),
+                  "seen": round(float(np.mean(seen)), 2),
+                  "on": bool(dlo > 0 and pct(ok[late]) > pct(hok[late]) and pct(ok[w]) > pct(hok[w]) and np.mean(seen) >= OUT_SEEN),
+                  "fit": {"beta": [round(float(v), 4) for v in beta], "q": [round(float(v), 4) for v in res]}}
+    return out
+
+
 # ---- official filings: what prices did in the session that reacted to each kind -------------------------
 NY = ZoneInfo("America/New_York")
 FILING_PRIORITY = ["earnings", "offering", "agreement", "management", "other8k", "report"]
