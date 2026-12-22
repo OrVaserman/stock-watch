@@ -370,6 +370,140 @@ def predict(model, market, variant, feats, vol):
     return {"up": float(up[0]), "down": float(dn[0]), "flat": float(fl[0]), "mu": round(mu * v, 3), "vol": round(v, 3)}
 
 
+# ---- the same company in New York, after Tel Aviv closes --------------------------------------------------
+# Elbit trades in both. New York goes on for hours after Tel Aviv closes, so in the morning its last price there,
+# in shekels, says where Tel Aviv is about to open. The call made in the morning is judged from yesterday's close
+# here, so it can use that; most of the move is in the opening price, so it is a better forecast, not a trade.
+DUAL_BASE, DUAL_BASE_MIN = 60, 20       # sessions the usual ratio between the two prices is read from
+DUAL_MIN_GAP = 0.5                      # percent: the line a move is judged by; a smaller gap says nothing
+DUAL_START = 250                        # sessions with a price from New York needed before the first graded month
+DUAL_BAD = 15.0                         # a "gap" this large is a break in one of the feeds
+DUAL_QUANTILES = 101
+
+
+def dual_gaps(home, away, fx, div=100.0):
+    """How far the last New York price, in shekels, stood from the last Tel Aviv close before each session, in
+    percent of what the two usually differ by. home, away, fx: {"d": [ISO dates], "c": [closes]}; home is quoted
+    in 1/div of a shekel. Returns a list one longer than home: the last entry is for the session still ahead.
+    None where New York had no session dated from the last Tel Aviv one on (its price is older than the one here),
+    or the history is too short. The nightly grading and the live call both use this function."""
+    hd, ad, fd = home["d"], away["d"], fx["d"]
+    raw = [None] * (len(hd) + 1)
+    for i in range(1, len(hd) + 1):
+        j = (bisect.bisect_left(ad, hd[i]) if i < len(hd) else len(ad)) - 1
+        f = (bisect.bisect_left(fd, hd[i]) if i < len(hd) else len(fd)) - 1
+        if j < 0 or f < 0 or ad[j] < hd[i - 1] or min(away["c"][j], fx["c"][f], home["c"][i - 1]) <= 0:
+            continue
+        raw[i] = 100 * math.log(away["c"][j] * fx["c"][f] * div / home["c"][i - 1])
+    out = [None] * len(raw)
+    for i, x in enumerate(raw):
+        past = [y for y in raw[max(0, i - DUAL_BASE):i] if y is not None]
+        if x is not None and len(past) >= DUAL_BASE_MIN:
+            g = x - float(np.median(past))
+            out[i] = g if abs(g) < DUAL_BAD else None
+    return out
+
+
+def dual_fit(x, z):
+    """How much of the gap Tel Aviv closes, and the spread of what is left, both in units of the stock's swing."""
+    x, z = np.asarray(x, dtype=float), np.asarray(z, dtype=float)
+    beta = float(x @ z / (x @ x + RIDGE))
+    return {"beta": round(beta, 4), "q": [round(float(v), 4) for v in np.quantile(z - beta * x, np.linspace(0, 1, DUAL_QUANTILES))]}
+
+
+def dual_call(gap, vol, fit_):
+    """Probabilities for the coming session from the gap, or None when the gap is too small to say anything.
+    {"up", "down", "flat", "call", "rate"}"""
+    if gap is None or abs(gap) < DUAL_MIN_GAP or not fit_:
+        return None
+    v = max(float(vol), VOL_FLOOR)
+    u, d, f = (float(p[0]) for p in probs(np.array([fit_["beta"] * gap / v]), np.array([v]), np.array(fit_["q"])))
+    k = ("up", "down", "flat")[int(np.argmax([u, d, f]))]
+    return {"up": u, "down": d, "flat": f, "call": k, "rate": max(u, d, f)}
+
+
+def dual_now(home, away, fx, fit_=None, div=1.0):
+    """Live: what New York says about the coming Tel Aviv session, or None when its last price is older than the
+    last one here. {"gap" (percent), "price" (there), "local" (in shekels), "day", "homeDay"} and, given a fit and a
+    gap worth using, the call: {"call", "rate", "up", "down", "flat"}."""
+    if not home["d"] or not away["d"] or not fx["d"]:
+        return None
+    gap = dual_gaps(home, away, fx, div)[-1]
+    if gap is None:
+        return None
+    out = {"gap": round((math.exp(gap / 100) - 1) * 100, 2), "price": round(away["c"][-1], 2), "local": round(away["c"][-1] * fx["c"][-1], 2),
+           "home": round(home["c"][-1] / div, 2), "day": away["d"][-1], "homeDay": home["d"][-1]}
+    got = dual_call(gap, ewma_vol(np.append(_ret(np.array(home["c"], dtype=float)), 0.0))[-1], fit_)
+    if got:
+        out.update(call=got["call"], rate=round(100 * got["rate"]), **{k: round(100 * got[k]) for k in ("up", "down", "flat")})
+    return out
+
+
+def dual_study(bars, seed=13):
+    """The rule above on every pair in DUAL, month by month, each month fitted on the ones before it and graded
+    against the live habit on the same sessions. "on": it beat the habit on the earlier sessions with the whole
+    90% interval above zero, and still beat it on the latest ones, kept apart. Measured again every night, so the
+    rule leaves the live forecast by itself if it stops working."""
+    book, out = bars.get("t", bars), {}
+    fx = book.get("ILS=X") or {}
+    for t, u in DUAL.items():
+        h, a = book.get(t) or {}, book.get(u) or {}
+        if len(h.get("d") or []) < DUAL_START + 100 or not a.get("d") or not fx.get("d"):
+            continue
+        gaps = dual_gaps(h, a, fx)
+        c, o = np.array(h["c"], dtype=float), np.array(h["o"], dtype=float)
+        r = _ret(c)
+        vol, days = ewma_vol(r), _days(h)
+        step = np.concatenate([[1], np.diff(days)])
+        # as in build(): the feed has no Sunday sessions from the years Tel Aviv traded Sunday to Thursday
+        skip = lambda i: step[i] >= 3 and date.fromordinal(int(days[i])).weekday() == 0 and days[i] < date(2026, 1, 1).toordinal()
+        idx = np.array([i for i in range(41, len(r)) if gaps[i] is not None and abs(r[i]) <= BAD_MOVE and not skip(i)])
+        if len(idx) < DUAL_START + 60:
+            continue
+        g = np.array([gaps[i] for i in idx])
+        x, z = g / vol[idx], r[idx] / vol[idx]
+        months = np.array([date.fromordinal(int(days[i])).year * 12 + date.fromordinal(int(days[i])).month for i in idx])
+        habit = np.array([habit_one(r[max(1, i - HABIT_DAYS):i]) for i in idx])
+        calls, used, said, done = habit.copy(), np.zeros(len(idx), bool), np.zeros(len(idx)), np.zeros(len(idx), bool)
+        for m in np.unique(months):
+            past = months < m
+            if past.sum() < DUAL_START:
+                continue
+            f = dual_fit(x[past], z[past])
+            for k in np.where(months == m)[0]:
+                done[k] = True
+                got = dual_call(g[k], vol[idx[k]], f)
+                if got:
+                    calls[k], used[k], said[k] = ("up", "down", "flat").index(got["call"]), True, got["rate"]
+        if done.sum() < 100:
+            continue
+        calls, habit, used, said, day, gd, ii = calls[done], habit[done], used[done], said[done], days[idx][done], g[done], idx[done]
+        rr, year = r[ii], np.array([date.fromordinal(int(q)).year for q in days[ii]])
+        ok, hok = judged(calls, rr), judged(habit, rr)
+        hold = day >= np.unique(day)[-min(HOLDOUT_SESSIONS, len(day) // 3)]
+        lo, hi = _boot(day, ok, hok, np.random.default_rng(seed))
+        dlo, dhi = _boot(day[~hold], ok[~hold], hok[~hold], np.random.default_rng(seed + 1))
+        pct = lambda v: round(100 * float(np.mean(v)), 1) if len(v) else None
+        turn = used & (calls != 2)
+        side = np.sign(gd[used])
+        opening = (o[ii] / c[ii - 1] - 1) * 100
+        rest = (c[ii] / o[ii] - 1) * 100
+        dev_gain = pct(ok[~hold]) - pct(hok[~hold])
+        hold_gain = pct(ok[hold]) - pct(hok[hold])
+        out[t] = {"away": u, "n": int(done.sum()), "from": date.fromordinal(int(day.min())).isoformat(),
+                  "to": date.fromordinal(int(day.max())).isoformat(), "hit": pct(ok), "habit": pct(hok),
+                  "gain": round(pct(ok) - pct(hok), 1), "gainLow": round(lo, 1), "gainHigh": round(hi, 1),
+                  "devGain": round(dev_gain, 1), "devLow": round(dlo, 1), "devHigh": round(dhi, 1),
+                  "holdHit": pct(ok[hold]), "holdHabit": pct(hok[hold]), "holdN": int(hold.sum()),
+                  "used": int(used.sum()), "usedHit": pct(ok[used]), "usedHabit": pct(hok[used]), "said": pct(said[used]),
+                  "turns": int(turn.sum()), "turnHit": pct(ok[turn]), "turnHabit": pct(hok[turn]),
+                  "toOpen": round(float(np.mean(opening[used] * side)), 2), "afterOpen": round(float(np.mean(rest[used] * side)), 2),
+                  "years": [{"y": int(y), "n": int((year == y).sum()), "hit": pct(ok[year == y]), "habit": pct(hok[year == y])}
+                            for y in np.unique(year)],
+                  "on": bool(dlo > 0 and hold_gain > 0), "fit": dual_fit(x, z)}
+    return out
+
+
 # ---- official filings: what prices did in the session that reacted to each kind -------------------------
 NY = ZoneInfo("America/New_York")
 FILING_PRIORITY = ["earnings", "offering", "agreement", "management", "other8k", "report"]

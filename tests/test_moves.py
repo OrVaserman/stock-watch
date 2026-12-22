@@ -132,7 +132,8 @@ scan.fetch_prices = prices(wed, (6.0,))
 scan.run(wed)
 rec = next(u for u in state()["unexplained"] if u["stockId"] == target["id"])
 assert rec.get("explainedBy"), rec
-assert not any("❓" in line and target["name"] in line for t in sent for line in t.split("\n\n")), sent
+own = [b for t in sent for b in t.split("\n\n") if "⚡" in b and target["name"] in b.split("\n")[0]]     # others name it as a peer
+assert len(own) == 1 and "❓" not in own[0] and "סיבה אפשרית" in own[0], sent
 sent.clear()
 scan.fetch_news = lambda *a, **k: []
 scan.run(wed + timedelta(days=3))                                           # the weekend: same bar, the reason is old now

@@ -141,5 +141,61 @@ def test_filings():
     print("model: filing checks passed")
 
 
+def pair(linked, n_days=1000, seed=5):
+    """A company listed in Tel Aviv and in New York. Its worth moves while Tel Aviv trades and again after it
+    closes; New York's close has both. linked=False: New York's price is Tel Aviv's plus noise that says nothing."""
+    rng = np.random.default_rng(seed)
+    days, d = [], date(2022, 1, 3)
+    while len(days) < n_days:
+        if d.weekday() < 5:
+            days.append(d.isoformat())
+        d += timedelta(days=1)
+    worth, home, open_, away = 100.0, [], [], []
+    for _ in range(n_days):
+        open_.append(worth)
+        worth *= np.exp(rng.normal(0, 0.012))
+        home.append(worth * 100)                               # in agorot
+        after = np.exp(rng.normal(0, 0.012))
+        away.append(worth * after * 1.02 / 3.5)                # in dollars, and always 2% dearer there
+        if linked:
+            worth *= after
+    b = lambda c, o=None: {"d": days, "c": c, "o": o or c, "h": c, "l": c, "v": [1] * n_days, "role": "watch"}
+    return {"t": {"ESLT.TA": b(home, [x * 100 for x in open_]), "ESLT": b(away), "ILS=X": b([3.5] * n_days)}}
+
+
+def test_dual():
+    bars = pair(True)
+    h, a, fx = (bars["t"][k] for k in ("ESLT.TA", "ESLT", "ILS=X"))
+    gaps = model.dual_gaps(h, a, fx)
+    assert len(gaps) == len(h["d"]) + 1 and gaps[0] is None and gaps[10] is None and gaps[-1] is not None
+    r = [None] + [(y / x - 1) * 100 for x, y in zip(h["c"], h["c"][1:])]
+    k = [i for i in range(100, len(r)) if gaps[i] is not None]
+    assert abs(np.mean([gaps[i] for i in k])) < 0.2, "the usual 2% difference between the two is not a gap"
+    assert np.corrcoef([gaps[i] for i in k], [r[i] for i in k])[0, 1] > 0.6
+    # New York's price older than the last one here says nothing: a holiday there, or Tel Aviv already trading today
+    cut = lambda b, n: dict(b, d=b["d"][:n], c=b["c"][:n], o=b["o"][:n])
+    n = len(h["d"])
+    assert model.dual_gaps(h, cut(a, n - 1), fx)[-1] is None and model.dual_now(h, cut(a, n - 1), fx, None, 100.0) is None
+    st = model.dual_study(bars)["ESLT.TA"]
+    assert st["on"] and st["gain"] > 8 and st["devLow"] > 0 and st["usedHit"] > st["usedHabit"] + 10, {k: v for k, v in st.items() if k != "fit"}
+    assert st["toOpen"] > 0.7 and abs(st["afterOpen"]) < 0.15, "in this world all of it is gone at the opening price"
+    assert abs(st["said"] - st["usedHit"]) < 6, ("the stated chance is the measured one", st["said"], st["usedHit"])
+    now = model.dual_now(h, a, fx, st["fit"], 100.0)
+    assert abs(now["gap"] - gaps[-1]) < 0.1 and now["day"] == a["d"][-1] and now["home"] == round(h["c"][-1] / 100, 2)
+    up = dict(a, c=a["c"][:-1] + [h["c"][-1] / 100 * 1.02 / 3.5 * 1.03])          # New York 3% above
+    dn = dict(a, c=a["c"][:-1] + [h["c"][-1] / 100 * 1.02 / 3.5 * 0.97])
+    even = dict(a, c=a["c"][:-1] + [h["c"][-1] / 100 * 1.02 / 3.5])
+    got = [model.dual_now(h, x, fx, st["fit"], 100.0) for x in (up, dn, even)]
+    assert got[0]["call"] == "up" and got[1]["call"] == "down" and "call" not in got[2] and got[0]["rate"] >= 60, got
+    assert "call" not in model.dual_now(h, up, fx, None, 100.0)                     # no fit, no call: only the gap
+    # shekels instead of agorot, as the live closes come, give the same answer
+    assert model.dual_now(dict(h, c=[x / 100 for x in h["c"]]), up, fx, st["fit"])["call"] == "up"
+    off = model.dual_study(pair(False))["ESLT.TA"]
+    assert not off["on"] and off["gain"] < 3, {k: v for k, v in off.items() if k != "fit"}
+    assert model.dual_study({"t": {}}) == {}
+    print("model: New York listing checks passed")
+
+
 if __name__ == "__main__":
     test_filings()
+    test_dual()

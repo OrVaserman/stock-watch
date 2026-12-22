@@ -112,6 +112,7 @@ def classify_allowance(now=None):
     cap = read_cap()
     return min(cap, PACE_START + int(max(0, cap - PACE_START) * done / total))
 MIN_SAMPLES = 8           # forecasts of one signal type needed before its weight is adjusted
+RULE_BASES = ("base", "filing", "memory", "newyork")     # calls made by a measured rule, not by reading the news
 
 # Language model for reading headlines and writing the daily analysis. Any provider with an
 # OpenAI-compatible endpoint works; the first one whose key is set as a repository secret is used.
@@ -2533,7 +2534,8 @@ def digest(stocks_out, events, now):
                    + (f" {pct(s['changePct'])}{when(s)}" if "changePct" in s else "")
                    + f" · {DIR_HE[fc['dir']]} ({fc['confidence']}%)"
                    + ((" · לפי הרגל המניה, החדשות נבדקות ברקע" if fc.get("newsDir") else " · לפי הרגל המניה, בלי חדשות")
-                      if fc.get("basis") == "base" else " · לפי סוג הדיווח הרשמי" if fc.get("basis") == "filing" else ""))
+                      if fc.get("basis") == "base" else " · לפי סוג הדיווח הרשמי" if fc.get("basis") == "filing"
+                      else " · לפי המחיר בניו יורק" if fc.get("basis") == "newyork" else ""))
     out.append(f"\n<i>{len(since)} כותרות חדשות ב-{hours} השעות האחרונות</i>")
     return "\n".join(out + again_line(since, stocks_out))
 
@@ -2567,7 +2569,7 @@ def post_mortems(forecasts, events, stocks_by_id, lessons, now, budget=2):
         if f.get("resolvedAt") != iso(now) or f.get("outcome") != "wrong" or f["dir"] == "flat":
             continue
         if (int(f.get("horizonDays") or 1) != 1 or (f.get("confidence") or 0) < 58 or not f.get("priceAt")
-                or f.get("basis") in ("base", "filing", "memory")):
+                or f.get("basis") in RULE_BASES):
             continue
         chg = (f["priceAfter"] / f["priceAt"] - 1) * 100
         if abs(chg) < 2:
@@ -2688,7 +2690,7 @@ def calibration(forecasts):
     bins = {}
     for f in forecasts:
         if (f.get("outcome") and f["dir"] != "flat" and int(f.get("horizonDays") or 1) == 1 and "score" in f
-                and f.get("basis") not in ("base", "filing", "memory")):
+                and f.get("basis") not in RULE_BASES):
             b = bins.setdefault(score_bin(f["score"]), [0, 0])
             b[0] += 1
             b[1] += f["outcome"] == "correct"
@@ -2786,7 +2788,7 @@ def news_dir(f):
     """The direction the news score named in this recorded call, whether or not it became the official call."""
     if "newsDir" in f:
         return f["newsDir"]
-    return f["dir"] if f.get("basis", "news") not in ("base", "filing", "memory") and f["dir"] != "flat" else None
+    return f["dir"] if f.get("basis", "news") not in RULE_BASES and f["dir"] != "flat" else None
 
 
 def news_ok(f):
@@ -2835,7 +2837,7 @@ def news_proven(k, n, earned):
 
 
 def make_forecast(score, reasons, accuracy, now, cap=None, earnings_in=None, base=None, trust=None, record=None,
-                  event=None, filing=None):
+                  event=None, filing=None, newyork=None):
     thr = PARAMS["threshold"]
     direction = "up" if score > thr else "down" if score < -thr else "flat"
     said = direction if direction != "flat" else None          # what the news score says, kept for grading
@@ -2898,6 +2900,10 @@ def make_forecast(score, reasons, accuracy, now, cap=None, earnings_in=None, bas
         base_text = (f"היום המניה מגיבה לדוחות. ב-{event['n']} ימים כאלה במניות האמריקאיות שברשימה היא נשארה בטווח של "
                      f"אחוז וחצי רק ב-{event['flat']}% מהם (ביום רגיל בערך פי שבעה), ולכן \"ללא כיוון\" אינה תחזית סבירה. "
                      f"הכיוון עצמו היה הטלת מטבע: עלייה ב-{event['up']}% מהמקרים.")
+    if newyork:
+        # The stock's own price in New York, hours after Tel Aviv closed: it already holds whatever the news did
+        direction, basis = newyork["call"], "newyork"
+        conf, base_text, reasons = max(40, min(85, newyork["rate"])), newyork_words(newyork, direction), []
     measured = CALIB.get(score_bin(score))
     if direction != "flat" and basis == "news" and trust is not None:
         # confidence is what the record supports, nudged a little by how strong the signal is
@@ -2922,6 +2928,30 @@ def make_forecast(score, reasons, accuracy, now, cap=None, earnings_in=None, bas
     if basis == "base" and round(conf) >= STRONG_CONF:
         out["strong"] = True
     return out
+
+
+def newyork_words(ny, direction):
+    """Why the New York price makes the call, for the forecast's explanation."""
+    side = "מעל" if ny["gap"] > 0 else "מתחת ל"
+    text = (f"בניו יורק המניה נסחרה לאחרונה ({ny['day'][8:10]}.{ny['day'][5:7]}) ב-${ny['price']:,.2f}, שהם {ny['local']:,.0f} ש״ח: "
+            f"{abs(ny['gap']):.1f}% {side} הסגירה האחרונה בתל אביב. ").replace("מתחת ל הסגירה", "מתחת לסגירה")
+    text += ("הפער קטן ביחס לתנודות הרגילות שלה, ולכן הצפי הוא הישארות בטווח של אחוז וחצי. " if direction == "flat" else
+             "המחיר כאן נוטה להדביק את הפער. ")
+    if ny.get("usedHit") is not None:
+        text += (f"במבחן על {ny['used']} ימים שבהם היה פער כזה, התחזית לפיו צדקה ב-{round(ny['usedHit'])}% מהם, מול "
+                 f"{round(ny['usedHabit'])}% להרגל של המניה באותם ימים.")
+    return text
+
+
+def daily_book(closes):
+    """[(time, close)] in the form the research bars have: {"d": [ISO dates], "c": [closes]}, one close a day."""
+    by = {aware(t).date().isoformat(): c for t, c in closes}
+    return {"d": sorted(by), "c": [round(by[d], 4) for d in sorted(by)]}
+
+
+def dual_rules(study):
+    """The New York rule per ticker, where last night's grading still has it ahead of the habit (model.dual_study)."""
+    return {t: v for t, v in ((study or {}).get("dual") or {}).items() if v.get("on") and v.get("fit")}
 
 
 def resolve_forecasts(forecasts, prices, now, weights, bars=None):
@@ -2950,7 +2980,7 @@ def resolve_forecasts(forecasts, prices, now, weights, bars=None):
 
 def accuracy_for(forecasts, stock_id):
     done = [f for f in forecasts if f["stockId"] == stock_id and f.get("outcome") and f["dir"] != "flat"
-            and int(f.get("horizonDays") or 1) == 1 and f.get("basis") not in ("base", "filing", "memory")]
+            and int(f.get("horizonDays") or 1) == 1 and f.get("basis") not in RULE_BASES]
     return sum(f["outcome"] == "correct" for f in done) / len(done) if len(done) >= 10 else None
 
 
@@ -3058,7 +3088,7 @@ def weight_lessons(weights, lessons, now):
 def calibrate(forecasts, model, lessons, now):
     """If confident calls are right less often than hesitant ones, stop sounding confident."""
     done = [f for f in forecasts if f.get("outcome") and f["dir"] != "flat" and int(f.get("horizonDays") or 1) == 1
-            and f.get("basis") not in ("base", "filing", "memory")]
+            and f.get("basis") not in RULE_BASES]
     hi = [f for f in done if f.get("confidence", 0) >= 55]
     lo = [f for f in done if f.get("confidence", 0) < 55]
     if len(hi) < 10 or len(lo) < 5:
@@ -3352,6 +3382,10 @@ def kpi_snapshot(forecasts, search, paper_sum, lessons, model, now):
         snap["strongN"] = len(strong)
         if strong:                             # the calls the site marks as strong, judged on their own
             snap["strongHit"] = round(100 * sum(f["outcome"] == "correct" for f in strong) / len(strong))
+        ny = [(f, c) for f, c in zip(done, chg) if f.get("basis") == "newyork" and f.get("without")]
+        if ny:                                 # the New York rule live, against what would have been said without it
+            snap["nyN"], snap["nyHit"] = len(ny), sum(f["outcome"] == "correct" for f, _ in ny)
+            snap["nyWithout"] = sum(bool(_correct(f["without"], c)) for f, c in ny)
         d = [f for f in done if f["dir"] != "flat"]
         snap["dirN"] = len(d)
         if d:
@@ -3414,6 +3448,20 @@ def study_lines(study):
 NEWS_MIN_DAYS = 10        # different sessions the event study needs before its numbers are quoted or used
 
 
+def dual_lines(study, snap=None):
+    """The one price rule that does help: the same company's price in New York. Said with what it is not."""
+    out = []
+    live = (f". בתחזיות אמיתיות עד עכשיו: {snap['nyHit']} מתוך {snap['nyN']} פגעו, בלי הכלל היו {snap['nyWithout']}"
+            if (snap or {}).get("nyN") else "")
+    for t, v in ((study or {}).get("dual") or {}).items():
+        name = {"ESLT.TA": "אלביט"}.get(t, t)
+        out.append(f"• {name}: המחיר בניו יורק אחרי הסגירה כאן. ב-{v['used']} ימים עם פער, תחזית לפיו צדקה ב-{v['usedHit']}% מול "
+                   f"{v['usedHabit']}% להרגל" + (". בשימוש בתחזית" if v.get("on") else ". לא בשימוש: היתרון לא נשמר בימים האחרונים")
+                   + f". רוב הפער נסגר בפתיחה ({signed(v['toOpen'], 1, '%')} מתוך {signed(v['toOpen'] + v['afterOpen'], 1, '%')} בממוצע), "
+                     f"ולכן זה משפר את התחזית ולא נותן עסקה" + live)
+    return out
+
+
 def filing_lines(study):
     f = (study or {}).get("filings") or {}
     e, o = (f.get("kinds") or {}).get("earnings"), f.get("ordinary")
@@ -3472,7 +3520,7 @@ def improvement_report(kpis, lessons, paper_sum, now, study=None, research_info=
                        f"ב-{today['trdN']} תחזיות חדשות, {today['trdPos']}% מהן ברווח")
     else:
         out.append("• עוד אין תחזיות שנבדקו")
-    out += study_lines(study) + filing_lines(study) + news_lines(research_info)
+    out += study_lines(study) + dual_lines(study, today) + filing_lines(study) + news_lines(research_info)
     if today.get("lag") is not None:
         out.append(f"• זמן גילוי חדשות (חציון): {today['lag']} שעות{delta('lag')}")
     if paper_sum:
@@ -3699,7 +3747,7 @@ def study_step(prev, res_info, stocks, today, hour):
     if not res_info or res_info.get("tickers", 0) < 0.9 * max(1, res_info.get("wanted", 1)):
         return None                                   # the bars are still being collected
     if (prev and (prev.get("trainedOn") == today or hour < STUDY_HOUR) and prev.get("tickers") == res_info.get("tickers")
-            and "filings" in prev):
+            and "filings" in prev and "dual" in prev):
         return None
     bars = research.load(research.BARS, None)
     if not bars:
@@ -3709,7 +3757,7 @@ def study_step(prev, res_info, stocks, today, hour):
         return None
     research.save(research.MODEL, m)
     filings = safe(fmodel.filing_study, bars, (research.load(research.ARCHIVE, {}) or {}).get("sec"))
-    return {"filings": filings, "trainedOn": today, "tickers": res_info.get("tickers"), "stockDays": m["stockDays"], "stocks": m["stocks"],
+    return {"filings": filings, "dual": safe(fmodel.dual_study, bars), "trainedOn": today, "tickers": res_info.get("tickers"), "stockDays": m["stockDays"], "stocks": m["stocks"],
             "firstBar": res_info.get("firstBar"), "grades": m["grades"],
             "promoted": sorted(k for k, f in m["fits"].items() if f["promote"])}
 
@@ -3758,6 +3806,7 @@ def run(now=None):
     conf_cap = model.get("confCap")
     earn_rule = earnings_rule(state.get("study"))
     file_rules = filing_rules(state.get("study"))
+    ny_rules = dual_rules(state.get("study"))
     trust_record = news_record(state.get("forecasts", []))
     trust = news_trust(state.get("forecasts", []))
     hist = []
@@ -3838,11 +3887,15 @@ def run(now=None):
     hist_by_id = {}
     seen_bars = dict(state.get("bars") or {})    # the latest daily bars each scan saw, to fill holes in the feed
     quotes = {}                                  # latest price and its time per stock, for the paper portfolio
-    fx = state.get("fx")
+    fx, dual = state.get("fx"), dict(state.get("dual") or {})
     if full or not fx:                           # shekels per dollar, for the paper portfolio
         got = safe(fetch_prices, "ILS=X")
         if got and got[0]:
             fx = round(got[0][-1][1], 4)
+            for t, u in fmodel.DUAL.items():     # the same company's closes in New York, for a stock listed in both
+                away = safe(fetch_prices, u) if any(s.get("ticker") == t for s in watch["stocks"]) else None
+                if away and away[0]:
+                    dual[t] = {"away": daily_book(away[0]), "fx": daily_book(got[0])}
     alerts, new_events, stocks_out, prices = [], [], [], {}
     heavy = {}                                   # how weighty each alert is, for the order of the morning message
     sharp, found_why = [], []                    # sharp moves of this scan; reasons found now for earlier ones
@@ -4034,6 +4087,7 @@ def run(now=None):
                                "auto": True})
 
     for st in watch["stocks"]:
+        ny = since = None
         out = {k: st[k] for k in ("id", "name", "category", "status", "focus") if k in st}
         out.update(nameEn=st.get("nameEn", ""), ticker=st.get("display", ""), exchange=st.get("exchange", ""),
                    currency=st.get("currency", ""), statusNote=st.get("statusNote", ""), updatedAt=iso(now))
@@ -4065,6 +4119,15 @@ def run(now=None):
                     out["intraday"] = [{"t": iso(t), "p": round(c / div, 2)} for t, c in intraday[-140:]]
                     out["priceAt"] = iso(intraday[-1][0])
                 prices[st["id"]] = (price, closes[-1][0])
+                if st["ticker"] in dual:
+                    # while Tel Aviv trades there is no close to compare with; the call made before the open stands
+                    since = _close_time(closes[-2][0], ".TA") if now < _close_time(closes[-1][0], ".TA") else None
+                    rule = ny_rules.get(st["ticker"]) or {}
+                    ny = None if since else safe(fmodel.dual_now, daily_book(closes), dual[st["ticker"]]["away"],
+                                                 dual[st["ticker"]]["fx"], rule.get("fit"))
+                    if ny:
+                        ny.update({k: rule[k] for k in ("used", "usedHit", "usedHabit") if k in rule})
+                        out["newYork"] = ny
                 last_t, last_p = (intraday[-1][0], intraday[-1][1] / div) if intraday else closes[-1]
                 quotes[st["id"]] = {"p": round(last_p, 4), "t": iso(last_t),
                                     "cur": "ILS" if st["ticker"].endswith(".TA") else "USD"}
@@ -4147,15 +4210,20 @@ def run(now=None):
                 add_lesson(lessons, f"l-stock-cap-{st['id']}", now, f"הביטחון בתחזיות על {st['name']} הוגבל",
                            f"פחות ממחצית מתחזיות הכיוון על המניה פגעו ({round(acc_st * 100)}%).",
                            "עד שהרקורד ישתפר, תחזיות על המניה הזאת מוצגות בביטחון של 45% לכל היותר.", st["id"], sig=2, cat="calibration")
-            fc = make_forecast(score, reasons, acc_st, now, conf_cap, e_in, habit_rates, trust, trust_record,
-                               earn_rule if earn_rule and reacting_to_results(events, st["id"], now) else None,
-                               fresh_filing(events, st["id"], now, file_rules) if file_rules else None)
+            made_from = (score, reasons, acc_st, now, conf_cap, e_in, habit_rates, trust, trust_record,
+                         earn_rule if earn_rule and reacting_to_results(events, st["id"], now) else None,
+                         fresh_filing(events, st["id"], now, file_rules) if file_rules else None)
+            fc = make_forecast(*made_from)
+            without = None
+            if ny and ny.get("call"):      # what the call would have been is kept too, so the rule is graded live
+                without, fc = fc["dir"], make_forecast(*made_from, newyork=ny)
             mem = memory_for(events, st["id"], now, state.get("memory")) if state.get("memory") else None
             if mem:
                 out["memory"] = mem
                 fc = memory_call(fc, mem, (state.get("memory") or {}).get("test"))
-            out["forecast"] = fc
             old_fc = prev.get(st["id"], {}).get("forecast") or {}
+            stands = bool(since and old_fc.get("basis") == "newyork" and parse_iso(old_fc["at"]) >= since)
+            out["forecast"] = old_fc if stands else fc      # fc is about the next session, and is the one recorded
             old_dir = old_fc.get("dir")
             if (old_dir in ("up", "down") and fc["dir"] in ("up", "down") and old_dir != fc["dir"] and not st.get("muted")
                     and fc["basis"] == "news" and old_fc.get("basis", "news") == "news"):
@@ -4171,7 +4239,8 @@ def run(now=None):
                                       "priceAt": round(prices[st["id"]][0], 2), "horizonDays": h, "outcome": None,
                                       "signal": dominant, "barDate": prices[st["id"]][1].date().isoformat(),
                                       "chg": round(change, 2) if change is not None else None,
-                                      "basis": fc["basis"], "newsDir": fc.get("newsDir")})
+                                      "basis": fc["basis"], "newsDir": fc.get("newsDir"),
+                                      **({"without": without} if fc["basis"] == "newyork" else {})})
             # The move is the last daily bar's, so the alert and the record are kept per bar. Until Dec 22 they
             # were kept per Israeli date: at every midnight the same bar alerted again, and the repeat took the
             # coming day's key, so that session's own alert was held back until the next midnight.
@@ -4544,7 +4613,7 @@ def run(now=None):
                "bars": seen_bars, "judgeV": state.get("judgeV"), "memV": state.get("memV"), "alertV": 2,
                "waiting": state.get("waiting") or [],
                "quiet": state.get("quiet"), "held": held, "toldLog": told_log, "sharp": sharp_log,
-               "kpi": kpis, "research": state.get("research"), "study": state.get("study"),
+               "kpi": kpis, "research": state.get("research"), "study": state.get("study"), "dual": dual,
                "backfill": state.get("backfill"), "more": state.get("more")}
     # a refused key can only be fixed in GitHub's secrets, which a running job does not see: ask the loop
     # to hand over to a fresh run soon, so a corrected key takes effect within about 20 minutes
