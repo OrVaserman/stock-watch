@@ -119,15 +119,23 @@ def fetch_hours(ticker, first):
 
 
 def outside_rows(bars):
-    """Hourly bars of a New York stock as {session: [last regular price, [the evening's last price in each hour from
-    16:00 to 19:00], [the morning's in each hour from 04:00 to 09:00, the last one up to the open]]}."""
+    """Hourly bars of a New York stock as {date: [last regular price, [the evening's last price in each hour from
+    16:00 to 19:00], [the morning's in each hour from 04:00 to 09:00, the last one up to the open]]}. Where the feed
+    has the overnight session too (NYSE Arca trades from 21:00 to 04:00), a fourth list holds that date's prices in
+    the hours 0, 1, 2, 3, 20, 21, 22 and 23."""
     out, ny = {}, MARKET_CLOSE["us"][0]
     for t, p in bars:
         z = t.astimezone(ny)
         m = z.hour * 60 + z.minute
-        if z.weekday() > 4 or not 240 <= m < 1200:
+        night = not 240 <= m < 1200
+        if z.weekday() > 4 and not night:
             continue
         row = out.setdefault(z.date().isoformat(), [None, [None] * 4, [None] * 6])
+        if night:
+            if len(row) < 4:
+                row.append([None] * 8)
+            row[3][z.hour if z.hour < 4 else z.hour - 16] = round(p, 4)
+            continue
         if 570 <= m < 960:
             row[0] = round(p, 4)
         elif m >= 960:

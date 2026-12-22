@@ -129,6 +129,8 @@ def hours_checks(uni):
     whole = [104.0, [105.0, None, None, 106.5], [99.0, None, None, None, None, 101.0]]
     assert research.outside_rows(day) == {"2026-12-21": whole, "2026-12-22": [None, none, [None, None, None, None, 107.0, None]]}
     assert research.outside_rows([(datetime(2026, 12, 21, 20, 30, tzinfo=timezone.utc), 5.0)]) == {"2026-12-21": [5.0, none, [None] * 6]}   # any clock
+    sunday = research.outside_rows([(at(20, 22), 50.0), (at(21, 2), 51.0), (at(20, 12), 9.0)])      # the overnight session, from Sunday
+    assert sunday == {"2026-12-20": [None, none, [None] * 6, [None] * 6 + [50.0, None]], "2026-12-21": [None, none, [None] * 6, [None, None, 51.0] + [None] * 5]}, sunday
     calls, down = [], {"NVDA"}
 
     def fetch(t, first):
