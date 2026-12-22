@@ -9,7 +9,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scanner"))
 import research  # noqa: E402
 
 tmp = Path(tempfile.mkdtemp())
-research.BARS, research.ARCHIVE = tmp / "bars.json", tmp / "archive.json"
+research.BARS, research.ARCHIVE, research.HOURS = tmp / "bars.json", tmp / "archive.json", tmp / "hours.json"
 STOCKS = [{"id": "amd", "ticker": "AMD", "status": "traded"}, {"id": "poli", "ticker": "POLI.TA", "status": "traded"},
           {"id": "iai", "ticker": None, "status": "ipo"}]
 
@@ -114,7 +114,50 @@ def main():
     assert info["tickers"] == research.BARS_PER_SCAN and info["events"] == 1 and info["secCompanies"] == 1 and info["stockDays"] == 60 * research.BARS_PER_SCAN
     assert "_ids" not in research.load(research.ARCHIVE, {})
     memory_checks()
+    hours_checks(uni)
     print("research: all checks passed")
+
+
+def hours_checks(uni):
+    """Prices outside regular hours: which part of the day a price belongs to, and a few tickers a scan."""
+    from zoneinfo import ZoneInfo
+    ny = ZoneInfo("America/New_York")
+    at = lambda d, h, m=0: datetime(2026, 12, d, h, m, tzinfo=ny)
+    day = [(at(21, 4), 99.0), (at(21, 9), 101.0), (at(21, 9, 30), 102.0), (at(21, 15, 30), 104.0), (at(21, 16), 105.0),
+           (at(21, 19), 106.5), (at(22, 8), 107.0)]
+    assert research.outside_rows(day) == {"2026-12-21": [104.0, 106.5, 101.0], "2026-12-22": [None, None, 107.0]}
+    assert research.outside_rows([(datetime(2026, 12, 21, 20, 30, tzinfo=timezone.utc), 5.0)]) == {"2026-12-21": [5.0, None, None]}   # any clock
+    calls, down = [], {"NVDA"}
+
+    def fetch(t, first):
+        calls.append((t, first))
+        if t in down:
+            raise RuntimeError("feed down")
+        return day
+    book = {}
+    n = research.refresh_hours(book, uni, "2026-12-22", 20, fetch)
+    assert n == research.HOURS_PER_SCAN == len(calls) and all(f for _, f in calls), "the first time, whatever the hour, with the whole history"
+    while research.refresh_hours(book, uni, "2026-12-22", 20, fetch):
+        pass
+    got = [t for t, _ in calls]
+    assert len(got) == len(set(got)) and {"AMD", "ESLT", "SPY", "ES=F", "ITA"} <= set(got), got
+    assert not [t for t in got if t.endswith(".TA") or t.startswith("^") or t == "ILS=X"], got
+    assert book["s"]["AMD"]["x"]["2026-12-21"] == [104.0, 106.5, 101.0] and len(book["f"]["ES=F"]["x"]) == 6 and book["s"]["NVDA"]["x"] == {}
+    calls.clear()
+    assert research.refresh_hours(book, uni, "2026-12-23", 1, fetch) == 0, "New York's evening is not over yet"
+    down.clear()
+    day[-1] = (at(22, 8), 108.0)
+    while research.refresh_hours(book, uni, "2026-12-23", 4, fetch):
+        pass
+    assert dict(calls)["AMD"] is False and dict(calls)["NVDA"] is True, "what failed is asked for whole again"
+    assert book["s"]["AMD"]["x"]["2026-12-22"][2] == 108.0 and book["s"]["AMD"]["x"]["2026-12-21"][0] == 104.0
+    research.refresh_hours(book, [("AMD", "watch")], "2026-12-23", 5, fetch)
+    assert "LMT" not in book["s"] and {"AMD", "SPY", "QQQ"} == set(book["s"]), "a stock that left the list is dropped"
+    # in a scan: only once the daily bars are in, and never both in one scan
+    research.HOURS.unlink(missing_ok=True)
+    now = datetime(2026, 12, 23, 9, 0, tzinfo=timezone.utc)
+    seen = [research.step(STOCKS, [], {}, now, lambda t: bars(), None, "2026-12-23", fetch)["hours"]["tickers"] for _ in range(5)]
+    assert seen[0] == 0 and seen[-1] > seen[-2] >= research.HOURS_PER_SCAN and research.HOURS.exists(), seen
 
 
 def memory_checks():

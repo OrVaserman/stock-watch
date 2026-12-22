@@ -40,6 +40,7 @@ scan.reddit_posts = lambda terms: None
 scan.fetch_sentiment = lambda sym: None
 scan.ask_model = lambda *a, **k: None
 scan.research.BARS, scan.research.ARCHIVE, scan.research.MODEL = tmp / "bars.json", tmp / "archive.json", tmp / "model.json"
+scan.research.HOURS, scan.research.fetch_hours = tmp / "hours.json", lambda ticker, first: []
 scan.research.fetch_daily = lambda ticker: None
 WATCH = json.loads(scan.WATCH.read_text(encoding="utf-8"))
 BY = {s["id"]: s for s in WATCH["stocks"]}

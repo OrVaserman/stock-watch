@@ -30,6 +30,7 @@ scan.extra_sources = lambda *a, **k: ([], [], {}, {})
 scan.reddit_posts = lambda terms: None
 scan.ask_model = lambda *a, **k: None
 scan.research.BARS, scan.research.ARCHIVE, scan.research.MODEL = tmp / "bars.json", tmp / "archive.json", tmp / "model.json"
+scan.research.HOURS, scan.research.fetch_hours = tmp / "hours.json", lambda ticker, first: []
 scan.research.fetch_daily = lambda ticker: None
 IL, NY = ZoneInfo("Asia/Jerusalem"), ZoneInfo("America/New_York")
 HOME_LAST, AWAY_LAST = {"d": date(2026, 12, 14)}, {"d": date(2026, 12, 14)}

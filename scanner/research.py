@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parent.parent
 BARS = ROOT / "docs" / "bars.json"          # kept on the "research" branch, not in the site's data
 ARCHIVE = ROOT / "docs" / "archive.json"
 MODEL = ROOT / "docs" / "model.json"        # the fitted forecasting model and its walk-forward grades
+HOURS = ROOT / "docs" / "hours.json"        # what prices did outside regular trading hours
 
 BAR_PERIOD = "5y"
 BARS_PER_SCAN = 25           # tickers refreshed in one scan at most, and
@@ -38,6 +39,14 @@ PEERS = {
     "ta": ["LUMI.TA", "DSCT.TA", "MZTF.TA", "FIBI.TA", "NICE.TA", "TEVA.TA", "ICL.TA", "AZRG.TA", "ESLT", "TSEM.TA",
            "BEZQ.TA", "ORA.TA"],
 }
+
+
+# The daily calls are made at 09:00 in Israel, hours after New York's evening trading ended and with the index
+# futures still moving. How far that already tells the coming session needs hourly prices to be measured on.
+HOURS_FUNDS = ["SPY", "QQQ"]                 # the market itself, before the open and after the close
+FUTURES = ["ES=F", "NQ=F"]                   # trade nearly around the clock
+HOURS_PER_SCAN, HOURS_SECONDS = 4, 20
+HOURS_FROM = 4                               # Israel time: New York's evening session has ended by then
 
 
 def load(path, default):
@@ -98,6 +107,56 @@ def refresh_bars(bars, tickers, today, fetch=fetch_daily, per_scan=BARS_PER_SCAN
             book[t] = {"d": [], "o": [], "h": [], "l": [], "c": [], "v": [], "asof": today, "role": dict(tickers)[t],
                        "err": True}
     bars["v"] = 1
+    return done
+
+
+def fetch_hours(ticker, first):
+    """Hourly prices with the trading outside regular hours in them: two years the first time, then the last month."""
+    import yfinance as yf
+    hist = yf.Ticker(ticker).history(period="max" if first else "1mo", interval="1h", prepost=True, auto_adjust=False)
+    return [(i.to_pydatetime(), float(c)) for i, c in hist["Close"].dropna().items()]
+
+
+def outside_rows(bars):
+    """Hourly bars of a New York stock as {session: [last regular price, last evening price, last price before the open]}."""
+    out, ny = {}, MARKET_CLOSE["us"][0]
+    for t, p in bars:
+        z = t.astimezone(ny)
+        m = z.hour * 60 + z.minute
+        k = 0 if 570 <= m < 960 else 1 if 960 <= m < 1200 else 2 if 240 <= m < 570 else None
+        if k is not None and z.weekday() < 5:
+            out.setdefault(z.date().isoformat(), [None, None, None])[k] = round(p, 4)
+    return out
+
+
+def refresh_hours(book, tickers, today, hour, fetch=fetch_hours):
+    """Bring a few tickers' prices outside regular hours up to date, the never fetched first. A later fetch
+    replaces the days it covers, so a day seen while it was still trading is put right the next morning."""
+    todo = [(t, "s") for t, _ in tickers if "." not in t and "=" not in t and not t.startswith("^")] + \
+           [(t, "s") for t in HOURS_FUNDS] + [(t, "f") for t in FUTURES]
+    for part in ("s", "f"):
+        mine = book.setdefault(part, {})
+        for t in [t for t in mine if (t, part) not in todo]:
+            del mine[t]
+    due = sorted(((t, p) for t, p in dict.fromkeys(todo)
+                  if t not in book[p] or (book[p][t].get("asof") != today and hour >= HOURS_FROM)),
+                 key=lambda x: (x[0] in book[x[1]], (book[x[1]].get(x[0]) or {}).get("asof") or ""))
+    done, started = 0, time.monotonic()
+    for t, part in due[:HOURS_PER_SCAN]:
+        if time.monotonic() - started > HOURS_SECONDS:
+            break
+        rec = book[part].get(t) or {"x": {}}
+        try:
+            got = fetch(t, not rec["x"])
+            rows = outside_rows(got) if part == "s" else {str(int(i.timestamp()) // 3600): round(p, 2) for i, p in got}
+        except Exception as exc:                # one bad ticker must not stop the others
+            print(f"[warn] hours {t}: {exc}")
+            rows = {}
+        rec["x"].update(rows)
+        rec["asof"] = today                     # a failed one waits for tomorrow, like a daily bar
+        book[part][t] = rec
+        done += 1
+    book["v"] = 1
     return done
 
 
@@ -364,13 +423,16 @@ def event_memory(events, book, ticker_of, seed=5):
     return out
 
 
-def step(stocks, events, ciks, now, fetch_bars=fetch_daily, fetch_recent=None, il_date=None):
+def step(stocks, events, ciks, now, fetch_bars=fetch_daily, fetch_recent=None, il_date=None, fetch_hourly=None):
     """One scan's share of the collecting. Returns a short status for the site and the log."""
     today = il_date or now.date().isoformat()
     bars = load(BARS, {"v": 1, "t": {}})
     archive = load(ARCHIVE, {"v": 1, "events": []})
     tickers = universe(stocks)
     n_bars = refresh_bars(bars, tickers, today, fetch_bars)
+    hours = load(HOURS, {}) if fetch_hourly else {}
+    if fetch_hourly and not n_bars and refresh_hours(hours, tickers, today, now.astimezone(MARKET_CLOSE["ta"][0]).hour, fetch_hourly):
+        save(HOURS, hours)                    # after the daily bars, so that one scan never carries both
     n_ev = archive_events(archive, [e for e in events if e.get("classifiedBy")])
     n_sec = refresh_sec(archive, ciks or {}, today, fetch_recent) if fetch_recent else 0
     archive.pop("_ids", None)
@@ -390,4 +452,6 @@ def step(stocks, events, ciks, now, fetch_bars=fetch_daily, fetch_recent=None, i
     return {"at": now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "tickers": len(have), "wanted": len(tickers),
             "stockDays": rows, "firstBar": min((bars["t"][t]["d"][0] for t in have), default=None),
             "events": len(ev), "firstEvent": min((e["at"] for e in ev), default=None), "news": news, "memory": memory,
+            "hours": {"tickers": sum(bool(r["x"]) for p in ("s", "f") for r in (hours.get(p) or {}).values()),
+                      "days": sum(len(r["x"]) for r in (hours.get("s") or {}).values())},
             "secCompanies": len(archive.get("sec", {})), "secFilings": sum(len(v["f"]) for v in archive.get("sec", {}).values())}

@@ -4343,7 +4343,8 @@ def run(now=None):
         state["backfill"], old_news = got_bf
     res_info = safe(research.step, watch["stocks"], events + old_news, {k: v for k, v in (state.get("cik") or {}).items()
                                                                           if not k.startswith("_")}, now,
-                    research.fetch_daily, fetch_sec_recent if secret("SEC_CONTACT_EMAIL") else None, today_il)
+                    research.fetch_daily, fetch_sec_recent if secret("SEC_CONTACT_EMAIL") else None, today_il,
+                    research.fetch_hours)
     if res_info:
         mem = res_info.pop("memory", None)
         if mem and not mem.get("error"):

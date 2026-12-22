@@ -9,7 +9,7 @@ set -e
 DATA_FILES="data.json state.json analysis.json"
 # Evidence for learning: years of bars, the full event archive, study results. Large and slow to change, so
 # it lives on its own "research" branch and is pushed only when it changed, at most every 10 minutes.
-RESEARCH_FILES="bars.json archive.json study.json model.json"
+RESEARCH_FILES="bars.json archive.json study.json model.json hours.json"
 SITE_FILES="index.html manifest.json icon-192.png icon-512.png sw.js"
 STAMP=${PAGES_STAMP:-/tmp/stock-watch-pages}
 
