@@ -120,14 +120,83 @@ TOLD_KEEP = 150
 TOLD_SHOWN = 8                   # of them given to the reader with a company's new headlines
 
 
-def hold_back(e, log, now):
+# The reader is asked whether a headline repeats what was already alerted, and sometimes misses the plainest case: on
+# Dec 22 "S&P Downgrades Nvidia to AA-" rang a quarter of an hour after "Nvidia credit rating cut by S&P". So English
+# headlines are also compared by their words, with the words that say the same thing in headlines counted as one.
+SAME = {w: k for k, ws in {
+    "cut": "cut cuts cutting lower lowers lowered downgrade downgrades downgraded slash slashes slashed",
+    "rating": "rating ratings aaa aa+ aa aa- a+ a- bbb+ bbb bbb- bb+ bb bb-",
+    "congress": "congress house senate lawmakers congressional", "bill": "bill bills legislation act law laws",
+    "pass": "pass passes passed passing approve approves approved vote votes voted unanimously clears cleared",
+    "chip": "chip chips semiconductor semiconductors chipmaker chipmakers", "export": "export exports exported",
+    "curb": "curb curbs restriction restrictions restrict control controls limit limits limiting crack cracks crackdown tighten tightens tightening squeeze",
+    "fall": "fall falls fell drop drops dropped slide slides slid sink sinks sank plunge plunges tumble tumbles tumbling shed sheds dip",
+    "rise": "rise rises rose jump jumps jumped climb climbs climbed gain gains gained surge surges surged soar soars rally rallies",
+    "retaliate": "retaliate retaliates retaliation countermeasures", "slow": "slow slows slowing slowdown pause pauses halt halts",
+    "contract": "contract contracts deal deals agreement agreements award awards awarded order orders win wins won secure secures secured",
+    "missile": "missile missiles", "germany": "germany german", "warn": "warn warns warning warned",
+    "buy": "buy buys buying bought acquire acquires acquired acquisition purchase", "results": "result results earnings quarter quarterly"}.items() for w in ws.split()}
+PLAIN = frozenset("""a an the of to in on for and or as at by with from is are was were be its it this that than into over after before
+    amid while why how what who here us new says said say stock stocks share shares market markets company companies ceo chief could may
+    might will would can more most up down not no one two first last week day today year monday tuesday wednesday thursday friday sunday
+    saturday inc corp ltd holdings systems news report reports reportedly about their his her they you your out off all still just now has
+    have had been being nyse nasdaq""".split())
+MONEY_RE = re.compile(r"(?:usd|eur|[$€₪~])*\s?(\d+(?:\.\d+)?)\s?(m|mn|million|b|bn|billion|t|tn|trillion)\b")
+RETOLD_ALL, RETOLD_PART = 0.38, 0.45
+
+
+def gist(title, names=()):
+    """What an English headline is about, as a set of words: without the company's own names (lower case) and the
+    words every headline has, sums of money written one way, and words that say the same thing made one."""
+    text = re.sub(r"[’']s\b", "", str(title or "").lower().replace("‘", "'"))
+    text = MONEY_RE.sub(lambda m: f" {m.group(1)}{m.group(2)[0]} ", text)
+    out = set()
+    for w in re.findall(r"[a-z0-9][a-z0-9&%.+\-]*", text):
+        w = w.strip(".") if w in SAME else w.strip(".+-")
+        for x in [w] if w in SAME or any(c.isdigit() for c in w) else w.split("-"):
+            x = SAME.get(x, x)
+            if len(x) > 1 and x not in PLAIN and x not in names:
+                out.add(x)
+    return out
+
+
+def term_weights(titles):
+    """How telling each word is: the rarer among the headlines at hand, the more."""
+    seen = {}
+    titles = list(titles)
+    for t in titles:
+        for w in gist(t):
+            seen[w] = seen.get(w, 0) + 1
+    return lambda w: math.log((len(titles) + 1) / (seen.get(w, 0) + 0.5))
+
+
+def _sums(ws):
+    """The sums of money among a headline's words, in millions."""
+    return [float(w[:-1]) * {"m": 1, "b": 1e3, "t": 1e6}[w[-1]] for w in ws if re.fullmatch(r"\d+(\.\d+)?[mbt]", w)]
+
+
+def retold(title, other, names, weigh, general=False):
+    """Do two headlines about one company tell the same event? At least three words in common, which carry most of
+    what both say together, or of what the shorter one says. For general news only the first holds: a long headline
+    there takes in half the subjects of the day. Two that name different sums are two events. On the 102 important
+    headlines of Dec 18 to 22 this found 16 repeats, all of them real (seven for one Karman contract), and took no
+    new event for an old one."""
+    a, b = gist(title, names), gist(other, names)
+    both, sa, sb = a & b, _sums(gist(title, names)), _sums(gist(other, names))
+    if len(both) < 3 or (sa and sb and not any(abs(x - y) <= 0.15 * max(x, y) for x in sa for y in sb)):
+        return False
+    total = lambda ws: sum(max(0.1, weigh(w)) for w in ws)
+    return total(both) / total(a | b) >= RETOLD_ALL or (not general and total(both) / min(total(a), total(b)) >= RETOLD_PART)
+
+
+def hold_back(e, log, now, names=(), weigh=None):
     """Why an important headline does not get an alert of its own, or "" when it does.
 
     "old": it was published more than a day and a half ago. Of the 57 alerts sent from Dec 18 to 22, nine were for
     headlines more than a day old, with nothing in the message to say so: on Dec 21 "AMD jumps 10%" went out for
     Friday's move while the stock was down.
-    "again": the reader, given what was already alerted for this company, found that it repeats it, and it is no
-    weightier than what was sent. 25 of the 57 were about the same company, kind and direction as an alert of the
+    "again": the reader, given what was already alerted for this company, found that it repeats it, or its words say
+    so (retold), and it is no weightier than what was sent. 25 of the 57 were about the same company, kind and direction as an alert of the
     day before; but among them were real news (Anthropic's decision to slow down, a day after its head called for
     regulation), so kind and direction alone do not decide.
 
@@ -135,11 +204,11 @@ def hold_back(e, log, now):
     weight = e.get("weight", 1)
     if weight < 5 and now - _at(e["at"]) > timedelta(hours=OLD_HOURS):
         return "old"
-    if e.get("again"):
-        for t in log or []:
-            if (t["s"] == e["stockId"] and now - _at(t["at"]) < timedelta(hours=TOLD_HOURS)
-                    and t.get("w", 1) >= weight and t.get("d", 0) * (e.get("dir") or 0) >= 0):
-                return "again"
+    for t in log or []:
+        if (t["s"] == e["stockId"] and now - _at(t["at"]) < timedelta(hours=TOLD_HOURS)
+                and t.get("w", 1) >= weight and t.get("d", 0) * (e.get("dir") or 0) >= 0
+                and (e.get("again") or (weigh and retold(e["title"], t["t"], names, weigh, e["stockId"] == "macro")))):
+            return "again"
     return ""
 
 

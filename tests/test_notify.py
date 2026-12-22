@@ -226,6 +226,12 @@ given = [it.get("already_told") for it in asked["items"]]
 assert sum(bool(g) for g in given) == 1 and next(it for it in asked["items"] if it.get("already_told"))["company"] == "Anthropic", asked
 assert got["a"].get("again") == 1 == got["b"].get("again") and "again" not in got["c"]
 assert "already_told" in asked["system"]
+# a leader's words ring from weight 3, but only when they announce something, and about this company
+shape = {"a": {"kind": "fact", "subject": 2}, "b": {"kind": "opinion", "subject": 2}, "c": {"kind": "fact", "subject": 0}, "d": {"kind": "opinion", "subject": 2, "weight": 4}}
+scan.ask_model = lambda kind, system, user, max_tokens=0: {"items": [
+    dict({"i": it["i"], "relevant": True, "type": "statement", "dir": -1, "weight": 3, "why": "סיבה.", "he": "כותרת בעברית"}, **shape[next(v for v in it.values() if str(v).startswith("headline "))[-1]]) for it in json.loads(user)]}
+got = {e["id"]: e for e in scan.refine_with_model([ev(i, "ant") for i in "abcd"], BY, granted=1)}
+assert [got[i]["important"] for i in "abcd"] == [True, False, False, True], got
 scan.ask_model = real
 os.environ.pop("GEMINI_API_KEY")
 print("6 ok: the reader knows what was already alerted")
@@ -332,4 +338,104 @@ assert len(blocks) == 1 + notify.HELD_SHOWN and "20 התראות" in blocks[0] a
 assert all("📈" not in b and "💡" in b for b in blocks[1:]) and notify.night_push(many).count("•") == 4
 assert "התראה אחת" in notify.night_blocks(many[:1])[0]
 print("12 ok: a busy night stays readable")
+
+# 13. The same event in other words is recognised without the reader; other sums, other events and general news that
+# only shares a subject are not taken for it.
+heads = ["Karman Space & Defense secures ~$950M in long-term agreements", "Nvidia credit rating cut by S&P on export worries",
+         "House passes chip export-control bill 331-0", "China threatens countermeasures over new US chip restrictions",
+         "Karman opens a plant in Ohio", "Nvidia unveils a new robot platform", "Fed holds rates", "Anthropic slows AI development to curb risks"]
+weigh = notify.term_weights(heads * 3)
+k = {"karman", "krmn"}
+same = lambda a, b, names=(), general=False: notify.retold(a, b, names, weigh, general)
+assert same("Karman (KRMN) Secures $950 Million in 2026 Long-Term Contracts", heads[0], k)
+assert not same("Karman Wins $180 Million Long-Term Agreement Supporting Munitions Acceleration Council Program", heads[0], k), "another sum, another deal"
+assert same("S&P Downgrades Nvidia to AA- After CEO Scandal", heads[1], {"nvidia"}) and same("Nvidia stock sinks 4% as S&P cuts chip giant's credit rating", heads[1], {"nvidia"})
+assert not same("Nvidia cuts gaming chip prices", heads[1], {"nvidia"}) and not same("", heads[1]) and not same("אנבידיה: S&P מורידה דירוג", heads[1])
+assert same("China threatens to retaliate as US Congress passes AI chip curbs", heads[3], (), True)
+long_one = "DW News. The US Senate Banking Committee grilled Commerce Secretary Howard Lutnick over China's access to advanced AI chips and new curbs, watch the full hearing here"
+assert not same("China threatens to retaliate as US Congress passes AI chip curbs", long_one, (), True), "a long headline takes in every subject of the day"
+log = []
+notify.remember(log, {"stockId": "krmn", "title": heads[0], "dir": 1, "weight": 4}, scan.iso(DAY["at"]))
+twin = {"stockId": "krmn", "title": "Karman Holdings climbs 8% amid $950M in long-term agreements", "dir": 1, "weight": 4, "at": scan.iso(DAY["at"])}
+assert notify.hold_back(twin, log, DAY["at"], k, weigh) == "again" and notify.hold_back(twin, log, DAY["at"]) == ""
+assert notify.hold_back(dict(twin, weight=5), log, DAY["at"], k, weigh) == "" and notify.hold_back(dict(twin, dir=-1), log, DAY["at"], k, weigh) == ""
+assert notify.hold_back(twin, log, DAY["at"] + timedelta(hours=80), k, weigh) == "old"
+asked, real_hold = [], notify.hold_back                               # the scan hands it the company's names and the words' weights
+notify.hold_back = lambda *a: asked.append(a) or real_hold(*a)
+fresh()
+MOVES.clear()
+NEWS[:] = [story("nvda", "NVIDIA wins contract worth $2 billion with US agency", DAY["at"] - timedelta(minutes=30))]
+scan.run(DAY["at"])
+assert len(sent) == 1 and "nvidia" in asked[0][3] and asked[0][4]("contract") > 0, (sent, asked)
+notify.hold_back = real_hold
+print("13 ok: the same event in other words")
+
+# 14. A moment without a network: the message waits for the next scan, once, and says when it is from.
+fresh()
+NEWS[:] = [story("amd", "AMD wins contract worth $3 billion with cloud provider", DAY["at"] - timedelta(minutes=30))]
+TELEGRAM_UP["on"] = False
+scan.run(DAY["at"])
+assert not sent and len(state()["unsent"]) >= 1 and any("AMD" in r["text"] for r in state()["unsent"]), state()["unsent"]
+scan.run(DAY["at"] + timedelta(minutes=5))                             # still down: nothing is added, nothing is lost
+kept = state()["unsent"]
+assert sum("AMD" in r["text"] for r in kept) == 1 and all(r["text"].count("⏳") <= 1 for r in kept), kept
+TELEGRAM_UP["on"] = True
+scan.run(DAY["at"] + timedelta(minutes=10))
+assert sum("AMD" in t for t in sent) == 1 and "⏳ מ-12:00" in "".join(sent) and state()["unsent"] == [], (sent, state()["unsent"])
+clear()
+scan.run(DAY["at"] + timedelta(minutes=15))
+assert not sent
+# what is a day old is dropped; in the quiet hours the rest joins the morning, and a price that was asked for goes out
+old_day = [{"at": "2026-12-14T08:00:00Z", "text": "🟢 ישן", "w": 4}]
+late = {"at": "2026-12-15T21:55:00Z", "w": 4}
+fresh(unsent=old_day + [dict(late, text="🟢 חוזה"), dict(late, text="🔔 אלביט עברה 900")], quiet="00:00-07:00")
+NEWS[:] = []
+scan.run(datetime(2026, 12, 15, 22, 5, tzinfo=UTC))                    # 00:05 in Israel
+assert sent and "🔔" in sent[0] and "חוזה" not in sent[0] and [r["text"] for r in state()["held"]] == ["🟢 חוזה"] and state()["unsent"] == [], (sent, state()["held"])
+clear()
+scan.run(datetime(2026, 12, 16, 5, 5, tzinfo=UTC))                     # 07:05
+assert "חוזה" in "".join(sent) and "ישן" not in "".join(sent)
+print("14 ok: nothing is lost when Telegram cannot be reached")
+
+# 15. One request is tried again when the network stumbles, a refusal is not, and the log never holds the address.
+import contextlib  # noqa: E402
+import io  # noqa: E402
+import requests  # noqa: E402
+
+
+class Answer:
+    def __init__(self, code):
+        self.status_code = code
+
+
+tries, real_post, real_waits = [], requests.post, scan.TG_WAITS
+scan.TG_WAITS = (0, 0)
+
+
+def answers(*seq):
+    seq = list(seq)
+    tries.clear()
+
+    def post(url, **k):
+        tries.append(url)
+        a = seq.pop(0)
+        if a is None:
+            raise requests.ConnectionError("cannot reach https://api.telegram.org/bot123:SECRET/sendMessage")
+        return Answer(a)
+    requests.post = post
+
+
+out = io.StringIO()
+with contextlib.redirect_stdout(out):
+    answers(None, 502, 200)
+    assert scan.tg_post("https://api.telegram.org/bot123:SECRET/sendMessage", {}).status_code == 200 and len(tries) == 3
+    answers(None, None, None)
+    assert scan.tg_post("https://api.telegram.org/bot123:SECRET/sendMessage", {}) is None and len(tries) == 3
+    answers(401)
+    assert scan.tg_post("u", {}).status_code == 401 and len(tries) == 1
+    answers(429, 200)
+    assert scan.tg_post("u", {}).status_code == 200
+assert "SECRET" not in out.getvalue() and "ConnectionError" in out.getvalue(), out.getvalue()
+requests.post, scan.TG_WAITS = real_post, real_waits
+print("15 ok: tried again, and the address stays out of the log")
 print("ALL OK")

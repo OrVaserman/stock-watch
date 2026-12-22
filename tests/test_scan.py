@@ -599,7 +599,7 @@ assert scan.rtl("Nscale מקפיאה\n+5%").split("\n")[1].startswith(scan.RLM),
 assert scan.esc("<b>&") == "&lt;b&gt;&amp;"
 sent.clear()
 blocks = [f"<b>התראה {i}</b>\n" + "טקסט " * 300 for i in range(5)]
-assert scan.send_all(blocks) and len(sent) > 1 and all(len(m) <= scan.TG_MAX for m in sent)
+assert scan.send_all(blocks) == [] and len(sent) > 1 and all(len(m) <= scan.TG_MAX for m in sent)
 assert all(m.count("<b>") == m.count("</b>") for m in sent), "an alert must never be split in the middle"
 print("telegram format checks passed")
 

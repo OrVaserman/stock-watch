@@ -919,13 +919,31 @@ def send_telegram(text):
     common = {"chat_id": chat, "disable_web_page_preview": "true"}
     if TG.get("silent"):                 # arrives without a sound
         common["disable_notification"] = "true"
-    r = requests.post(url, timeout=20, data=dict(common, text=text[:TG_MAX], parse_mode="HTML"))
-    if r.status_code == 400:
+    r = tg_post(url, dict(common, text=text[:TG_MAX], parse_mode="HTML"))
+    if r is not None and r.status_code == 400:
         plain = html.unescape(re.sub(r"<[^>]+>", "", text))
-        r = requests.post(url, timeout=20, data=dict(common, text=plain[:TG_MAX]))
-    if r.status_code != 200:
-        TG["status"] = f"send-error-{r.status_code}"
-    return r.status_code == 200
+        r = tg_post(url, dict(common, text=plain[:TG_MAX]))
+    if r is None or r.status_code != 200:
+        TG["status"] = f"send-error-{r.status_code if r is not None else 'network'}"
+    return r is not None and r.status_code == 200
+
+
+TG_WAITS = (2, 6)      # seconds before the second and the third try
+
+
+def tg_post(url, data):
+    """One request to Telegram, tried again when the network or Telegram itself stumbles: the answer, or None when it
+    could not be reached at all. A refusal (a wrong token, unreadable markup) is an answer and is not repeated."""
+    r = None
+    for wait in TG_WAITS + (0,):
+        try:
+            r = requests.post(url, timeout=20, data=data)
+            if r.status_code != 429 and r.status_code < 500:
+                return r
+        except requests.RequestException as exc:
+            print(f"[warn] telegram: {type(exc).__name__}")      # not its text: the address in it holds the token
+        time.sleep(wait)
+    return r
 
 
 TG_MAX = 4000          # Telegram's limit is 4096 characters a message
@@ -964,22 +982,33 @@ def say(text):
 
 
 def send_all(blocks):
-    """Each alert stays whole: blocks are packed into as few messages as fit, never cut in the middle."""
-    msgs, cur = [], ""
+    """Each alert stays whole: blocks are packed into as few messages as fit, never cut in the middle. Returns the
+    blocks that did not go out, for the next scan: until Dec 23 a moment without a network lost an alert for good."""
+    msgs, size = [], 0
     for b in blocks:
-        b = rtl(b.strip())
-        if len(b) > TG_MAX:
-            b = b[:TG_MAX - 1] + "…"
-        if cur and len(cur) + 2 + len(b) > TG_MAX:
-            msgs.append(cur)
-            cur = ""
-        cur = f"{cur}\n\n{b}" if cur else b
-    if cur:
-        msgs.append(cur)
-    ok = False
-    for m in msgs[:TG_MAX_MESSAGES]:
-        ok = bool(send_telegram(m)) or ok
-    return ok
+        text = rtl(b.strip())
+        if len(text) > TG_MAX:
+            text = text[:TG_MAX - 1] + "…"
+        if not msgs or size + 2 + len(text) > TG_MAX:
+            msgs.append([])
+            size = -2
+        msgs[-1].append((b, text))
+        size += 2 + len(text)
+    left = []
+    for i, m in enumerate(msgs):
+        if i >= TG_MAX_MESSAGES or not safe(send_telegram, "\n\n".join(text for _, text in m), default=False):
+            left += [b for b, _ in m]
+    return left
+
+
+UNSENT_KEEP, UNSENT_HOURS = 30, 24     # messages Telegram did not take, and for how long they are still worth sending
+
+
+def late_block(r):
+    """A message from an earlier scan that Telegram did not take then, with the hour it belongs to."""
+    if r.get("late"):
+        return r["text"]
+    return r["text"] + f"\n⏳ מ-{parse_iso(r['at']).astimezone(IL):%H:%M}. לא נשלחה בזמן בגלל תקלה בחיבור לטלגרם."
 
 
 def telegram_state():
@@ -1514,6 +1543,12 @@ def same_story(w1, w2):
     return common >= 2 and common / len(w1 | w2) >= 0.2
 
 
+def own_words(st):
+    """Every word a company is called by, in lower case: they say nothing about what a headline on it reports."""
+    names_ = [(st or {}).get("name") or "", (st or {}).get("nameEn") or ""] + list((st or {}).get("match") or [])
+    return {w for n in names_ for w in re.findall(r"[a-z0-9&]+", str(n).lower())}
+
+
 def story_words(e, stocks_by_id):
     """A headline's meaningful words, without the company's own names."""
     st = stocks_by_id.get(e["stockId"]) or {}
@@ -1654,7 +1689,9 @@ def refine_with_model(candidates, stocks_by_id, granted=None):
                      label=TYPE_LABELS[kind], weight=w, dir=0 if is_macro else d,
                      impact=impact_word(0 if is_macro else d), summary=clip(clean_he(item.get("why") or item.get("reason") or ""), 400),
                      type="macro" if is_macro else (kind if kind in ("analyst", "statement") else "news"))
-            e["important"] = e["relevant"] and e["quality"] >= 0.6 and (w >= 4 or (kind == "statement" and w >= 3))
+            # a leader's words ring from weight 3, when they announce something about this company; a view does not
+            heard = kind == "statement" and w >= 3 and item.get("kind") != "opinion" and item.get("subject") != 0
+            e["important"] = e["relevant"] and e["quality"] >= 0.6 and (w >= 4 or heard)
             he = clean_he(str(item.get("he") or "").strip())
             if he and HEB_RE.search(he):
                 e["titleHe"] = clip(he, 300)
@@ -4474,10 +4511,11 @@ def run(now=None):
     for e in new_events:
         if e["important"] and not stocks_by_id.get(e["stockId"], {}).get("muted") and e.get("story") not in told:
             by_story.setdefault(e.get("story") or e["id"], []).append(e)
+    weigh = notify.term_weights(x["title"] for x in events) if by_story else None
     for story, group in by_story.items():
         group.sort(key=lambda x: (-x.get("weight", 1), -x.get("quality", 0)))
         e = group[0]
-        held_back = notify.hold_back(e, told_log, now)
+        held_back = notify.hold_back(e, told_log, now, own_words(stocks_by_id.get(e["stockId"])), weigh)
         if held_back:                    # kept on the site and in the next summary, without an alert of its own
             for x in group:
                 x["noAlert"] = held_back
@@ -4503,7 +4541,7 @@ def run(now=None):
             lines.append(f"📊 בעבר: {pct(ex['avg'])} בממוצע ביום שאחרי ({ex['n']} מקרים, {ex['hit']}% בכיוון הצפוי)")
         src = f'🔗 <a href="{html.escape(e["url"])}">{esc(e.get("source") or "לכתבה")}</a>'
         if others:
-            src += f" · דווח גם ב-{len(others)} מקורות נוספים"
+            src += " · דווח גם במקור נוסף" if len(others) == 1 else f" · דווח גם ב-{len(others)} מקורות נוספים"
         if notify.age_line(e["at"], now):
             lines.append(notify.age_line(e["at"], now))
         lines.append(src)
@@ -4540,7 +4578,8 @@ def run(now=None):
     if first_run:
         parts_msg = [f"✅ <b>מעקב המניות הופעל</b>\n{len(stocks_out)} מניות במעקב. מעכשיו יגיעו לכאן התראות וסיכומים."]
     else:
-        parts_msg = (notify.night_blocks(night) if night else []) + alerts[:10]
+        morning = notify.night_blocks(night) if night else []
+        parts_msg = morning + alerts[:10]
         if len(alerts) > 10:     # the rest used to be dropped without a word, though each was marked as sent
             parts_msg.append(f"ועוד {len(alerts) - 10} התראות בסריקה הזאת, כולן באתר: {SITE_URL}")
         if hour_il in DIGEST_HOURS and state.get("lastDigest") != digest_key:
@@ -4554,13 +4593,25 @@ def run(now=None):
     message = "\n\n".join(parts_msg + summary) or None
     if hour_il in DIGEST_HOURS:
         state["lastDigest"] = digest_key
-    sent = bool(parts_msg) and (safe(send_all, parts_msg, default=False) or False)
+    # what Telegram did not take in earlier scans goes first; in the quiet hours it joins what waits for the morning
+    early = [r for r in state.get("unsent") or [] if now - parse_iso(r["at"]) < timedelta(hours=UNSENT_HOURS)]
+    if quiet:
+        held += [{"at": r["at"], "text": r["text"], "w": r.get("w", 4)} for r in early if not r["text"].startswith(notify.URGENT)]
+        held = held[-notify.HELD_KEEP:]
+        early = [r for r in early if r["text"].startswith(notify.URGENT)]
+    batch = [(late_block(r), dict(r, text=late_block(r), late=True)) for r in early] + \
+            [(b, {"at": iso(now), "text": b, "w": heavy.get(b, 4)}) for b in parts_msg]
+    left = send_all([b for b, _ in batch]) if batch else []
+    if night and morning[0] in left:       # the morning message did not go out: the next scan puts it together again
+        held, left = night, [b for b in left if b not in morning]
+    unsent = [r for b, r in batch if b in left][-UNSENT_KEEP:]
+    sent = len(left) < len(batch) - (len(morning) if night and held else 0)
     if summary:                  # a summary whose hour falls inside the quiet hours arrives without a sound
         TG["silent"] = True
-        sent = (safe(send_all, summary, default=False) or False) or sent
+        missed = send_all(summary)
+        unsent += [{"at": iso(now), "text": b, "w": 4} for b in missed]
+        sent = sent or len(missed) < len(summary)
         TG["silent"] = False
-    if night and not sent:       # Telegram did not take the morning message: it waits for the next scan
-        held = night
     if sent:
         state["lastAlert"] = iso(now)
     if not first_run and (alerts or (night and sent)):
@@ -4619,7 +4670,7 @@ def run(now=None):
                "toldStories": state.get("toldStories"), "paper": paper_state, "paperAvoid": avoid, "fx": fx,
                "bars": seen_bars, "judgeV": state.get("judgeV"), "memV": state.get("memV"), "alertV": 2,
                "waiting": state.get("waiting") or [],
-               "quiet": state.get("quiet"), "held": held, "toldLog": told_log, "sharp": sharp_log,
+               "quiet": state.get("quiet"), "held": held, "toldLog": told_log, "sharp": sharp_log, "unsent": unsent,
                "kpi": kpis, "research": state.get("research"), "study": state.get("study"), "dual": dual,
                "backfill": state.get("backfill"), "more": state.get("more")}
     # a refused key can only be fixed in GitHub's secrets, which a running job does not see: ask the loop
@@ -4635,7 +4686,7 @@ def run(now=None):
     result = dict(public, **private)
     # alerts: built by this scan, whether sent or held; held: waiting for the end of the quiet hours; night: released
     print(f"stocks={len(stocks_out)} new_events={len(new_events)} alerts={built} held={len(held)} night={len(night)} "
-          f"telegram_sent={sent} model_calls_today={BUDGET['used']}")
+          f"telegram_sent={sent} unsent={len(unsent)} model_calls_today={BUDGET['used']}")
     return result, message
 
 
