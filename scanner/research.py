@@ -47,6 +47,7 @@ HOURS_FUNDS = ["SPY", "QQQ"]                 # the market itself, before the ope
 FUTURES = ["ES=F", "NQ=F"]                   # trade nearly around the clock
 HOURS_PER_SCAN, HOURS_SECONDS = 4, 20
 HOURS_FROM = 4                               # Israel time: New York's evening session has ended by then
+HOURS_V = 2                                  # 2: the price of every hour, not only the last one; collected anew
 
 
 def load(path, default):
@@ -118,20 +119,29 @@ def fetch_hours(ticker, first):
 
 
 def outside_rows(bars):
-    """Hourly bars of a New York stock as {session: [last regular price, last evening price, last price before the open]}."""
+    """Hourly bars of a New York stock as {session: [last regular price, [the evening's last price in each hour from
+    16:00 to 19:00], [the morning's in each hour from 04:00 to 09:00, the last one up to the open]]}."""
     out, ny = {}, MARKET_CLOSE["us"][0]
     for t, p in bars:
         z = t.astimezone(ny)
         m = z.hour * 60 + z.minute
-        k = 0 if 570 <= m < 960 else 1 if 960 <= m < 1200 else 2 if 240 <= m < 570 else None
-        if k is not None and z.weekday() < 5:
-            out.setdefault(z.date().isoformat(), [None, None, None])[k] = round(p, 4)
+        if z.weekday() > 4 or not 240 <= m < 1200:
+            continue
+        row = out.setdefault(z.date().isoformat(), [None, [None] * 4, [None] * 6])
+        if 570 <= m < 960:
+            row[0] = round(p, 4)
+        elif m >= 960:
+            row[1][z.hour - 16] = round(p, 4)
+        else:
+            row[2][z.hour - 4] = round(p, 4)
     return out
 
 
 def refresh_hours(book, tickers, today, hour, fetch=fetch_hours):
     """Bring a few tickers' prices outside regular hours up to date, the never fetched first. A later fetch
     replaces the days it covers, so a day seen while it was still trading is put right the next morning."""
+    if book.get("v") != HOURS_V:
+        book.clear()
     todo = [(t, "s") for t, _ in tickers if "." not in t and "=" not in t and not t.startswith("^")] + \
            [(t, "s") for t in HOURS_FUNDS] + [(t, "f") for t in FUTURES]
     for part in ("s", "f"):
@@ -156,7 +166,7 @@ def refresh_hours(book, tickers, today, hour, fetch=fetch_hours):
         rec["asof"] = today                     # a failed one waits for tomorrow, like a daily bar
         book[part][t] = rec
         done += 1
-    book["v"] = 1
+    book["v"] = HOURS_V
     return done
 
 

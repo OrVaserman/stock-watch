@@ -125,8 +125,10 @@ def hours_checks(uni):
     at = lambda d, h, m=0: datetime(2026, 12, d, h, m, tzinfo=ny)
     day = [(at(21, 4), 99.0), (at(21, 9), 101.0), (at(21, 9, 30), 102.0), (at(21, 15, 30), 104.0), (at(21, 16), 105.0),
            (at(21, 19), 106.5), (at(22, 8), 107.0)]
-    assert research.outside_rows(day) == {"2026-12-21": [104.0, 106.5, 101.0], "2026-12-22": [None, None, 107.0]}
-    assert research.outside_rows([(datetime(2026, 12, 21, 20, 30, tzinfo=timezone.utc), 5.0)]) == {"2026-12-21": [5.0, None, None]}   # any clock
+    none = [None] * 4
+    whole = [104.0, [105.0, None, None, 106.5], [99.0, None, None, None, None, 101.0]]
+    assert research.outside_rows(day) == {"2026-12-21": whole, "2026-12-22": [None, none, [None, None, None, None, 107.0, None]]}
+    assert research.outside_rows([(datetime(2026, 12, 21, 20, 30, tzinfo=timezone.utc), 5.0)]) == {"2026-12-21": [5.0, none, [None] * 6]}   # any clock
     calls, down = [], {"NVDA"}
 
     def fetch(t, first):
@@ -134,7 +136,7 @@ def hours_checks(uni):
         if t in down:
             raise RuntimeError("feed down")
         return day
-    book = {}
+    book = {"v": 1, "s": {"AMD": {"asof": "2026-12-22", "x": {"2026-12-21": [104.0, 106.5, 101.0]}}}}     # the first form: collected anew
     n = research.refresh_hours(book, uni, "2026-12-22", 20, fetch)
     assert n == research.HOURS_PER_SCAN == len(calls) and all(f for _, f in calls), "the first time, whatever the hour, with the whole history"
     while research.refresh_hours(book, uni, "2026-12-22", 20, fetch):
@@ -142,7 +144,7 @@ def hours_checks(uni):
     got = [t for t, _ in calls]
     assert len(got) == len(set(got)) and {"AMD", "ESLT", "SPY", "ES=F", "ITA"} <= set(got), got
     assert not [t for t in got if t.endswith(".TA") or t.startswith("^") or t == "ILS=X"], got
-    assert book["s"]["AMD"]["x"]["2026-12-21"] == [104.0, 106.5, 101.0] and len(book["f"]["ES=F"]["x"]) == 6 and book["s"]["NVDA"]["x"] == {}
+    assert book["s"]["AMD"]["x"]["2026-12-21"] == whole and len(book["f"]["ES=F"]["x"]) == 6 and book["s"]["NVDA"]["x"] == {}
     calls.clear()
     assert research.refresh_hours(book, uni, "2026-12-23", 1, fetch) == 0, "New York's evening is not over yet"
     down.clear()
@@ -150,7 +152,7 @@ def hours_checks(uni):
     while research.refresh_hours(book, uni, "2026-12-23", 4, fetch):
         pass
     assert dict(calls)["AMD"] is False and dict(calls)["NVDA"] is True, "what failed is asked for whole again"
-    assert book["s"]["AMD"]["x"]["2026-12-22"][2] == 108.0 and book["s"]["AMD"]["x"]["2026-12-21"][0] == 104.0
+    assert book["s"]["AMD"]["x"]["2026-12-22"][2][4] == 108.0 and book["s"]["AMD"]["x"]["2026-12-21"][0] == 104.0
     research.refresh_hours(book, [("AMD", "watch")], "2026-12-23", 5, fetch)
     assert "LMT" not in book["s"] and {"AMD", "SPY", "QQQ"} == set(book["s"]), "a stock that left the list is dropped"
     # in a scan: only once the daily bars are in, and never both in one scan
