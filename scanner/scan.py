@@ -114,6 +114,9 @@ def classify_allowance(now=None):
     return min(cap, PACE_START + int(max(0, cap - PACE_START) * done / total))
 MIN_SAMPLES = 8           # forecasts of one signal type needed before its weight is adjusted
 RULE_BASES = ("base", "filing", "memory", "newyork", "outside")     # calls made by a measured rule, not by reading the news
+# The daily call from New York's trading outside regular hours (model.outside_study). Off until its live inputs have
+# been compared for a morning with the history it was graded on; the prices, the alerts and the reasons do not wait.
+OUT_LIVE = False
 PRICE_BASES = ("newyork", "outside")     # ... of these, from a price outside this market's hours: what the bot would have said without it is kept beside the call
 
 # Language model for reading headlines and writing the daily analysis. Any provider with an
@@ -3142,6 +3145,8 @@ def trim_lessons(lessons):
     LATE_SHOWN in all: on Dec 21 they were 59 of the 80 shown, 33 of them about one company."""
     out, seen = [], set()
     for x in lessons:
+        if 'החיפוש ""' in (x.get("fix") or ""):          # four written before Dec 22, when there was no search to name
+            x["fix"] = "הידיעה הגיעה ממקור שנקרא במלואו ולא מחיפוש, ולכן לא השתנה דבר בחיפוש."
         if x["id"].startswith("l-late-"):
             if (x.get("fix") or "").startswith("המקור הזה נסרק עכשיו"):        # written before Dec 22: nothing had changed
                 x["fix"] = "לא נמצא חיפוש חדש להוסיף. האיחור נרשם בלוח \"מנוע החיפוש\"."
@@ -3901,7 +3906,7 @@ def study_step(prev, res_info, stocks, today, hour):
     if not res_info or res_info.get("tickers", 0) < 0.9 * max(1, res_info.get("wanted", 1)):
         return None                                   # the bars are still being collected
     if (prev and (prev.get("trainedOn") == today or hour < STUDY_HOUR) and prev.get("tickers") == res_info.get("tickers")
-            and "filings" in prev and "dual" in prev and "outside" in prev):
+            and "filings" in prev and "dual" in prev and (prev.get("outside") is not None or not OUT_LIVE)):
         return None
     bars = research.load(research.BARS, None)
     if not bars:
@@ -3911,7 +3916,7 @@ def study_step(prev, res_info, stocks, today, hour):
         return None
     research.save(research.MODEL, m)
     filings = safe(fmodel.filing_study, bars, (research.load(research.ARCHIVE, {}) or {}).get("sec"))
-    early = safe(fmodel.outside_study, bars, research.load(research.HOURS, None))
+    early = safe(fmodel.outside_study, bars, research.load(research.HOURS, None)) if OUT_LIVE else None
     return {"filings": filings, "dual": safe(fmodel.dual_study, bars), "outside": early, "trainedOn": today, "tickers": res_info.get("tickers"), "stockDays": m["stockDays"], "stocks": m["stocks"],
             "firstBar": res_info.get("firstBar"), "grades": m["grades"],
             "promoted": sorted(k for k, f in m["fits"].items() if f["promote"])}
@@ -3961,7 +3966,7 @@ def run(now=None):
     conf_cap = model.get("confCap")
     earn_rule = earnings_rule(state.get("study"))
     file_rules = filing_rules(state.get("study"))
-    ny_rules, out_rules = dual_rules(state.get("study")), early_rules(state.get("study"))
+    ny_rules, out_rules = dual_rules(state.get("study")), early_rules(state.get("study")) if OUT_LIVE else {}
     trust_record = news_record(state.get("forecasts", []))
     trust = news_trust(state.get("forecasts", []))
     hist = []
@@ -4054,7 +4059,7 @@ def run(now=None):
     outs, out_log = dict(state.get("outside") or {}), dict(state.get("outsideLog") or {})
     ny_now, early_moves = outside.phase(now), []  # New York outside regular hours: prices, and sharp moves of this scan
     future = state.get("future") or {}            # the index future since New York closed: {"after": that day, "pc", "t"}
-    if full and ny_now != "day" and out_rules:
+    if full and ny_now != "day":
         got_f, day_f = safe(fetch_outside, fmodel.OUT_FUTURE), outside.last_session(now)
         moved = safe(outside.since_close, got_f, day_f, now) if got_f else None
         if moved is not None:
