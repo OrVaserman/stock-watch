@@ -317,8 +317,9 @@ def step(state, stocks, forecasts, quotes, fx, now, avoid=()):
             # The evidence account takes every direction the news named, also when habit made the official
             # call, so there is always a record of what trading the news would have earned.
             said = f.get("newsDir") if "newsDir" in f else (f["dir"] if f.get("basis") != "base" and f["dir"] != "flat" else None)
-            # Nor is a call from the New York price: its move is mostly gone at the opening price an order would get.
-            d = said if cfg.get("evidence") else (f["dir"] if f.get("basis") not in ("base", "newyork")
+            # Nor is a call from a price outside this market's hours: its move is mostly gone at the opening price an
+            # order would get.
+            d = said if cfg.get("evidence") else (f["dir"] if f.get("basis") not in ("base", "newyork", "outside")
                                                   and (f.get("confidence") or 0) >= cfg["min_conf"] else None)
             if d == "up":
                 want = 1

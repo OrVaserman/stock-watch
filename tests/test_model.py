@@ -1,7 +1,7 @@
 """Checks for the forecasting model and its grading. Run: python tests/test_model.py"""
 import os
 import sys
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import numpy as np
 
@@ -196,6 +196,63 @@ def test_dual():
     print("model: New York listing checks passed")
 
 
+def evenings(linked, n_days=420, n_stocks=14, seed=9):
+    """American stocks whose evening trading shows part of the next day (linked), or shows nothing of it, and an index
+    future whose night does the same for all of them."""
+    from zoneinfo import ZoneInfo
+    rng, ny = np.random.default_rng(seed), ZoneInfo("America/New_York")
+    days, d = [], date(2025, 1, 6)
+    while len(days) < n_days:
+        if d.weekday() < 5:
+            days.append(d)
+        d += timedelta(days=1)
+    names = [f"S{i}" for i in range(n_stocks)]
+    price, bars_, hours = {t: 100.0 for t in names}, {t: [] for t in names}, {t: {} for t in names}
+    night = rng.normal(0, 0.006, n_days + 1) * (rng.random(n_days + 1) < 0.5)      # the market's own news of each night
+    fut, level = {}, 20000.0
+    ev = {t: 0.0 for t in names}
+    for i, day in enumerate(days):
+        for t in names:
+            told = ev[t] + (night[i] if linked else 0.0)
+            price[t] *= np.exp(told + rng.normal(0, 0.012))
+            ev[t] = float(rng.normal(0, 0.03)) if rng.random() < 0.15 else float(rng.normal(0, 0.001))      # results, on some evenings
+            seen = ev[t] if linked else float(rng.normal(0, 0.01))
+            bars_[t].append((day.isoformat(), price[t]))
+            hours[t][day.isoformat()] = [round(price[t], 4), [None, None, None, round(price[t] * np.exp(seen), 4)], [None] * 6]
+        h16 = int(datetime(day.year, day.month, day.day, 16, tzinfo=ny).timestamp()) // 3600
+        fut[str(h16 - 1)] = level
+        level *= np.exp(night[i + 1])
+        nxt = days[i + 1] if i + 1 < n_days else day + timedelta(days=1)
+        fut[str(int(datetime(nxt.year, nxt.month, nxt.day, 2, tzinfo=ny).timestamp()) // 3600 - 1)] = level
+    book = {t: {"d": [x for x, _ in v], "c": [c for _, c in v], "o": [c for _, c in v], "role": "watch" if t in names[:5] else "peer"} for t, v in bars_.items()}
+    return {"t": book}, {"s": {t: {"x": x} for t, x in hours.items()}, "f": {"NQ=F": {"x": fut}}}
+
+
+def test_outside():
+    x = {"2026-12-18": [100.0, [101.0, None, 102.0, None], [None] * 6], "2026-12-20": [None, [None] * 4, [None] * 6, [None] * 5 + [None, 103.0, None]],
+         "2026-12-21": [None, [None] * 4, [None, 104.0, None, 105.0, None, 106.0], [None, 103.5, 109.0] + [None] * 5]}
+    ref, path = model.outside_path(x, sorted(x), "2026-12-18", "2026-12-21")
+    assert ref == 100.0 and path == {"night": 103.5, "5": 104.0, "6": 104.0, "7": 105.0, "8": 105.0, "9": 106.0}, path     # 02:00 on Monday, not 03:00
+    ref, path = model.outside_path(dict(x, **{"2026-12-20": [None, [None] * 4, [None] * 6]}), sorted(x), "2026-12-18", "2026-12-18")
+    assert path["night"] == 102.0
+    h = int(datetime(2026, 12, 21, 7, tzinfo=timezone.utc).timestamp()) // 3600          # 02:00 in New York, in winter
+    assert model.future_at({h - 1: 5.0, h: 6.0}, date(2026, 12, 21), 2) == 5.0 and model.future_at({h - 3: 4.0}, date(2026, 12, 21), 2) == 4.0
+    assert model.future_at({h: 6.0}, date(2026, 12, 21), 2) is None
+    st = model.outside_study(*evenings(True))["night"]
+    grades = {k: v for k, v in st.items() if k != "fit"}
+    assert st["on"] and st["usedHit"] > st["usedHabit"] + 5 and st["devLow"] > 0 and st["hitAll"] > st["habitAll"], grades
+    assert 0.6 < st["fit"]["beta"][0] < 1.1 and st["fit"]["beta"][1] > 0.4, st["fit"]["beta"]
+    assert abs(st["over"]) < 8 and set(model.outside_study(*evenings(True))) <= set(model.OUT_MOMENTS)
+    up, dn = model.outside_call(6.0, 0.5, 1.8, st), model.outside_call(-6.0, -0.5, 1.8, st)
+    assert up["call"] == "up" and dn["call"] == "down" and up["rate"] > 60 and model.outside_call(0.05, 0.0, 1.8, st) is None, (up, dn)
+    assert model.outside_call(60.0, 0.0, 1.8, st)["mu"] == round(4 * st["fit"]["beta"][0], 2) and model.outside_call(6.0, 0.0, 1.8, {}) is None
+    off = model.outside_study(*evenings(False)).get("night") or {"on": False}
+    assert not off["on"], {k: v for k, v in off.items() if k != "fit"}
+    assert model.outside_study({"t": {}}, None) == {}
+    print("model: outside-hours checks passed")
+
+
 if __name__ == "__main__":
     test_filings()
     test_dual()
+    test_outside()

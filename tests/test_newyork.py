@@ -31,6 +31,7 @@ scan.reddit_posts = lambda terms: None
 scan.ask_model = lambda *a, **k: None
 scan.research.BARS, scan.research.ARCHIVE, scan.research.MODEL = tmp / "bars.json", tmp / "archive.json", tmp / "model.json"
 scan.research.HOURS, scan.research.fetch_hours = tmp / "hours.json", lambda ticker, first: []
+scan.fetch_outside = lambda ticker: []
 scan.research.fetch_daily = lambda ticker: None
 IL, NY = ZoneInfo("Asia/Jerusalem"), ZoneInfo("America/New_York")
 HOME_LAST, AWAY_LAST = {"d": date(2026, 12, 14)}, {"d": date(2026, 12, 14)}
@@ -151,7 +152,7 @@ def orders(basis):
     return [k for k in st["orders"] if k.endswith("|buy") and not k.startswith("hold")]
 
 
-assert orders("news") and not orders("newyork") and not orders("base"), (orders("news"), orders("newyork"))
+assert orders("news") and not orders("newyork") and not orders("outside") and not orders("base"), (orders("news"), orders("newyork"))
 print("5 ok: a forecast, not a trade")
 
 # 6. The morning's call stands while its session trades, and a call from two sessions ago does not.
