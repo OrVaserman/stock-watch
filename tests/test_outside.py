@@ -35,8 +35,8 @@ assert outside.latest(week[:1], "2026-12-21", 100.0, at(21, 17)) is None and out
 assert outside.latest([(at(21, 17), 300.0)], "2026-12-21", 100.0, at(21, 18)) is None, "a bad print"
 assert outside.last_regular(week, "2026-12-21") == 100.0 and outside.last_regular(week, "2026-12-22") is None
 word = scan.notify.outside_word
-assert word(None, -5.57, 6.0) == "new" and word(None, -4.7, 6.0) == "" and word(None, 2.4, 0.5) == "" and word(None, 2.6, None) == "new"
-assert word(-5.6, -9.0, 6.0) == "" and word(-5.6, -10.5, 6.0) == "more" and word(-5.6, 5.0, 6.0) == "turned" and word(None, 8.1, 20.0) == "new"
+assert word(None, -6.1, 6.0) == "new" and word(None, -5.6, 6.0) == "" and word(None, 2.4, 0.5) == "" and word(None, 2.6, None) == "new"
+assert word(-6.1, -9.0, 6.0) == "" and word(-6.1, -12.2, 6.0) == "more" and word(-6.1, 6.1, 6.0) == "turned" and word(None, 8.1, 20.0) == "new"
 # the day a price belongs to, the graded moment it is, and the index future since the close
 assert [outside.last_session(t) for t in (at(22, 2), at(22, 12), at(22, 16, 5), at(24, 13, 5), at(25, 12), at(27, 22), at(28, 8))] == \
     ["2026-12-21", "2026-12-21", "2026-12-22", "2026-12-24", "2026-12-24", "2026-12-24", "2026-12-24"]
@@ -134,7 +134,7 @@ assert "חריגה" not in b and "יום מסחר רגיל שלם" in b, b
 a = stock("amd")
 assert a["outside"]["k"] == "pre" and a["outside"]["pc"] == -5.6 and a["price"] == 100.0 and a["changePct"] == 0.0 and "intraday" not in a, a
 assert stock("ktos")["outside"]["pc"] == -9.0, "one odd trade is shown, and not alerted"
-assert not state()["unexplained"] and "amd" not in state()["sharp"] and set(asked) - {"SPY"} == {s["ticker"] for s in us}, asked
+assert not state()["unexplained"] and "amd" not in state()["sharp"] and set(asked) - {"SPY", "NQ=F"} == {s["ticker"] for s in us}, asked
 assert all("outside" not in s for s in public()["stocks"] if s["id"] in ("poli", "eslt", "elal"))
 print("2 ok: one alert before the open, apart from the regular prices")
 
@@ -182,7 +182,7 @@ assert not sent and len(state()["held"]) == 1 and "אחרי הנעילה בני�
 wide(datetime(2026, 12, 23, 2, 0, tzinfo=timezone.utc))               # 21:00 in New York
 asked.clear()
 wide(datetime(2026, 12, 23, 3, 0, tzinfo=timezone.utc))
-assert not asked and stock("nvda")["outside"]["k"] == "post" and stock("nvda")["outside"]["pc"] == 6.4, asked
+assert set(asked) <= {"NQ=F"} and stock("nvda")["outside"]["k"] == "post" and stock("nvda")["outside"]["pc"] == 6.4, asked
 wide(datetime(2026, 12, 23, 5, 5, tzinfo=timezone.utc))               # 07:05 in Israel: one message
 assert len(sent) == 1 and sent[0].count("⚡") == 1 and "אחרי הנעילה" in sent[0], sent
 sent.clear()
@@ -229,6 +229,12 @@ def book(ticker):                       # the index future: 100 at the close of 
 
 scan.fetch_outside = book
 nine = datetime(2026, 12, 23, 7, 1, tzinfo=timezone.utc)              # 09:01 in Israel, 02:01 in New York
+fresh(study={"outside": {"night": REC, "7": dict(REC, usedHit=64.0)}, "dual": {}, "trainedOn": "2026-12-23"})
+assert scan.OUT_LIVE is False
+wide(nine)                                                            # switched off: the price is shown, the habit makes the call
+assert stock("nvda")["outside"]["pc"] == -4.2 and all(s["forecast"]["basis"] == "base" for s in public()["stocks"] if "forecast" in s)
+assert state()["future"]["pc"] == -1.0, "the future is followed already, to be compared with the history"
+scan.OUT_LIVE = True
 fresh(study={"outside": {"night": REC, "7": dict(REC, usedHit=64.0)}, "dual": {}, "trainedOn": "2026-12-23"})
 wide(nine)
 f = stock("nvda")["forecast"]

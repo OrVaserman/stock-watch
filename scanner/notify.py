@@ -280,10 +280,12 @@ def grew(last, change, swing, step=None):
     return "more" if abs(change) - abs(last) >= (step or sharp_step(swing)) else ""
 
 
-# Outside regular hours the line is lower: by the open a stock has usually made three quarters of a usual day's move,
-# not all of it. Measured on two years of hourly prices (AMD, Kratos, AeroVironment; 1,484 mornings, Dec 22): a move
-# of 0.8 of a usual day was there on one morning in eight, and nine such days in ten ended the same way.
-OUTSIDE_SWINGS = 0.8
+# Outside regular hours the line is lower: a stock has not had its whole day yet. Measured on two years of hourly
+# prices, at the hour the alert would really have fired (2,900 days of six stocks, Dec 23). At one usual day: 3.5 such
+# alerts a week, of which one is new (the others only come earlier than the regular alert would). Before the open, 91%
+# of 257 such moves were still at least half there in the opening price, and none had turned; after the close, 60% of
+# 92, and 20% had turned. At 0.8 of a usual day two alerts a week would be new ones.
+OUTSIDE_SWINGS = 1.0
 OUTSIDE_WORDS_MAX = 2            # alerts on one move outside regular hours, at most
 OUTSIDE_HE = {"pre": "לפני הפתיחה בניו יורק", "post": "אחרי הנעילה בניו יורק"}
 
@@ -347,6 +349,6 @@ def sharp_block(name, change, swing, today, how="", last=None, peers=(), index=N
     lines.append(f"💡 סיבה אפשרית{f' ({_esc(about)})' if about else ''}: {_esc(why)}" if why else
                  "❓ עוד לא נמצאה סיבה בחדשות." if outside else "❓ לא נמצאה סיבה בחדשות. ממשיך לחפש בסריקות הבאות.")
     if outside and how not in ("more", "turned"):
-        lines.append("🕐 המסחר עכשיו דליל, אבל הפתיחה בדרך כלל קרובה למחיר הזה." if outside == "pre" else
-                     "🕐 המסחר אחרי הנעילה דליל, ועד הפתיחה זה עוד יכול להשתנות.")
+        lines.append("🕐 המסחר עכשיו דליל. ב-9 מתוך 10 פעמים כאלה לפחות חצי מהתנועה נשארה בפתיחה." if outside == "pre" else
+                     "🕐 המסחר אחרי הנעילה דליל. רק ב-6 מתוך 10 פעמים כאלה לפחות חצי מהתנועה נשארה בפתיחה שאחריה.")
     return "\n".join(lines)

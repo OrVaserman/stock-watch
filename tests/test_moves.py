@@ -208,6 +208,7 @@ assert sum(x["id"].startswith("l-late-") for x in shown) <= scan.LATE_SHOWN
 assert all(x in shown for x in other) and len(shown) <= 80
 keys = [(x["stockId"], x["at"][:10]) for x in shown if x["id"].startswith("l-late-")]
 assert len(keys) == len(set(keys)), keys
+assert '""' not in scan.trim_lessons([{"id": "l-k", "at": "2026-12-17T10:00:00Z", "title": "t", "fix": 'החיפוש "" נוסף לסריקה הקבועה של המניה.'}])[0]["fix"]
 print("6 ok: at most a few late-find lessons shown, one a stock a day")
 
 # 7. The weekly summary names as fallers only stocks that fell, and the search table drops silent sources.
