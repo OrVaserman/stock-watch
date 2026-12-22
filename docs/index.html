@@ -6,6 +6,7 @@
 <title>מעקב מניות</title>
 <link rel="manifest" href="manifest.json">
 <link rel="apple-touch-icon" href="icon-192.png">
+<link rel="icon" type="image/png" href="icon-192.png">
 <meta name="theme-color" content="#0e1a30">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Heebo:wght@400;500;700;800&display=swap">
 <style>
@@ -286,6 +287,8 @@ svg.spark{width:96px;height:30px;flex:none}
 .ptab.fil td:first-child{min-width:118px}
 .ptab.fil td.n .mute{font-size:12px}
 .ptab tr[role="button"]{cursor:pointer}
+@media (max-width:560px){.ptab{font-size:13.5px}.ptab th{white-space:normal;font-size:12px;padding:4px 3px}.ptab td{padding:8px 3px}
+  .ptab td.n .mute{white-space:normal}.ptab.fil td:first-child{min-width:0}}
 .legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:13px;color:var(--mute)}
 .legend i{display:inline-block;width:14px;height:3px;border-radius:2px;margin-inline-end:5px;vertical-align:middle}
 svg.mchart{width:100%;height:150px;display:block}
@@ -396,6 +399,7 @@ form.add input{flex:1 1 180px;min-width:0;padding:11px 14px;border:1px solid var
 .pts{margin:0;padding-inline-start:20px;display:flex;flex-direction:column;gap:8px;max-width:64ch;line-height:1.55}
 .lbl{margin:4px 0 0;font-size:14px;font-weight:700}
 .more{align-self:flex-start;border:0;background:transparent;color:var(--accent);font-weight:500;padding:6px 0;min-height:36px}
+.more.wide{align-self:stretch;border:1px solid var(--line);background:var(--card);border-radius:14px;padding:12px;min-height:48px;text-align:center}
 .info{background:var(--card2);border:1px solid var(--line);border-radius:12px;padding:12px 14px;font-size:14.5px;color:var(--mute);line-height:1.55}
 .info p{margin:0;max-width:70ch}
 .kv{display:flex;flex-wrap:wrap;gap:6px}
@@ -622,7 +626,7 @@ function stockCard(s){var f=s.forecast,d=f&&f.dir?dirOf(f.dir):"flat",b=el("butt
   var bd=el("div","badges"),F=s.fund||{},V=s.volume;
   if(V&&isNum(V.ratio)&&V.ratio>=1.8)bd.appendChild(el("span","pill warn","מחזור חריג: פי "+V.ratio.toFixed(1)+" מהרגיל"));
   var de=F.earnings?daysTo(F.earnings):null;if(de!==null&&de>=0&&de<=14)bd.appendChild(el("span","pill","דוחות "+inDays(de)));
-  if(isNum(F.target)&&isNum(s.price)&&s.price>0){var up=(F.target/s.price-1)*100;if(Math.abs(up)>=15)bd.appendChild(el("span","pill "+(up>0?"up":"down"),"יעד אנליסטים "+(up>0?"+":"")+Math.round(up)+"%"))}
+  if(isNum(F.target)&&isNum(s.price)&&s.price>0){var up=(F.target/s.price-1)*100;if(Math.abs(up)>=15)bd.appendChild(el("span","pill "+(up>0?"up":"down"),"יעד אנליסטים \u2066"+(up>0?"+":"")+Math.round(up)+"%\u2069"))}
   if(s.muted)bd.appendChild(el("span","pill","🔕 התראות מושתקות"));
   if(Array.isArray(s.alerts)&&s.alerts.length)bd.appendChild(el("span","pill","🔔 "+s.alerts.map(function(a){return (a.side==="above"?"מעל ":"מתחת ל-")+a.price}).join(", ")));
   if(bd.firstChild)b.appendChild(bd);
@@ -662,13 +666,17 @@ function renderStocks(){var box=clear($("stockList")),q=S.q.trim().toLowerCase()
 function renderTypes(){var box=clear($("types"));
   [["all","הכול"],["important","חשובים"],["high","משמעות גבוהה"],["pos","חיוביים"],["neg","שליליים"]].concat(Object.keys(TYPE).map(function(k){return [k,TYPE[k]]})).forEach(function(t){
     var b=el("button","chip",t[1]);b.type="button";b.setAttribute("aria-pressed",String(S.type===t[0]));
-    b.addEventListener("click",function(){S.type=t[0];renderTypes();renderFeed()});box.appendChild(b)})}
+    b.addEventListener("click",function(){S.type=t[0];S.feedMax=30;renderTypes();renderFeed()});box.appendChild(b)})}
 function renderFeed(){var box=clear($("feedList")),last="";
   var list=S.updates.filter(function(u){if(!liveUpdate(u))return false;
     var w=isNum(u.weight)?u.weight:1;
     return S.type==="all"||(S.type==="important"?!!u.important:S.type==="high"?w>=3:S.type==="pos"?dirOf(u.impact)==="up":S.type==="neg"?dirOf(u.impact)==="down":u.type===S.type)}).slice(0,150);
   if(!list.length){box.appendChild(el("div","empty",S.loaded?"אין עדכונים להצגה בסינון הזה.":"טוען עדכונים…"));return}
-  stories(list).forEach(function(g){var d=fmtDay(g.at);if(d&&d!==last){last=d;box.appendChild(el("div","day",d))}box.appendChild(updCard(g.main,true,g.more))})}
+  /* thirty stories at a time: the whole list was about 150 cards, 25,000 pixels on a phone, rebuilt on every refresh */
+  var G=stories(list),show=S.feedMax||30;
+  G.slice(0,show).forEach(function(g){var d=fmtDay(g.at);if(d&&d!==last){last=d;box.appendChild(el("div","day",d))}box.appendChild(updCard(g.main,true,g.more))});
+  if(G.length>show){var mb=el("button","more wide","הצגת "+Math.min(30,G.length-show)+" עדכונים נוספים (נשארו "+(G.length-show)+")");mb.type="button";
+    mb.addEventListener("click",function(){var y=window.scrollY;S.feedMax=show+30;renderFeed();window.scrollTo(0,y)});box.appendChild(mb)}}
 
 /* ---------- detail sheet ---------- */
 function paintHead(s){var r=S.headPrice;if(!r)return;clear(r);var v=px(s);
@@ -807,7 +815,7 @@ function renderDetailInner(){var box=clear($("detail")),s=stock(S.sel);
     if(isNum(F.target)){var t=fmtPrice({price:F.target,currency:s.currency});if(isNum(s.price)&&s.price>0)t+=" ("+(F.target>=s.price?"+":"")+Math.round((F.target/s.price-1)*100)+"% מהמחיר)";
       kv("יעד ממוצע של אנליסטים",t+(isNum(F.analysts)?", "+F.analysts+" אנליסטים":"")+(REC[F.rec]?" · המלצה: "+REC[F.rec]:""))}
     if(F.earnings){var dd2=daysTo(F.earnings);kv("דוחות הבאים",fmtDay(F.earnings+"T12:00:00Z")+(dd2!==null&&dd2>=0?" ("+inDays(dd2)+")":"")+(isNum(F.epsEst)?" · צפי רווח למניה "+fmtNum(F.epsEst,2):"")+(isNum(F.revEst)?" · צפי הכנסות "+bigNum(F.revEst):""))}
-    var EN=s.earningsNote;if(EN&&EN.kind==="post"&&isNum(EN.move))kv("אחרי הדוחות האחרונים",(EN.move>0?"+":"")+EN.move.toFixed(1)+"% מאז הסגירה שלפני הדוחות");
+    var EN=s.earningsNote;if(EN&&EN.kind==="post"&&isNum(EN.move))kv("אחרי הדוחות האחרונים","\u2066"+(EN.move>0?"+":"")+EN.move.toFixed(1)+"%\u2069 מאז הסגירה שלפני הדוחות");
     if(EN&&EN.kind==="pre"&&EN.text)kv("לקראת הדוחות",EN.text);
     if(isNum(F.beta))kv("תנודתיות מול השוק (בטא)",fmtNum(F.beta,2)+(F.beta>1.3?", תנודתית מהשוק":F.beta<0.7?", יציבה מהשוק":""));
     if(F.industry||F.sector)kv("תחום",[F.sector,F.industry].filter(Boolean).join(" · "));
@@ -817,7 +825,7 @@ function renderDetailInner(){var box=clear($("detail")),s=stock(S.sel);
       var lab=el("div","r52l");add(lab,el("span","num",fmtPrice({price:F.lo52,currency:s.currency})),el("span","num",fmtPrice({price:F.hi52,currency:s.currency})));w.appendChild(lab);kp.appendChild(w)}
     kp.appendChild(el("p","sub","לפי Yahoo Finance, מתעדכן פעם ביום."));side.insertBefore(kp,side.firstChild)}
   var ML=S.lessons.filter(function(x){return x.stockId===s.id}).slice(0,4);
-  if(ML.length){var lp=panel("מה הבוט למד על המניה הזאת");ML.forEach(function(x){var d=el("div","lesson");d.appendChild(el("b",null,x.title||""));if(x.fix){var f2=el("span","c-up","מה השתנה: ");f2.appendChild(document.createTextNode(x.fix));d.appendChild(f2)}d.appendChild(el("span","note",fmtDay(x.at)));lp.appendChild(d)});side.appendChild(lp)}
+  if(ML.length){var lp=panel("מה הבוט למד על המניה הזאת");ML.forEach(function(x){var d=el("div","lesson");d.appendChild(el("b",null,bdi(x.title||"")));if(x.fix){var f2=el("span","c-up","מה השתנה: ");f2.appendChild(document.createTextNode(bdi(x.fix)));d.appendChild(f2)}d.appendChild(el("span","note",fmtDay(x.at)));lp.appendChild(d)});side.appendChild(lp)}
   var RS=S.reactions&&S.reactions.byStock&&S.reactions.byStock[s.id];
   if(RS){var rk=Object.keys(RS).filter(function(k){return RS[k]&&RS[k].n>=2}).sort(function(a,b){return RS[b].n-RS[a].n});
     if(rk.length){var rp=panel("איך המניה הגיבה לחדשות");rp.appendChild(el("p","sub","כמה המניה זזה בכיוון שהידיעה צפתה, ביום המסחר שאחרי ובניכוי תנועת המדד. נמדד אוטומטית ומשפיע על משקל הידיעות בתחזית."));
@@ -921,7 +929,7 @@ function renderLearn(){renderKpi();renderStudy();setTimeout(renderJump,0);var R=
   var SP=clear($("searchPanel")),SR=S.search;SP.hidden=!SR;
   if(SR){SP.appendChild(el("h3",null,"מנוע החיפוש"));var EN={google:"Google News",bing:"Bing News",yahoo:"Yahoo Finance",globes:"גלובס שוק ההון (כל הכתבות)",prnewswire:"הודעות לעיתונות (PR Newswire)",finnhub:"Finnhub",x:"X (טוויטר)"},E=SR.engines||{};
     SP.appendChild(el("p","note","בכל סריקה נשאלים כמה מנועים במקביל. \"חדשות\" הן כותרות רלוונטיות שאף מנוע אחר לא הביא קודם. השבוע האחרון:"));
-    Object.keys(E).forEach(function(k){var e=E[k],row=el("div","fh");add(row,el("span",null,EN[k]||k),el("span","num mute",(e.items||0)+" כותרות נבדקו"),el("span","num",(e.new||0)+" חדשות"));SP.appendChild(row)});
+    Object.keys(E).forEach(function(k){var e=E[k],row=el("div","fh");add(row,el("span",null,EN[k]||k),el("span","num mute",(e.items||0).toLocaleString("en-US")+" כותרות נבדקו"),el("span","num",(e.new||0).toLocaleString("en-US")+" חדשות"));SP.appendChild(row)});
     if(isNum(SR.lagMedian))SP.appendChild(el("p",null,"זמן גילוי חציוני: "+fmtNum(SR.lagMedian,1)+" שעות מהפרסום"+(isNum(SR.lagImportant)?", ובידיעות חשובות "+fmtNum(SR.lagImportant,1)+" שעות":"")+" ("+SR.lagN+" ידיעות)."));
     SP.appendChild(el("p","note",(SR.aiQueries||0)+" חיפושים ו-"+(SR.aiAliases||0)+" שמות נוספים (מוצרים, חברות בנות, מנהלים) הוצעו על ידי Gemini ונסרקים. "+(SR.promoted||0)+" חיפושים קודמו לסריקה הקבועה אחרי שתפסו ידיעה שהתפספסה. חיפוש שלא מוצא כלום 30 פעמים רץ לעיתים רחוקות יותר."))}
   var ls=clear($("lessons")),LF=S.lf||"all",CAT_L={miss:"החטאה",search:"חיפוש",weights:"משקלים",tuning:"כוונון",trading:"מסחר דמה",fix:"תיקון",reaction:"תגובת שוק",calibration:"ביטחון"};
@@ -929,9 +937,9 @@ function renderLearn(){renderKpi();renderStudy();setTimeout(renderJump,0);var R=
   var fl=el("div","chips");[["all","הכול"],["sig","משמעותיים"],["miss","החטאות"],["search","חיפוש"]].forEach(function(c){var b=el("button","chip",c[1]);b.type="button";b.setAttribute("aria-pressed",String(LF===c[0]));b.addEventListener("click",function(){S.lf=c[0];renderLearn()});fl.appendChild(b)});ls.appendChild(fl);
   var LL=S.lessons.filter(function(x){return LF==="all"||(LF==="sig"?(x.sig||1)>=2:x.cat===LF)});
   if(!LL.length)ls.appendChild(el("p","mute",S.lessons.length?"אין לקחים בסינון הזה.":"עוד לא נרשמו לקחים."));
-  LL.slice(0,40).forEach(function(x){var d=el("div","lesson"),hd=el("div","lh");hd.appendChild(el("b",null,x.title||""));
+  LL.slice(0,40).forEach(function(x){var d=el("div","lesson"),hd=el("div","lh");hd.appendChild(el("b",null,bdi(x.title||"")));
     if(x.sig>=2)hd.appendChild(el("span","sig s"+x.sig,x.sig>=3?"משמעות גבוהה":"משמעותי"));if(CAT_L[x.cat])hd.appendChild(el("span","sig",CAT_L[x.cat]));d.appendChild(hd);
-    if(x.what)d.appendChild(el("span",null,x.what));if(x.fix){var f=el("span","c-up","מה השתנה: ");f.appendChild(document.createTextNode(x.fix));d.appendChild(f)}
+    if(x.what)d.appendChild(el("span",null,bdi(x.what)));if(x.fix){var f=el("span","c-up","מה השתנה: ");f.appendChild(document.createTextNode(bdi(x.fix)));d.appendChild(f)}
     var m=[x.auto?"הופק אוטומטית":"",stockName(x.stockId),fmtDay(x.at)].filter(Boolean).join(" · ");if(m)d.appendChild(el("span","note",m));ls.appendChild(d)})}
 
 /* ---------- manage ---------- */
@@ -1024,6 +1032,9 @@ function dec(r){var d=(r.hit||0)+(r.opp||0);return d||r.n||1}
 function kbox(v,lbl,cls){var d=el("div");add(d,el("b","num "+(cls||""),v),el("span",null,lbl));return d}
 function ils(v,signed){if(!isNum(v))return "";var a=Math.abs(v),r=a>=100?Math.round(a):Math.round(a*100)/100;return "\u2066"+(v<0&&r?"-":signed&&v>0&&r?"+":"")+"₪"+r.toLocaleString("en-US",{maximumFractionDigits:2})+"\u2069"}
 function fpi(v){return "\u2066"+fmtPct(v)+"\u2069"}
+function sgn(v){return "\u2066"+(v>0?"+":"")+v+"\u2069"}
+/* text written by the scanner: a signed number keeps its sign on the left ("ב-5%" is a Hebrew prefix, not a sign, and stays) */
+function bdi(t){return String(t==null?"":t).replace(/(^|[^\u0590-\u05ff\w.\u2066])([+\-\u2212]\d[\d.,]*%?)/g,"$1\u2066$2\u2069")}
 function cpx(cur,v){return "\u2066"+(cur==="USD"?"$":"₪")+fmtNum(v)+"\u2069"}
 function tone(v){return v>0?"c-up":v<0?"c-down":""}
 function money(v,signed,cls){return el("span","num "+(cls!=null?cls:signed?tone(v):""),ils(v,signed))}
@@ -1039,7 +1050,7 @@ function renderKpi(){var K=S.kpi||[],kp=clear($("kpiPanel")),last=K[K.length-1];
   if(isNum(last.strongHit))add(g,kbox(last.strongHit+"%","תחזיות חזקות ("+last.strongN+")",last.strongHit>=60?"c-up":""),kbox("63%","תחזיות חזקות בחמש שנים של המניות במעקב"));
   kp.appendChild(g);
   var e=last.edge,gl=el("p","goal");gl.appendChild(el("b",null,e>0?"הבוט מעל הכלל הנאיבי ב-"+e+" נקודות. ":e<0?"הבוט מתחת לכלל הנאיבי ב-"+(-e)+" נקודות. ":"הבוט שווה לכלל הנאיבי. "));
-  if(isNum(last.edgeLow)&&isNum(last.edgeHigh))gl.appendChild(document.createTextNode(last.edgeLow<=0&&last.edgeHigh>=0?"על מספר הימים הזה אי אפשר עוד לדעת אם יש יתרון: הפער האמיתי יכול להיות בין "+last.edgeLow+" ל-"+last.edgeHigh+" נקודות. ":"הפער האמיתי כנראה בין "+last.edgeLow+" ל-"+last.edgeHigh+" נקודות (טווח של 90%, לפי דגימה חוזרת של ימי מסחר שלמים). "));
+  if(isNum(last.edgeLow)&&isNum(last.edgeHigh))gl.appendChild(document.createTextNode(last.edgeLow<=0&&last.edgeHigh>=0?"על מספר הימים הזה אי אפשר עוד לדעת אם יש יתרון: הפער האמיתי יכול להיות בכל מקום בטווח "+sgn(last.edgeLow)+" עד "+sgn(last.edgeHigh)+" נקודות. ":"הפער האמיתי כנראה בטווח "+sgn(last.edgeLow)+" עד "+sgn(last.edgeHigh)+" נקודות (טווח של 90%, לפי דגימה חוזרת של ימי מסחר שלמים). "));
   gl.appendChild(document.createTextNode("הכללים הנאיביים לא קוראים חדשות בכלל: \"תמיד עלייה\" ("+last.baseUp+"%), \"תמיד ללא כיוון\" ("+last.baseFlat+"%)"+(isNum(last.baseMom)?" ו\"חזרה על אתמול\" ("+last.baseMom+"%)":"")+". שיפור אמיתי הוא לעבור אותם, והמבחן החשוב הוא השורה השנייה: האם קריאת החדשות מוסיפה משהו. הכלל הנאיבי \"הטוב ביותר\" נבחר בדיעבד, ובשבוע של עליות \"תמיד עלייה\" נראה חזק: בחמש שנים של המניות במעקב הוא פגע ב-44% מהימים, וההרגל ב-50%."));kp.appendChild(gl);
   var KS=K.filter(function(k){return k.n});if(KS.length>=2){var ser=[{name:"הבוט",col:"var(--accent)",pts:KS.map(function(k){return k.hit})},{name:"תמיד עלייה",col:"var(--up)",dash:"5 4",w:1.6,pts:KS.map(function(k){return k.baseUp})},{name:"תמיד ללא כיוון",col:"var(--mute)",dash:"2 4",w:1.6,pts:KS.map(function(k){return k.baseFlat})}];
     kp.appendChild(mchart(ser,{f:function(v){return v+"%"}}));kp.appendChild(legend(ser))}
@@ -1092,7 +1103,7 @@ function renderPaper(){var P=S.paper,root=clear($("paperRoot"));
   var p4=el("div","panel"),T=(P.recent||[]).filter(function(t){return t.strategy===sel});p4.appendChild(el("h3",null,"עסקאות שנסגרו"));
   if(!T.length)p4.appendChild(el("p","note",sel==="hold"?"החשבון הזה קונה פעם אחת ולא מוכר.":"עוד לא נסגרה עסקה בחשבון הזה. עסקה נסגרת כשהתחזית על המניה משתנה, או בעצירת הפסד של 6%."));
   T.forEach(function(t,i){var r=el("div","lrow"+(i?"":" first")),h=el("span","t",t.name);if(t.side==="short")h.appendChild(el("span","tag","בחסר"));var pn=isNum(t.pnlIls)?t.pnlIls:t.net_bank*t.valueIls/100;
-    add(r,h,el("span","v num "+tone(pn),ils(pn,true)+" ("+fmtPct(t.net_bank)+")"));var w=el("div","w");add(w,el("span",null,shortDay(t.entryAt)+" עד "+shortDay(t.exitAt)),el("span",null,"נכנס ב-"+ils(t.valueIls)+(isNum(t.exitIls)?", יצא ב-"+ils(t.exitIls):"")),isNum(t.feesIls)?el("span",null,"עמלות "+ils(t.feesIls)):null,t.why?el("span",null,t.why):null);r.appendChild(w);p4.appendChild(r)});root.appendChild(p4);
+    add(r,h,el("span","v num "+tone(pn),ils(pn,true)+" ("+fmtPct(t.net_bank)+")"));var w=el("div","w");add(w,el("span",null,shortDay(t.entryAt)+" עד "+shortDay(t.exitAt)),el("span",null,"נכנס ב-"+ils(t.valueIls)+(isNum(t.exitIls)?", יצא ב-"+ils(t.exitIls):"")),isNum(t.feesIls)?el("span",null,"עמלות "+ils(t.feesIls)):null,t.why?el("span",null,String(t.why).replace("ב--","של ")):null);r.appendChild(w);p4.appendChild(r)});root.appendChild(p4);
 
   /* 5. all accounts side by side */
   var p5=el("div","panel"),tb=el("table","ptab"),hr=el("tr");p5.appendChild(el("h3",null,"השוואה בין האסטרטגיות"));p5.appendChild(el("p","note","חמישה חשבונות עם אותו סכום התחלתי וכללים שונים. לחיצה על שורה פותחת את החשבון."));
@@ -1105,13 +1116,13 @@ function renderPaper(){var P=S.paper,root=clear($("paperRoot"));
   /* 6. what the forecasts on each stock earned */
   var bk=Object.keys(P.byStock||{});if(bk.length){var p6=el("div","panel"),t3=el("table","ptab"),h3=el("tr");p6.appendChild(el("h3",null,"באילו מניות התחזיות הרוויחו"));p6.appendChild(el("p","note","לפי החשבון \"כל תחזית כיוון\": עסקה אחת לכל תחזית. מעט עסקאות עדיין לא אומרות הרבה."));
     [["מניה",""],["עסקאות","n"],["ברווח","n"],["ממוצע לעסקה","n"]].forEach(function(x){h3.appendChild(el("th",x[1]||null,x[0]))});t3.appendChild(h3);
-    bk.sort(function(a,b){return P.byStock[b].avgNet-P.byStock[a].avgNet}).forEach(function(k){var x=P.byStock[k],tr=el("tr"),c=el("td",null,x.name);if((P.avoid||[]).indexOf(k)>=0)c.appendChild(el("small",null,"הוצאה מהמסחר"));var c4=el("td","n");add(c4,el("span","num "+tone(x.avgNet),fmtPct(x.avgNet)),el("span","mute","לפני עמלות "+fmtPct(x.avgGross)));
+    bk.sort(function(a,b){return P.byStock[b].avgNet-P.byStock[a].avgNet}).forEach(function(k){var x=P.byStock[k],tr=el("tr"),c=el("td",null,x.name);if((P.avoid||[]).indexOf(k)>=0)c.appendChild(el("small",null,"הוצאה מהמסחר"));var c4=el("td","n");add(c4,el("span","num "+tone(x.avgNet),fmtPct(x.avgNet)),el("span","mute","לפני עמלות "+fpi(x.avgGross)));
       add(tr,c,el("td","n",x.n),el("td","n",x.winRate+"%"),c4);t3.appendChild(tr)});p6.appendChild(t3);root.appendChild(p6)}}
 
 /* ---------- header, routing ---------- */
 function setStatus(cls,text){$("status").className=cls||"mute";$("statusText").textContent=text}
 function renderHead(){var act=active();$("sStocks").textContent=S.loaded?act.length:"–";
-  var r=rate(resolved().filter(function(f){return f.basis!=="base"&&f.basis!=="filing"}));$("sAcc").textContent=r.n?r.p+"%":"–";$("sAccLbl").textContent=r.n?"דיוק ב-"+r.n+" תחזיות שנבדקו":"דיוק התחזיות, עוד לא נבדקו";
+  var kL=(S.kpi||[]).length?S.kpi[S.kpi.length-1]:null,r=kL&&kL.n?{n:kL.n,p:kL.hit}:rate(resolved());/* the same figure as the learning tab: every checked forecast, not only the news-based ones */$("sAcc").textContent=r.n?r.p+"%":"–";$("sAccLbl").textContent=r.n?"דיוק ב-"+r.n+" תחזיות שנבדקו":"דיוק התחזיות, עוד לא נבדקו";
   var lim=Date.now()-864e5;$("sImp").textContent=S.loaded?S.updates.filter(function(u){var d=dt(u.at);return u.important&&d&&d>lim&&liveUpdate(u)}).length:"–";
   var mv=clear($("movers")),T=act.filter(function(s){return isNum(px(s).chg)});mv.hidden=T.length<2;
   if(T.length>=2){T.sort(function(a,b){return px(b).chg-px(a).chg});var up=T.filter(function(s){return px(s).chg>0}).length,dn=T.filter(function(s){return px(s).chg<0}).length;
@@ -1218,7 +1229,7 @@ function showPushCode(){var M=S.meta||{},cmd="/push "+PUSH.code,bx=pushSay("נש
 $("pushBtn").addEventListener("click",enablePush);
 if("serviceWorker" in navigator&&notifOn())navigator.serviceWorker.register("sw.js").then(function(reg){LN.reg=reg}).catch(function(){});
 function fastMove(s,l,p,t){var w=l.win||(l.win=[]);w.push({t:t,p:p});while(w.length&&t-w[0].t>10*6e4)w.shift();
-  var base=w[0].p,ch=(p/base-1)*100;if(Math.abs(ch)>=1.5&&w.length>3&&(!l.alertAt||t-l.alertAt>15*6e4)){l.alertAt=t;notify((ch>0?"▲ ":"▼ ")+s.name,fmtPct(ch)+" ב-10 הדקות האחרונות · עכשיו "+fmtPrice({price:p,currency:s.currency}),s.id)}}
+  var base=w[0].p,ch=(p/base-1)*100;if(Math.abs(ch)>=1.5&&w.length>3&&(!l.alertAt||t-l.alertAt>15*6e4)){l.alertAt=t;notify((ch>0?"▲ ":"▼ ")+s.name,fpi(ch)+" ב-10 הדקות האחרונות · עכשיו "+fmtPrice({price:p,currency:s.currency}),s.id)}}
 function renderBanner(){var b=clear($("liveBanner")),off=false;try{off=localStorage.getItem("liveBannerOff")==="1"}catch(e){}
   b.hidden=S.mode!=="static"||!!liveKey()||off||!usStocks().length;if(b.hidden)return;
   b.appendChild(el("p",null,"⚡ אפשר לקבל מחירים, גרף וחדשות בזמן אמת על המניות האמריקאיות, בעיכוב של פחות משנייה. צריך מפתח חינמי מ-Finnhub (דקה הרשמה)."));

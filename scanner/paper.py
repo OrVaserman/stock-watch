@@ -288,7 +288,7 @@ def step(state, stocks, forecasts, quotes, fx, now, avoid=()):
                 move = (q["p"] / p["entry"] - 1) * 100 * (1 if p["qty"] > 0 else -1)
                 if cfg.get("stop") is not None and move <= cfg["stop"]:
                     t = _fill(state, f"{k}|{sid}|{day}|stop", k, sid, "cover" if p["qty"] < 0 else "sell", q, now,
-                              why=f"עצירת הפסד ב-{cfg['stop']}%")
+                              why=f"עצירת הפסד של {abs(cfg['stop'])}%")
                     if t:
                         closed.append(t)
         if cfg.get("hold"):
