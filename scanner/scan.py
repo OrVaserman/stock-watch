@@ -925,6 +925,11 @@ def pct(v):
     return f"{LRM}{v:+.1f}%{LRM}"
 
 
+def signed(v, digits=None, unit=""):
+    """Any signed number for Hebrew text, the sign kept on the left: signed(-32) is -32, signed(1.5, 2, "%") is +1.50%."""
+    return f"{LRM}{v:+.{digits}f}{unit}{LRM}" if digits is not None else f"{LRM}{v:+}{unit}{LRM}"
+
+
 def num(v):
     return f"{LRM}{v:g}{LRM}"
 
@@ -1246,6 +1251,10 @@ def parse_model_json(text):
 # this scan. On Dec 21, between 17:00 and 19:00, 54 such answers were collected by going round the six models
 # again for every caller, and one scan took 328 seconds of a 300-second cycle.
 OUTAGE = {"on": False}
+# A model that answered "overloaded" (or not at all) is asked last for the rest of the scan. Every call used to
+# start again from the top of the list: on Dec 22 at 01:46 one scan collected four such answers from the same
+# first model before each call moved on to the next.
+BUSY = set()
 # The "strong" models think before they answer and the thinking is counted in the answer's length limit: a
 # search-terms answer limited to 500 was cut after fifty characters four times in one night. They get this
 # much room on top of what the caller asked for.
@@ -1271,7 +1280,7 @@ def ask_model(kind, system, user, max_tokens=3000):
     if kind == THESIS_MODELS:
         max_tokens += THINK_ROOM
     tried = busy = 0
-    for model in list(LLM[kind]):
+    for model in sorted(LLM[kind], key=lambda m: m in BUSY):      # stable: the usual order, busy ones last
         tried += 1
         for attempt in (1, 2):
             r = None
@@ -1286,7 +1295,7 @@ def ask_model(kind, system, user, max_tokens=3000):
                     body = {"model": model, "temperature": 0.1, "max_tokens": max_tokens,
                             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
                     post = lambda payload: requests.post(
-                        provider["base"] + "/chat/completions", timeout=90, json=payload,
+                        provider["base"] + "/chat/completions", timeout=90 if kind == THESIS_MODELS else 60, json=payload,
                         headers={"Authorization": "Bearer " + secret(provider["env"]), "Content-Type": "application/json"})
                     if model in plain:
                         r = post(body)
@@ -1314,6 +1323,8 @@ def ask_model(kind, system, user, max_tokens=3000):
                     continue
                 if r.status_code != 200:
                     busy += r.status_code >= 500
+                    if r.status_code >= 500:
+                        BUSY.add(model)
                     print(f"[warn] model {model}: HTTP {r.status_code} {r.text[:200]!r}")
                     try:
                         msg = (r.json()[0] if isinstance(r.json(), list) else r.json()).get("error", {}).get("message", "")
@@ -1339,10 +1350,13 @@ def ask_model(kind, system, user, max_tokens=3000):
                 BUDGET["used"] += 1              # only answered calls count against the day's allowance
                 LLM["ok"], LLM["model"] = datetime.now(timezone.utc).isoformat(timespec="seconds"), model
                 LLM.pop("error", None)
+                BUSY.discard(model)
                 return got
             except Exception as exc:
                 body = f" | body={r.text[:200]!r}" if r is not None else ""
                 busy += isinstance(exc, requests.RequestException)      # no answer at all counts as overloaded
+                if isinstance(exc, requests.RequestException):
+                    BUSY.add(model)
                 if isinstance(exc, json.JSONDecodeError):      # show the place the answer broke, not the envelope
                     try:
                         why = r.json()["choices"][0].get("finish_reason")
@@ -1751,7 +1765,7 @@ def event_id(stock_id, title):
 
 SOURCE_CAP = 10              # new items one extra source may add in one scan; the rest wait for the next
 SOURCE_FIRST_HOURS = 3       # a source read for the first time brings only what is this fresh, not days of backlog
-SOURCE_NAMES = {"globes": "גלובס שוק ההון", "prnewswire": "PR Newswire", "finnhub": "Finnhub", "x": "X"}
+SOURCE_NAMES = {"globes": "גלובס שוק ההון", "themarker": "דה מרקר", "prnewswire": "PR Newswire", "finnhub": "Finnhub", "x": "X"}
 
 
 def cap_text(sid):
@@ -2017,7 +2031,7 @@ def score_stock(stock, events, change_pct, momentum_pct, sentiment, now, weights
     if momentum_pct is not None:
         m = max(-1.0, min(1.0, momentum_pct / 5.0)) * P["momentum"] * learned_mult(weights, "momentum")
         score += m
-        reasons.append(f"מומנטום 5 ימים {momentum_pct:+.1f}%")
+        reasons.append(f"מומנטום 5 ימים {pct(momentum_pct)}")
     if thesis is not None:         # the full written analysis is a slow background lean, not a daily trigger
         score += max(-1.0, min(1.0, thesis / 100)) * 0.8 * learned_mult(weights, "thesis")
         if abs(thesis) >= 40:
@@ -2026,7 +2040,7 @@ def score_stock(stock, events, change_pct, momentum_pct, sentiment, now, weights
         mk = max(-1.0, min(1.0, market_pct / 3.0)) * 0.5 * learned_mult(weights, "market")
         score += mk
         if abs(market_pct) >= 1.5:
-            reasons.append(f"מגמת השוק 5 ימים {market_pct:+.1f}%")
+            reasons.append(f"מגמת השוק 5 ימים {pct(market_pct)}")
     if sentiment is not None:
         s = sentiment[0]
         if abs(s) >= 80:      # extreme crowd mood is treated as a warning, not a signal
@@ -2375,7 +2389,7 @@ def reaction_lessons(lessons, now):
                 add_lesson(lessons, f"l-react-{kind}-{band}-{decided}", now,
                            f"ידיעות מסוג \"{label}\" {'הזיזו את המחיר פחות מהצפוי' if band == 'weak' else 'הזיזו את המחיר בעקביות'}",
                            f"מתוך {decided} ידיעות כאלה שאחריהן המחיר זז (מעבר לתנועת השוק), ב-{round(hit * 100)}% הוא זז בכיוון "
-                           f"הצפוי, ובממוצע {st['sum'] / max(1, st.get('dir', decided)):+.2f}% עד הסגירה הראשונה שאחרי הידיעה.",
+                           f"הצפוי, ובממוצע {signed(st['sum'] / max(1, st.get('dir', decided)), 2, '%')} עד הסגירה הראשונה שאחרי הידיעה.",
                            "ההערכה ליד כל ידיעה כזאת מוצגת לפי התגובות שנמדדו. המשקל בתחזית נקבע בנפרד, לפי מה שקרה ביום "
                            "המסחר שאחרי יום הידיעה, כי רק את זה תחזית עוד יכולה לתפוס.", sig=2, cat="reaction")
             bands[kind] = band
@@ -2500,7 +2514,7 @@ def post_mortems(forecasts, events, stocks_by_id, lessons, now, budget=2):
             fix = (f"המשקל של \"{label}\" {b_(st['name'])} ירד לפי {new:.2f}, עד שהרקורד ישתפר." if new != cur else
                    f"המשקל של \"{label}\" {b_(st['name'])} ישתנה רק אחרי {ADJ_MIN_CASES} מקרים דומים; החטאה אחת אינה ראיה.")
         add_lesson(lessons, f"l-miss-{f['id']}", now,
-                   f"החטאה {b_(st['name'])}: צפינו ש{DIR_HE.get(f['dir'], '')} ({f.get('confidence')}%), המניה זזה {chg:+.1f}%",
+                   f"החטאה {b_(st['name'])}: צפינו ש{DIR_HE.get(f['dir'], '')} ({f.get('confidence')}%), המניה זזה {pct(chg)}",
                    what, fix, f["stockId"], sig=sig, cat="miss")
 
 
@@ -2862,6 +2876,8 @@ def trim_lessons(lessons):
     out, seen = [], set()
     for x in lessons:
         if x["id"].startswith("l-late-"):
+            if (x.get("fix") or "").startswith("המקור הזה נסרק עכשיו"):        # written before Dec 22: nothing had changed
+                x["fix"] = "לא נמצא חיפוש חדש להוסיף. האיחור נרשם בלוח \"מנוע החיפוש\"."
             key = (x.get("stockId"), x["at"][:10])
             if key in seen or len(seen) >= LATE_SHOWN:
                 continue
@@ -3256,7 +3272,7 @@ def focus_for(snap):
                 f"{snap['newsUp']}%): לבדוק איזה סוג ידיעה מוביל לטעויות")
     if snap.get("edgeLow") is not None and snap["edgeLow"] <= 0 <= snap["edgeHigh"] and snap.get("edge", 0) >= -5:
         return (f"לאסוף עוד ימי מסחר: על {snap.get('sessions')} ימים אי אפשר עדיין להבדיל בין הבוט לכלל הנאיבי "
-                f"(הפער בין {snap['edgeLow']} ל-{snap['edgeHigh']} נקודות)")
+                f"(הפער בטווח {signed(snap['edgeLow'])} עד {signed(snap['edgeHigh'])} נקודות)")
     if snap.get("edge", 0) < -5:
         return f"לעבור את הכלל הנאיבי הטוב ביותר ({snap['best']}% פגיעה) בכלל התחזיות"
     if snap.get("calGap", 0) > 10:
@@ -3331,9 +3347,9 @@ def improvement_report(kpis, lessons, paper_sum, now, study=None, research_info=
         where = (f"מעל הטוב שבהם ב-{e} נקודות" if e > 0 else f"מתחת לטוב שבהם ב-{-e} נקודות" if e < 0
                  else "בדיוק כמו הטוב שבהם")
         if today.get("edgeLow") is not None:
-            where += (f", ועדיין אי אפשר לדעת אם יש יתרון (טווח סביר: {today['edgeLow']} עד {today['edgeHigh']})"
-                      if today["edgeLow"] <= 0 <= today["edgeHigh"] else
-                      f" (טווח סביר: {today['edgeLow']} עד {today['edgeHigh']})")
+            span = f"{signed(today['edgeLow'])} עד {signed(today['edgeHigh'])}"
+            where += (f", ועדיין אי אפשר לדעת אם יש יתרון (טווח סביר: {span})"
+                      if today["edgeLow"] <= 0 <= today["edgeHigh"] else f" (טווח סביר: {span})")
         out.append(f"• מול כללים נאיביים ({base}): {where}")
         if today.get("newsN"):
             out.append(f"• תחזיות שנשענות על חדשות: {today['newsHit']}% פגיעה מתוך {today['newsN']}. "
@@ -3382,14 +3398,14 @@ def paper_lessons(paper_sum, lessons, avoid, now):
         if bad and sid not in avoid:
             avoid.append(sid)
             add_lesson(lessons, f"l-paper-avoid-{sid}-{b['n']}", now, f"תיק הדמה מפסיק לסחור {b_(b['name'])}",
-                       f"{b['n']} תחזיות כיוון שנסחרו בסימולציה: {b['winRate']}% רווחיות, ממוצע {b['avgGross']:+.2f}% "
-                       f"לפני עמלות ו-{b['avgNet']:+.2f}% אחרי עמלות של ברוקר זול.",
+                       f"{b['n']} תחזיות כיוון שנסחרו בסימולציה: {b['winRate']}% רווחיות. ממוצע לפני עמלות: "
+                       f"{signed(b['avgGross'], 2, '%')}. אחרי עמלות של ברוקר זול: {signed(b['avgNet'], 2, '%')}.",
                        "עד שהתחזיות למניה ישתפרו, האסטרטגיות לא סוחרות בה. אסטרטגיית הראיות ממשיכה, כדי לראות מתי זה משתנה.",
                        stock_id=sid, sig=2, cat="trading")
         elif good and sid in avoid:
             avoid.remove(sid)
             add_lesson(lessons, f"l-paper-back-{sid}-{b['n']}", now, f"תיק הדמה חוזר לסחור {b_(b['name'])}",
-                       f"{b['winRate']}% רווחיות, ממוצע {b['avgNet']:+.2f}% אחרי עמלות.", "המניה חזרה לסימולציה.",
+                       f"{b['winRate']}% רווחיות, ממוצע {signed(b['avgNet'], 2, '%')} אחרי עמלות.", "המניה חזרה לסימולציה.",
                        stock_id=sid, sig=1, cat="trading")
     return avoid
 
@@ -3645,6 +3661,7 @@ def run(now=None):
     if (state.get("calls") or {}).get("day") == today_il:
         CALLS.update({k: int(v) for k, v in state["calls"].items() if k in ("read", "backfill")})
     OUTAGE["on"] = False
+    BUSY.clear()
     LLM.clear()
     if (state.get("llm") or {}).get("day") == today_il:
         if state["llm"].get("v") == 2:        # model lists chosen by an older version are chosen again
@@ -3879,7 +3896,7 @@ def run(now=None):
                 learned[st["id"]] = (learned.get(st["id"], []) + [q])[-3:]
             lessons.insert(0, {"id": "l-" + mv["id"], "at": iso(now), "stockId": st["id"], "sig": 3 if abs(mv["changePct"]) >= 5 else 2,
                                "cat": "search",
-                               "title": f"תנועה של {mv['changePct']:+.1f}% שהוסברה באיחור של כ-{hours} שעות",
+                               "title": f"תנועה של {pct(mv['changePct'])} שהוסברה באיחור של כ-{hours} שעות",
                                "what": f"הסיבה שנמצאה: {e['title']}",
                                "fix": (f"החיפוש \"{q}\" נוסף לסריקה הקבועה של המניה." if added else
                                        f"החיפוש \"{q}\" כבר בסריקה הקבועה, ולכן לא השתנה דבר." if q else

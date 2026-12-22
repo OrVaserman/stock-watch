@@ -60,6 +60,10 @@ GLOBES = rss([
     ("בנק הפועלים מדווח על רווח שיא ומחלק דיבידנד", "הבנק סיכם רבעון חזק עם תשואה להון של 16% והכריז על חלוקת דיבידנד.", NOW - timedelta(hours=1), ""),
     ("הבורסה ננעלה בעליות", "מדדי המניות עלו.", NOW - timedelta(hours=2), ""),
 ])
+MARKER = rss([
+    ("בנק הפועלים ימכור את חברת כרטיסי האשראי שלו לקרן זרה", "העסקה משקפת לחברה שווי של 3 מיליארד שקל ותושלם בתוך חצי שנה.", NOW - timedelta(hours=1), ""),
+    ("מחירי הדירות המשיכו לרדת בנובמבר", "הלשכה המרכזית לסטטיסטיקה פרסמה את המדד.", NOW - timedelta(hours=2), ""),
+])
 calls = []
 
 
@@ -69,6 +73,8 @@ def get(url, headers=None, params=None, **kw):
         return R(content=GNW)
     if "globes" in url:
         return R(content=GLOBES)
+    if "themarker" in url:
+        return R(content=MARKER)
     if "finnhub" in url:
         assert (headers or {}).get("X-Finnhub-Token") == "fh-secret" and "token" not in (params or {})
         if params["symbol"] == "AMD":
@@ -101,14 +107,15 @@ by = {(e["stockId"], e["via"]): e for e in out}
 # no keys: the two feeds only, and the keyed sources say so
 assert status["finnhub"] == {"s": "no-key"} and status["x"] == {"s": "no-key"}
 assert status["prnewswire"]["s"] == "ok" and status["globes"]["s"] == "ok"
-assert [f["id"] for f in sources.FEEDS] == ["globes", "prnewswire"] and "prnewswire" in scan.SOURCE_NAMES
-assert set(by) == {("ktos", "prnewswire"), ("poli", "globes")}, set(by)
+assert [f["id"] for f in sources.FEEDS] == ["globes", "themarker", "prnewswire"] and "themarker" in scan.SOURCE_NAMES
+assert set(by) == {("ktos", "prnewswire"), ("poli", "globes"), ("poli", "themarker")}, set(by)
+assert by[("poli", "themarker")]["source"] == "TheMarker" and by[("poli", "themarker")]["quality"] == 1.0
 k = by[("ktos", "prnewswire")]
 assert k["rule"] == "contract" and k["dir"] == 1 and k["q"] == "" and k["source"] == "PR Newswire" and k["quality"] == 0.9
 assert "production award" in k["snippet"] and k["classifiedBy"] == "rules" and k["url"].startswith("https://")
 assert k["id"] == scan.event_id("ktos", k["title"])          # the same id a searched copy of the story would get
 # first reading of a source: a 30-hour-old item is remembered, not reported; a 5-day-old one is ignored
-assert len(skip) == 1 and book["started"] == {"prnewswire": "2026-12-11", "globes": "2026-12-11"}
+assert len(skip) == 1 and book["started"] == {"prnewswire": "2026-12-11", "globes": "2026-12-11", "themarker": "2026-12-11"}
 assert not any(e["stockId"] == "amd" for e in out)            # "Amdocs" is not AMD
 # a second scan brings nothing twice
 out2, skip2, book, status = scan.extra_sources(STOCKS, known, NOW, book, "2026-12-11", 23, get)

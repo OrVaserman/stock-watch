@@ -141,6 +141,12 @@ def post_mixed(url, timeout=0, headers=None, json=None, **kw):
     return post_busy(url, json=json) if json["model"] == "lite-1" else answer('{"ok": 1}')
 scan.requests.post = post_mixed
 assert scan.ask_model("fast", "s", "u") == {"ok": 1} and not scan.OUTAGE["on"]
+# ... and for the rest of the scan the model that answered is asked first, the overloaded ones last
+sent.clear()
+assert scan.ask_model("fast", "s", "u") == {"ok": 1} and sent == ["lite-2"], sent
+scan.BUSY.clear()                 # the next scan starts from the usual order again
+sent.clear()
+assert scan.ask_model("fast", "s", "u") == {"ok": 1} and sent[0] == "lite-1", sent
 # no answer at all (a timeout) counts like "overloaded"
 def post_dead(url, **kw):
     raise scan.requests.exceptions.ConnectTimeout("HTTPSConnectionPool(host='generativelanguage.googleapis.com')")

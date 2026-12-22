@@ -16,6 +16,11 @@ from datetime import datetime, timedelta, timezone
 FEEDS = [
     {"id": "globes", "name": "גלובס שוק ההון", "source": "גלובס", "quality": 1.0,
      "url": "https://www.globes.co.il/webservice/rss/rssfeeder.asmx/FeederNode?iID=585"},
+    # TheMarker's feed of all its articles, for the Tel Aviv companies (a second Hebrew paper read whole). A feed
+    # directory listed it as publishing on Dec 22; whether it answers the scanner shows in the status row, and a
+    # feed that refuses is reported there and costs nothing else.
+    {"id": "themarker", "name": "דה מרקר", "source": "TheMarker", "quality": 1.0,
+     "url": "https://www.themarker.com/srv/tm-all-articles"},
     # GlobeNewswire's feed answered HTTP 403 to the scanner on every day from Dec 12 to Dec 21 and was removed;
     # PR Newswire is the wire that answers (the all-releases feed listed on its own RSS page)
     {"id": "prnewswire", "name": "הודעות לעיתונות (PR Newswire)", "source": "PR Newswire", "quality": 0.9, "tickers": True,
