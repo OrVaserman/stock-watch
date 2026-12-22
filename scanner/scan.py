@@ -2902,8 +2902,11 @@ def make_forecast(score, reasons, accuracy, now, cap=None, earnings_in=None, bas
                      f"הכיוון עצמו היה הטלת מטבע: עלייה ב-{event['up']}% מהמקרים.")
     if newyork:
         # The stock's own price in New York, hours after Tel Aviv closed: it already holds whatever the news did
+        # Its stated odds are not told apart above the rate it has really been right: 29 calls stated at 70% and
+        # more came true on 66%. So it never sounds surer than its record.
         direction, basis = newyork["call"], "newyork"
-        conf, base_text, reasons = max(40, min(85, newyork["rate"])), newyork_words(newyork, direction), []
+        conf = max(40, min(newyork["rate"], round(newyork.get("usedHit") or 60)))
+        base_text, reasons = newyork_words(newyork, direction), []
     measured = CALIB.get(score_bin(score))
     if direction != "flat" and basis == "news" and trust is not None:
         # confidence is what the record supports, nudged a little by how strong the signal is
@@ -3895,7 +3898,7 @@ def run(now=None):
             for t, u in fmodel.DUAL.items():     # the same company's closes in New York, for a stock listed in both
                 away = safe(fetch_prices, u) if any(s.get("ticker") == t for s in watch["stocks"]) else None
                 if away and away[0]:
-                    dual[t] = {"away": daily_book(away[0]), "fx": daily_book(got[0])}
+                    dual[t] = {"away": daily_book(away[0]), "fx": daily_book(got[0]), "got": iso(now)}
     alerts, new_events, stocks_out, prices = [], [], [], {}
     heavy = {}                                   # how weighty each alert is, for the order of the morning message
     sharp, found_why = [], []                    # sharp moves of this scan; reasons found now for earlier ones
@@ -4120,8 +4123,8 @@ def run(now=None):
                     out["priceAt"] = iso(intraday[-1][0])
                 prices[st["id"]] = (price, closes[-1][0])
                 if st["ticker"] in dual:
-                    # while Tel Aviv trades there is no close to compare with; the call made before the open stands
-                    since = _close_time(closes[-2][0], ".TA") if now < _close_time(closes[-1][0], ".TA") else None
+                    # until today's close is final there is nothing to compare with; the call made before the open stands
+                    since = _close_time(closes[-2][0], ".TA") if now < _settled_time(closes[-1][0], ".TA") else None
                     rule = ny_rules.get(st["ticker"]) or {}
                     ny = None if since else safe(fmodel.dual_now, daily_book(closes), dual[st["ticker"]]["away"],
                                                  dual[st["ticker"]]["fx"], rule.get("fit"))
@@ -4587,6 +4590,9 @@ def run(now=None):
     reactions["bySource"] = top_sources
     public = {"meta": {"lastRun": iso(now), "newEvents": len(new_events), "alertSent": sent,
                        "telegram": telegram_state(), "newsPaused": NEWS["paused"], "sources": sources_state,
+                       "newYork": {s["ticker"]: {"got": (dual.get(s["ticker"]) or {}).get("got"),
+                                                 "day": ((dual.get(s["ticker"]) or {}).get("away") or {}).get("d", [None])[-1]}
+                                   for s in watch["stocks"] if s.get("ticker") in fmodel.DUAL},
                        "weekly": state.get("weeklyText"), "bot": bot, "tgTo": (state.get("tgBot") or {}).get("to"),
                        "lastAlert": state.get("lastAlert"),
                        "quiet": state.get("quiet") or notify.QUIET_DEFAULT, "held": len(held),

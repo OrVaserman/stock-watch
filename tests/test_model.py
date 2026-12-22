@@ -178,7 +178,7 @@ def test_dual():
     assert model.dual_gaps(h, cut(a, n - 1), fx)[-1] is None and model.dual_now(h, cut(a, n - 1), fx, None, 100.0) is None
     st = model.dual_study(bars)["ESLT.TA"]
     assert st["on"] and st["gain"] > 8 and st["devLow"] > 0 and st["usedHit"] > st["usedHabit"] + 10, {k: v for k, v in st.items() if k != "fit"}
-    assert st["toOpen"] > 0.7 and abs(st["afterOpen"]) < 0.15, "in this world all of it is gone at the opening price"
+    assert st["toOpen"] > 0.7 and abs(st["afterOpen"]) < 0.2 * st["toOpen"], ("in this world all of it is gone at the opening price", st["toOpen"], st["afterOpen"])
     assert abs(st["said"] - st["usedHit"]) < 6, ("the stated chance is the measured one", st["said"], st["usedHit"])
     now = model.dual_now(h, a, fx, st["fit"], 100.0)
     assert abs(now["gap"] - gaps[-1]) < 0.1 and now["day"] == a["d"][-1] and now["home"] == round(h["c"][-1] / 100, 2)

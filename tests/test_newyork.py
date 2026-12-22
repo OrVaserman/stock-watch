@@ -90,7 +90,7 @@ fresh(RULE)
 JUMP["pct"] = 4.0
 scan.run(nine)
 f = elbit()["forecast"]
-assert f["dir"] == "up" and f["basis"] == "newyork" and 55 <= f["confidence"] <= 85 and not f.get("strong"), f
+assert f["dir"] == "up" and f["basis"] == "newyork" and 55 <= f["confidence"] <= 66 and not f.get("strong"), f    # never surer than its record
 assert "בניו יורק" in f["reason"] and "4.0% מעל הסגירה" in f["reason"] and "66%" in f["reason"] and "להדביק את הפער" in f["reason"], f["reason"]
 day = [c for c in public()["forecasts"] if c["stockId"] == "eslt" and c["horizonDays"] == 1]
 assert len(day) == 1 and day[0]["basis"] == "newyork" and day[0]["dir"] == "up" and day[0]["newsDir"] is None and day[0]["without"] in ("up", "down", "flat"), day
@@ -176,5 +176,7 @@ assert elbit()["forecast"]["basis"] == "base", elbit()["forecast"]
 late = [c for c in public()["forecasts"] if c["stockId"] == "eslt" and c["at"] >= "2026-12-17"]
 assert late and all(c["basis"] == "base" for c in late), late
 HOME_LAST["d"] = AWAY_LAST["d"] = date(2026, 12, 14)
+ask = public()["meta"]["newYork"]["ESLT.TA"]
+assert ask["day"] == "2026-12-15" and ask["got"], ask              # the site can say whether New York's price arrives
 print("6 ok: the morning's call stands until the close")
 print("ALL OK")

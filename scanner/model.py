@@ -375,7 +375,11 @@ def predict(model, market, variant, feats, vol):
 # in shekels, says where Tel Aviv is about to open. The call made in the morning is judged from yesterday's close
 # here, so it can use that; most of the move is in the opening price, so it is a better forecast, not a trade.
 DUAL_BASE, DUAL_BASE_MIN = 60, 20       # sessions the usual ratio between the two prices is read from
-DUAL_MIN_GAP = 0.5                      # percent: the line a move is judged by; a smaller gap says nothing
+# Percent. Until the afternoon of Dec 22 the line was 0.5. On the 140 sessions with a gap between that and 1% the
+# rule was no better than the habit, in the earlier sessions (73.1 against 75.0) and in the latest (37.5 against
+# 50.0) alike; from 1% up it was right on 66.0 against 44.7 (197 sessions). The line was picked with all of them in
+# view, so the live record kept beside each call (scan.py, "without") is the test that counts.
+DUAL_MIN_GAP = 1.0
 DUAL_START = 250                        # sessions with a price from New York needed before the first graded month
 DUAL_BAD = 15.0                         # a "gap" this large is a break in one of the feeds
 DUAL_QUANTILES = 101
