@@ -360,7 +360,7 @@
       "id": "nvda",
       "name": "NVIDIA",
       "nameEn": "NVIDIA Corporation",
-      "category": "other",
+      "category": "chips",
       "leaders": [],
       "queries": [
         "NVIDIA",
