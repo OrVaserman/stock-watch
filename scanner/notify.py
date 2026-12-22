@@ -1,0 +1,251 @@
+"""What reaches the owner's phone, and when.
+
+Three questions, each answered by plain functions that scan.py calls with what it knows:
+
+- quiet hours: may this alert go out now, or does it wait for one message in the morning?
+- headlines: does an important headline deserve an alert of its own, or does it repeat something already sent, or
+  report something days old?
+- sharp moves: is today's move unusual for this stock, and is it the stock alone or its whole sector?
+"""
+import html
+import math
+import re
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+IL = ZoneInfo("Asia/Jerusalem")
+LRM = "\u200e"
+
+
+def _at(text):
+    return datetime.fromisoformat(str(text).replace("Z", "+00:00"))
+
+
+def _esc(text):
+    return html.escape(str(text or ""), quote=False)
+
+
+def _pct(v):
+    """A signed percentage that keeps its sign on the left inside Hebrew text."""
+    return f"{LRM}{v:+.1f}%{LRM}"
+
+
+# ---- quiet hours -----------------------------------------------------------------------------------------
+QUIET_DEFAULT = "00:00-07:00"    # Israel time. New York closes at 23:00 and results come out until about 23:30
+URGENT = "🔔"                     # a price the owner asked to be told about goes out at any hour
+HELD_KEEP = 80                   # alerts kept through a night
+HELD_SHOWN = 12                  # of them written out in the morning message, the weightiest
+
+
+def clock(text):
+    """ "7", "07:30", "7.30" or "0730" as minutes after midnight, or None when it is not a time of day."""
+    m = re.fullmatch(r"(\d{1,2})(?:[:.]?(\d{2}))?", str(text or "").strip())
+    if not m:
+        return None
+    h, mi = int(m.group(1)), int(m.group(2) or 0)
+    if h == 24 and mi == 0:
+        h = 0
+    return h * 60 + mi if h < 24 and mi < 60 else None
+
+
+def hhmm(minutes):
+    return f"{minutes // 60:02d}:{minutes % 60:02d}"
+
+
+def parse_quiet(arg):
+    """The setting a /quiet command asks for: "HH:MM-HH:MM", "off", or None when it cannot be read."""
+    arg = str(arg or "").strip().lower()
+    if arg in ("off", "כבוי", "ביטול"):
+        return "off"
+    parts = [p for p in re.split(r"[\s_\-–]+", arg) if p]
+    if len(parts) != 2:
+        return None
+    a, b = clock(parts[0]), clock(parts[1])
+    if a is None or b is None or a == b:
+        return None
+    return f"{hhmm(a)}-{hhmm(b)}"
+
+
+def quiet_window(setting):
+    """(from, to) in minutes after midnight in Israel, or None when quiet hours are switched off."""
+    if setting == "off":
+        return None
+    a, _, b = (parse_quiet(setting) or QUIET_DEFAULT).partition("-")
+    return clock(a), clock(b)
+
+
+def is_quiet(now, window):
+    if not window:
+        return False
+    t = now.astimezone(IL)
+    m, (a, b) = t.hour * 60 + t.minute, window
+    return a <= m < b if a < b else m >= a or m < b
+
+
+def night_item(rec):
+    """One held alert as it reads in the morning: what, when it came in, the headline, why it matters, the link."""
+    lines = rec["text"].split("\n")
+    lines[0] += f" · {_at(rec['at']).astimezone(IL):%H:%M}"
+    if any(ln.startswith("🔗") for ln in lines):          # a headline: without the longer explanations
+        lines = [ln for i, ln in enumerate(lines) if i < 2 or ln[:1] in "💡🔗🕐🔎"]
+    return "\n".join(lines[:6])
+
+
+def night_blocks(held):
+    """The morning message: everything that waited, weightiest kept if there is a lot, in the order it came."""
+    n = len(held)
+    head = "🌙 <b>בזמן שעות השקט</b>: " + ("התראה אחת" if n == 1 else f"{n} התראות")
+    show = sorted(sorted(held, key=lambda r: -r.get("w", 0))[:HELD_SHOWN], key=lambda r: r["at"])
+    if len(show) < n:
+        head += f"\nכאן {len(show)} החשובות, וכל השאר באתר."
+    return [head] + [night_item(r) for r in show]
+
+
+def night_push(held):
+    """The same as one phone notification: how many, and the headlines."""
+    n = len(held)
+    heads = []
+    for r in sorted(held, key=lambda r: -r.get("w", 0))[:4]:
+        lines = [re.sub(r"<[^>]+>", "", ln) for ln in r["text"].split("\n")]
+        news = any(ln.startswith("🔗") for ln in lines) and len(lines) > 1
+        heads.append("• " + (lines[1] if news else lines[0]))
+    return "🌙 בזמן שעות השקט: " + ("התראה אחת" if n == 1 else f"{n} התראות") + "\n" + "\n".join(heads)
+
+
+# ---- which headlines are worth an alert --------------------------------------------------------------------
+OLD_HOURS = 36                   # published longer ago than this, a headline is no longer an alert
+SAY_AGE_HOURS = 3                # older than this, the alert says when it was published
+TOLD_HOURS = 72                  # how long an alerted headline counts as already told
+TOLD_KEEP = 150
+TOLD_SHOWN = 8                   # of them given to the reader with a company's new headlines
+
+
+def hold_back(e, log, now):
+    """Why an important headline does not get an alert of its own, or "" when it does.
+
+    "old": it was published more than a day and a half ago. Of the 57 alerts sent from Dec 18 to 22, nine were for
+    headlines more than a day old, with nothing in the message to say so: on Dec 21 "AMD jumps 10%" went out for
+    Friday's move while the stock was down.
+    "again": the reader, given what was already alerted for this company, found that it repeats it, and it is no
+    weightier than what was sent. 25 of the 57 were about the same company, kind and direction as an alert of the
+    day before; but among them were real news (Anthropic's decision to slow down, a day after its head called for
+    regulation), so kind and direction alone do not decide.
+
+    Such a headline stays on the site, counts in the forecast like any other, and is mentioned in the next summary."""
+    weight = e.get("weight", 1)
+    if weight < 5 and now - _at(e["at"]) > timedelta(hours=OLD_HOURS):
+        return "old"
+    if e.get("again"):
+        for t in log or []:
+            if (t["s"] == e["stockId"] and now - _at(t["at"]) < timedelta(hours=TOLD_HOURS)
+                    and t.get("w", 1) >= weight and t.get("d", 0) * (e.get("dir") or 0) >= 0):
+                return "again"
+    return ""
+
+
+def remember(log, e, now_iso):
+    """The alert log with one more headline in it."""
+    log.append({"s": e["stockId"], "t": e["title"][:140], "d": e.get("dir") or 0, "w": e.get("weight", 1), "at": now_iso})
+    del log[:-TOLD_KEEP]
+
+
+def told_titles(log, now):
+    """For the reader: the headlines already alerted for each company in the last three days, newest first."""
+    out = {}
+    for t in sorted(log or [], key=lambda t: t["at"], reverse=True):
+        if now - _at(t["at"]) < timedelta(hours=TOLD_HOURS):
+            mine = out.setdefault(t["s"], [])
+            if len(mine) < TOLD_SHOWN and t["t"] not in mine:
+                mine.append(t["t"])
+    return out
+
+
+def age_line(at, now):
+    """When a headline that is not fresh was published, or "" when it is."""
+    t, n = _at(at).astimezone(IL), now.astimezone(IL)
+    if now - _at(at) < timedelta(hours=SAY_AGE_HOURS):
+        return ""
+    days = (n.date() - t.date()).days
+    day = "היום" if days == 0 else "אתמול" if days == 1 else f"ב-{t:%d.%m}"
+    return f"🕐 פורסם {day} בשעה {t:%H:%M}"
+
+
+# ---- sharp moves -------------------------------------------------------------------------------------------
+SHARP_SWINGS = 1.5               # a move this many times the stock's usual day is sharp ...
+SHARP_MIN = 2.5                  # ... if it is also at least this many percent
+SHARP_ALWAYS = 8.0               # and this is sharp for any stock
+SHARP_UNKNOWN = 4.0              # for a stock too new to have a usual day
+SWING_DAYS, SWING_MIN_DAYS = 60, 10
+SHARP_WORDS_MAX = 3              # alerts on one session's move, at most
+SECTOR_HE = {"banks": "מניות בנקים", "defense": "מניות ביטחוניות", "aviation": "מניות תעופה",
+             "ai": "מניות AI ושבבים", "tech": "מניות AI ושבבים", "chips": "מניות AI ושבבים"}
+INDEX_HE = {".TA": "ת״א-125", "": "S&P 500"}
+
+
+def usual_swing(closes):
+    """The stock's usual daily move in percent: the root mean square of its last 60 sessions before the latest one.
+    closes: [(time, close)], oldest first. None for a stock with fewer than ten."""
+    c = [p for _, p in closes][-(SWING_DAYS + 2):-1]
+    chg = [(b / a - 1) * 100 for a, b in zip(c, c[1:]) if a]
+    return math.sqrt(sum(x * x for x in chg) / len(chg)) if len(chg) >= SWING_MIN_DAYS else None
+
+
+def sharp_step(swing):
+    """How large a move has to be to be sharp for a stock with this usual day."""
+    return SHARP_UNKNOWN if swing is None else min(SHARP_ALWAYS, max(SHARP_MIN, SHARP_SWINGS * swing))
+
+
+def is_sharp(change, swing):
+    """Unusual for this stock. Until Dec 22 the line was 4% for every stock: over the last three months a jumpy
+    stock (AMD, Karman, AeroVironment) crossed it on every second day, and Bank Hapoalim on two days of 43."""
+    return change is not None and abs(change) >= sharp_step(swing)
+
+
+def grew(last, change, swing):
+    """Is a move already reported worth another word? "more" when it grew by another sharp step in the same
+    direction, "turned" when it crossed over into a sharp move the other way, "" otherwise."""
+    if not is_sharp(change, swing):
+        return ""
+    if last * change < 0:
+        return "turned"
+    return "more" if abs(change) - abs(last) >= sharp_step(swing) else ""
+
+
+def sector_view(change, peers, index):
+    """Did the stock move alone? peers: today's changes of the other stocks of its sector in the same market;
+    index: its market's change today, or None. "sector", "market", "alone", or "" when there is nothing to go by."""
+    sign = 1 if change > 0 else -1
+    with_it = [p for p in peers if p * sign >= 1.0]
+    if len(peers) >= 2 and len(with_it) * 3 >= len(peers) * 2:
+        return "sector"
+    if index is not None and index * sign >= 1.0:
+        return "market"
+    if len(peers) >= 2 or index is not None:
+        return "alone" if not with_it and (index is None or index * sign < 0.5) else ""
+    return ""
+
+
+def sharp_block(name, change, swing, today, how="", last=None, peers=(), index=None, market="", sector="other", why=None):
+    """The alert on a sharp move: how big it is for this stock, what its sector and its market did, and the reason
+    if one is known. peers: [(name, change)] of the sector's other stocks in the same market, on the same session."""
+    day = "היום" if today else "ביום המסחר האחרון"
+    usual = f" (יום רגיל שלה: בערך {swing:.1f}% לכאן או לכאן)" if swing else ""
+    if how == "more":
+        head = f"⚡ <b>{_esc(name)}</b>: התנועה התחזקה, {_pct(change)} {day} (קודם דווח על {_pct(last)})"
+    elif how == "turned":
+        head = f"⚡ <b>{_esc(name)}</b>: התהפכה, {_pct(change)} {day} (קודם דווח על {_pct(last)})"
+    else:
+        head = f"⚡ <b>{_esc(name)}</b>: תנועה חריגה {day}, {_pct(change)}{usual}"
+    lines, seen = [head], []
+    top = sorted(peers, key=lambda p: -abs(p[1]))[:3]
+    if top:
+        seen.append(f"{SECTOR_HE.get(sector, 'מניות דומות')} אחרות: " + ", ".join(f"{_esc(n)} {_pct(c)}" for n, c in top))
+    if index is not None:
+        seen.append(f"{INDEX_HE.get(market, 'המדד')}: {_pct(index)}")
+    view = sector_view(change, [c for _, c in peers], index)
+    words = {"sector": "נראה כמו תנועה של כל הענף.", "market": "השוק כולו זז לאותו כיוון.",
+             "alone": "הענף והשוק לא זזו איתה, אז כנראה מדובר בחברה עצמה."}.get(view, "")
+    if seen:
+        lines.append("↔️ " + ". ".join(seen) + "." + (f" {words}" if words else ""))
+    lines.append(f"💡 סיבה אפשרית: {_esc(why)}" if why else "❓ לא נמצאה סיבה בחדשות. ממשיך לחפש בסריקות הבאות.")
+    return "\n".join(lines)

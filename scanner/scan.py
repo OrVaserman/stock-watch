@@ -29,6 +29,7 @@ import sources
 # yfinance prints this on every quote (2,730 lines a day), which buries the warnings that matter. Its version
 # is pinned in requirements.txt, so the day fast_info goes away is a day we choose.
 warnings.filterwarnings("ignore", message=".*fast_info.*")
+import notify
 import webpush
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -56,7 +57,8 @@ TUNE_ENABLED = False
 TUNE_DAYS = 45            # trading days replayed
 TUNE_MIN_CALLS = 40       # directional calls a setting must make in the replay to be trusted
 TUNE_MARGIN = 0.05        # a new setting must beat the current one by this much
-BIG_MOVE_PCT = 4.0        # daily move that triggers an alert
+BIG_MOVE_PCT = 4.0        # a day's move this large, in the news's direction, has the news in it already (score_stock);
+                          # which moves are alerted is decided by each stock's own usual day (notify.is_sharp)
 MAX_EVENTS = 900          # ceiling on the news items kept in memory (see retain_events)
 KEEP_NEWEST = 40          # per stock: its newest items stay whatever they are
 KEEP_PER_STOCK = 90       # per stock in all: beyond the newest, the items that still weigh on its score
@@ -65,7 +67,6 @@ KEEP_DAYS_LONG = 30       # a weighty item whose effect lasts weeks or months
 SEEN_KEEP = 8000          # headline ids remembered, so a headline is not taken twice (headlines are read up to 3 days back)
 MAX_FORECASTS = 600
 DIGEST_HOURS = (9, 13, 17, 22)   # Israel time
-UNEXPLAINED_PCT = 3.0     # a move this big with no stored reason is investigated
 FORECAST_HOUR = 9         # Israel time: the day's recorded forecast is made at the first run after this hour
 MODEL_DAILY_CAP = 110     # headline-reading calls per day (the free allowance is 150)
 MODEL_RESERVE = 25        # kept for the digests, post-mortems and the nightly review: headline reading stops short
@@ -140,6 +141,7 @@ MODEL_SECONDS = 150          # model time allowed per scan, so a slow or busy mo
 CLOCK = {"start": 0.0}
 CLAUDE_THESIS_DAYS = 3       # a thesis written by Claude is kept this long before the free model may replace it
 CATEGORIES = ("banks", "ai", "defense", "tech", "chips", "aviation", "other")
+SECTOR_OF = {"tech": "ai", "chips": "ai"}        # stocks that move together, whatever their label: AMD, Nvidia, Anthropic
 # why each kind of news matters, for headlines that no language model explained
 WHY_HE = {
     "earnings": "דוחות מראים אם העסק באמת גדל. השוק מגיב בעיקר לפער מול הציפיות ולתחזית להמשך, פחות למספר עצמו.",
@@ -392,6 +394,18 @@ def fetch_fundamentals(ticker):
     except Exception:
         pass
     return out
+
+
+INDUSTRY_CATEGORY = (("semiconductor", "chips"), ("bank", "banks"), ("aerospace & defense", "defense"), ("airline", "aviation"),
+                     ("airport", "aviation"), ("software", "tech"), ("internet", "tech"), ("information technology", "tech"),
+                     ("computer", "tech"), ("consumer electronics", "tech"))
+
+
+def category_of(facts):
+    """The watchlist category that fits a company's industry (Yahoo's wording), or None. The category decides
+    which macro news counts for a stock and which stocks it is compared with."""
+    ind = str((facts or {}).get("industry") or "").lower()
+    return next((cat for word, cat in INDUSTRY_CATEGORY if word in ind), None)
 
 
 def fetch_symbol(name):
@@ -901,11 +915,13 @@ def send_telegram(text):
     if not token or not chat:
         return False
     url = f"https://api.telegram.org/bot{token}/sendMessage"
-    r = requests.post(url, timeout=20, data={"chat_id": chat, "text": text[:TG_MAX], "parse_mode": "HTML",
-                                             "disable_web_page_preview": "true"})
+    common = {"chat_id": chat, "disable_web_page_preview": "true"}
+    if TG.get("silent"):                 # arrives without a sound
+        common["disable_notification"] = "true"
+    r = requests.post(url, timeout=20, data=dict(common, text=text[:TG_MAX], parse_mode="HTML"))
     if r.status_code == 400:
         plain = html.unescape(re.sub(r"<[^>]+>", "", text))
-        r = requests.post(url, timeout=20, data={"chat_id": chat, "text": plain[:TG_MAX], "disable_web_page_preview": "true"})
+        r = requests.post(url, timeout=20, data=dict(common, text=plain[:TG_MAX]))
     if r.status_code != 200:
         TG["status"] = f"send-error-{r.status_code}"
     return r.status_code == 200
@@ -1402,7 +1418,7 @@ BUDGET = {"used": 0}   # model calls made today, kept in data.json between runs
 
 CLASSIFY_SYSTEM = """You classify financial news headlines for a personal stock watchlist. Headlines are in Hebrew or English.
 For every item decide how the news is likely to affect that company's share price. Think about what actually happened, not about which words appear: a denial, a cancelled deal, a rumor, or bad news phrased politely must be read correctly.
-Return only JSON: {"items":[{"i":<index>,"relevant":<true|false>,"type":<one of: earnings, deal, contract, legal, dilution, analyst, management, statement, ipo, product, macro, geopolitics, other>,"dir":<1 up, -1 down, 0 unclear or neutral>,"weight":<1-5>,"he":<the headline translated into natural Hebrew; if it is already Hebrew, copy it>,"why":<1-2 short Hebrew sentences: what happened and why it matters for this company's business>,"effect":<1 short Hebrew sentence: the likely effect on the share price and what it depends on>,"size":<expected price effect: 0 none, 1 small under 1%, 2 medium 1-3%, 3 large over 3%>,"horizon":<"days", "weeks" or "months": when the effect is likely to show>,"kind":<"fact" a new event, decision or number | "plan" something announced for the future | "opinion" analysis, a forecast, a recommendation or commentary | "move" a report or explanation of a share-price move that already happened | "recap" old news repeated or summarised>,"subject":<2 the company is the main subject, 1 one of several, 0 only mentioned>,"effects":{"banks":<-1|0|1>,"ai":<-1|0|1>,"defense":<-1|0|1>,"tech":<-1|0|1>,"chips":<-1|0|1>,"aviation":<-1|0|1>}}]}
+Return only JSON: {"items":[{"i":<index>,"relevant":<true|false>,"type":<one of: earnings, deal, contract, legal, dilution, analyst, management, statement, ipo, product, macro, geopolitics, other>,"dir":<1 up, -1 down, 0 unclear or neutral>,"weight":<1-5>,"he":<the headline translated into natural Hebrew; if it is already Hebrew, copy it>,"why":<1-2 short Hebrew sentences: what happened and why it matters for this company's business>,"effect":<1 short Hebrew sentence: the likely effect on the share price and what it depends on>,"size":<expected price effect: 0 none, 1 small under 1%, 2 medium 1-3%, 3 large over 3%>,"horizon":<"days", "weeks" or "months": when the effect is likely to show>,"kind":<"fact" a new event, decision or number | "plan" something announced for the future | "opinion" analysis, a forecast, a recommendation or commentary | "move" a report or explanation of a share-price move that already happened | "recap" old news repeated or summarised>,"subject":<2 the company is the main subject, 1 one of several, 0 only mentioned>,"again":<1 | 0, see already_told>,"effects":{"banks":<-1|0|1>,"ai":<-1|0|1>,"defense":<-1|0|1>,"tech":<-1|0|1>,"chips":<-1|0|1>,"aviation":<-1|0|1>}}]}
 Rules:
 - relevant=false when the headline is not really about this company (a person with the same name, another firm), is a duplicate rewording of general chatter, or has no bearing on its value. For company "macro", relevant=true only for real events that move markets: central bank decisions, inflation data, war or ceasefire, export rules, large government budgets.
 - weight is materiality relative to company size: 1 routine mention, 2 minor, 3 meaningful, 4 major (large contract, results far from expectations, IPO date or price set), 5 exceptional.
@@ -1414,6 +1430,7 @@ Rules:
 - An item may carry "snippet" (the article's opening lines) and "marketCap" (the company's market value). Use both. Judge weight and size against marketCap: a $50 million contract is 4 for a $1 billion company and 1 for a $200 billion one.
 - kind matters as much as dir. "X shares jump after...", "Why X stock is falling today", "X hits record high": the price already moved, so kind is "move" (dir is the direction of the cause). A price target, a rating, a "should you buy" piece, a prediction: "opinion". A weekly summary or a story from days ago told again: "recap". Only something that newly happened or was newly disclosed is "fact".
 - subject: 2 only when the headline is about this company itself; 1 when it shares the headline with others (a sector story, a list); 0 when it is merely mentioned.
+- An item may carry "already_told": the headlines about this company the reader was already alerted to in the last three days. The list holds for every item of that company here. again is 1 when the headline brings no new event beyond that list: the same deal, contract, ruling or decision reported again or in other words, the same people repeating the same position, or reactions and commentary on it. again is 0 when something new happened: a decision after a call for one, an approval after a proposal, another contract, a new number, a different subject. When unsure, 0.
 - A law firm advertising for clients ("investor alert", "class action deadline", "investigation on behalf of shareholders") is not news about the company: relevant false.
 - Never invent facts beyond the headline and the snippet.
 Hebrew style for "he", "why" and "effect":
@@ -1439,6 +1456,7 @@ Return only JSON: {"score":<-100..100, overall lean>,"summary":<3-5 sentences>,"
 
 
 READ_IDS = set()     # headlines the model read in this run (kept or judged irrelevant)
+TOLD = {}            # per company: the headlines already alerted in the last three days (notify.told_titles)
 
 
 READ_IDLE_MIN = 45
@@ -1603,7 +1621,7 @@ def refine_with_model(candidates, stocks_by_id, granted=None):
             if not (calls == 0 and CALLS.get("read", 0) < read_cap() and reader_idle()):
                 break
         chunk = candidates[start:start + CLASSIFY_BATCH]
-        payload = []
+        payload, told_given = [], set()
         for i, e in enumerate(chunk):
             st = stocks_by_id.get(e["stockId"], {})
             payload.append({"i": i, "company": st.get("nameEn") or st.get("name") or "macro",
@@ -1613,6 +1631,9 @@ def refine_with_model(candidates, stocks_by_id, granted=None):
                 payload[-1]["snippet"] = e["snippet"]
             if CAPS.get(e["stockId"]):
                 payload[-1]["marketCap"] = cap_text(e["stockId"])
+            if TOLD.get(e["stockId"]) and e["stockId"] not in told_given:      # once a company, on its first item
+                told_given.add(e["stockId"])
+                payload[-1]["already_told"] = TOLD[e["stockId"]]
         calls += 1
         got = ask_model(CLASSIFY_MODELS, CLASSIFY_SYSTEM, json.dumps(payload, ensure_ascii=False), max_tokens=8000)
         if not got:
@@ -1650,6 +1671,9 @@ def refine_with_model(candidates, stocks_by_id, granted=None):
                 e["kind"] = item["kind"]
             if item.get("subject") in (0, 1, 2):
                 e["subject"] = item["subject"]
+            e.pop("again", None)
+            if item.get("again") in (1, True) and e["stockId"] in told_given:
+                e["again"] = 1
             if is_macro:
                 fx = item.get("effects") or {}
                 e["effects"] = {c: max(-1, min(1, int(fx.get(c, 0) or 0))) for c in CATEGORIES}
@@ -2438,6 +2462,17 @@ Israeli financial newspaper, no word-for-word translation, company names as give
 emojis, no markdown. Return only JSON: {"top": "...", "lines": [{"stock": "...", "text": "..."}]}"""
 
 
+def index_move(series, day):
+    """An index's change on one session (percent), or None when its latest bar is of another day."""
+    return day_change(series) if series and max(series) == day else None
+
+
+def move_day(mv, today):
+    """When the move the owner was told about happened."""
+    day = mv.get("bar") or mv["at"][:10]
+    return "של היום" if day == today else f"מ-{day[8:10]}.{day[5:7]}"
+
+
 def day_change(series):
     vals = [v for _, v in sorted((series or {}).items())]
     return round((vals[-1] / vals[-2] - 1) * 100, 2) if len(vals) >= 2 else None
@@ -2445,7 +2480,13 @@ def day_change(series):
 
 def digest(stocks_out, events, now):
     """The 9:00 / 13:00 / 17:00 / 22:00 summary: written by the model when it can, plain lines otherwise."""
-    since = [e for e in events if (now - parse_iso(e["at"])) < timedelta(hours=5)]
+    # Everything found since the summary before this one. Until Dec 22 it was always the last five hours by the
+    # time of publication, so the 09:00 summary knew nothing of what came between 22:00 and 04:00.
+    hour = now.astimezone(IL).hour
+    gap = min([(hour - h) % 24 or 24 for h in DIGEST_HOURS])
+    hours = max(5, gap)
+    since = [e for e in events if (now - parse_iso(e.get("foundAt") or e["at"])) < timedelta(hours=hours)
+             and (now - parse_iso(e["at"])) < timedelta(hours=notify.OLD_HOURS)]
     seen_story, news = set(), []
     for e in sorted(since, key=lambda e: (-int(bool(e.get("important"))), -e.get("weight", 1))):
         if e.get("story") in seen_story:
@@ -2475,7 +2516,7 @@ def digest(stocks_out, events, now):
             out += [f"• <b>{esc(r.get('stock', ''))}</b>: {esc(clip(clean_he(r['text']), 240))}" for r in rows]
         elif got.get("text"):
             out.append(esc(clip(clean_he(got["text"]), 2500)))
-        return "\n".join(out)
+        return "\n".join(out + again_line(since, stocks_out))
     out = [head]
     any_today = any(is_today(s) for s in stocks_out if "changePct" in s)
     if not any_today:                 # said once, instead of on every line
@@ -2493,8 +2534,20 @@ def digest(stocks_out, events, now):
                    + f" · {DIR_HE[fc['dir']]} ({fc['confidence']}%)"
                    + ((" · לפי הרגל המניה, החדשות נבדקות ברקע" if fc.get("newsDir") else " · לפי הרגל המניה, בלי חדשות")
                       if fc.get("basis") == "base" else " · לפי סוג הדיווח הרשמי" if fc.get("basis") == "filing" else ""))
-    out.append(f"\n<i>{len(since)} כותרות חדשות ב-5 השעות האחרונות</i>")
-    return "\n".join(out)
+    out.append(f"\n<i>{len(since)} כותרות חדשות ב-{hours} השעות האחרונות</i>")
+    return "\n".join(out + again_line(since, stocks_out))
+
+
+def again_line(since, stocks_out):
+    """The important headlines that got no alert because they repeat one already sent: counted, not hidden."""
+    names = dict({s["id"]: s["name"] for s in stocks_out}, macro="מאקרו")
+    n = {}
+    for story in {(e["stockId"], e.get("story") or e["id"]) for e in since if e.get("noAlert") == "again"}:
+        n[story[0]] = n.get(story[0], 0) + 1
+    if not n:
+        return []
+    by = ", ".join(f"{esc(names.get(k, k))} ({v})" for k, v in sorted(n.items(), key=lambda kv: -kv[1]))
+    return [f"\n<i>🔁 ידיעות שחזרו על מה שכבר נשלח, ולכן בלי התראה נפרדת: {by}. כולן באתר.</i>"]
 
 
 POSTMORTEM_SYSTEM = """You review a missed stock forecast for a private investor's tracker, in Hebrew.
@@ -3042,8 +3095,8 @@ def deep_link(arg):
     try:
         if kind == "add":
             return "/add " + base64.urlsafe_b64decode(rest + "=" * (-len(rest) % 4)).decode("utf-8")
-        if kind in ("rm", "mute", "unmute", "alerts"):
-            return {"rm": "/remove ", "mute": "/mute ", "unmute": "/unmute ", "alerts": "/alerts "}[kind] + rest
+        if kind in ("rm", "mute", "unmute", "alerts", "quiet"):     # quiet_0000_0700, quiet_off
+            return {"rm": "/remove ", "mute": "/mute ", "unmute": "/unmute ", "alerts": "/alerts ", "quiet": "/quiet "}[kind] + rest
         if kind == "pa":                      # pa_<id>_<u|d>_<price, with p for the decimal point>
             sid, side, price = rest.rsplit("_", 2)
             return f"/alert {sid} {'above' if side == 'u' else 'below'} {price.replace('p', '.')}"
@@ -3121,7 +3174,7 @@ def handle_commands(watch, state):
             TG["claimed"] = False
             safe(say, "מחובר ✅ מעכשיו ההתראות של מעקב מניות יגיעו לכאן.\n"
                                 "פקודות: /list, /add <שם חברה>, /remove <שם>, /mute <שם>, /unmute <שם>, "
-                                "/alert <שם> above|below <מחיר>")
+                                "/alert <שם> above|below <מחיר>, /quiet 00:00 07:00 (שעות שקט) או /quiet off")
         cmd, _, arg = text.partition(" ")
         cmd, arg = cmd.lower().split("@")[0], arg.strip()
         if cmd == "/start" and arg:
@@ -3140,6 +3193,19 @@ def handle_commands(watch, state):
                 changed = True
                 safe(say, f"{st['name']}: " + ("התראות מושתקות. המניה נשארת במעקב ובסיכומים."
                                                           if st["muted"] else "ההתראות חזרו."))
+            continue
+        if cmd == "/quiet":
+            want = notify.parse_quiet(arg)
+            if want:
+                state["quiet"] = want
+            win = notify.quiet_window(state.get("quiet"))
+            if arg and not want:
+                safe(say, "לא הבנתי את השעות. לדוגמה: /quiet 23:30 07:00, או /quiet off לביטול.")
+            elif win:
+                safe(say, f"שעות שקט: {notify.hhmm(win[0])} עד {notify.hhmm(win[1])}. מה שיקרה בזמן הזה יגיע בהודעה אחת "
+                          "כשהן נגמרות. התראות מחיר שהגדרת נשלחות תמיד. לביטול: /quiet off")
+            else:
+                safe(say, "שעות השקט כבויות: כל התראה תישלח מיד, גם בלילה. להפעלה: /quiet 00:00 07:00")
             continue
         if cmd == "/alert" and arg:
             parts = arg.split()
@@ -3750,11 +3816,25 @@ def run(now=None):
         if len(series) >= 6:
             market_mom[suffix] = round((series[-1] / series[-6] - 1) * 100, 2)
     fund = state.get("fund") or {}
+    watch_changed = False
     CAPS.clear()
     READ_IDS.clear()
+    told_log = state.get("toldLog")
+    if told_log is None:                         # the first scan that keeps this log: from the stored headlines
+        told_log, once = [], set(state.get("toldStories") or [])
+        for e in sorted(events, key=lambda e: e.get("foundAt") or e["at"]):
+            if e.get("important") and e.get("story") in once:
+                once.discard(e["story"])
+                notify.remember(told_log, e, e.get("foundAt") or e["at"])
+    TOLD.clear()
+    TOLD.update(notify.told_titles(told_log, now))
     CAPS.update({k: (v["marketCap"], "₪" if str(v.get("currency", "")).upper() in ("ILS", "ILA") else "$")
                  for k, v in fund.items() if isinstance(v, dict) and v.get("marketCap")})
     fund_budget = 4                              # company facts are refreshed once a day, a few per scan
+    for st in watch["stocks"]:
+        cat = category_of(fund.get(st["id"])) if st.get("category") in (None, "", "other") else None
+        if cat:
+            st["category"], watch_changed = cat, True
     hist_by_id = {}
     seen_bars = dict(state.get("bars") or {})    # the latest daily bars each scan saw, to fill holes in the feed
     quotes = {}                                  # latest price and its time per stock, for the paper portfolio
@@ -3764,7 +3844,9 @@ def run(now=None):
         if got and got[0]:
             fx = round(got[0][-1][1], 4)
     alerts, new_events, stocks_out, prices = [], [], [], {}
-    watch_changed = False
+    heavy = {}                                   # how weighty each alert is, for the order of the morning message
+    sharp, found_why = [], []                    # sharp moves of this scan; reasons found now for earlier ones
+    sharp_log = state.get("sharp") or {}         # per stock: the move last reported on its latest session
     first_run = not state.get("seen")
 
     open_moves = {u["stockId"]: u for u in unexplained
@@ -3935,6 +4017,8 @@ def run(now=None):
                     u["explainedBy"] = e["title"]
             hours = round((now - parse_iso(mv["at"])).total_seconds() / 3600)
             st = stocks_by_id[e["stockId"]]
+            if not st.get("muted"):
+                found_why.append((e, mv))
             q = e.get("q") or ""
             added = bool(q) and q not in st.get("queries", []) and q not in learned.get(st["id"], [])
             if added:
@@ -4094,24 +4178,26 @@ def run(now=None):
             bar_day = prices[st["id"]][1].date().isoformat() if st["id"] in prices else today_il
             if state.get("alertV") != 2 and st["id"] in prices:
                 mend_move_keys(alerted, unexplained, st["id"], bar_day)
-            big_now = False
-            if change is not None and abs(change) >= BIG_MOVE_PCT and alerted.get(st["id"]) != bar_day and not st.get("muted"):
-                alerted[st["id"]] = bar_day
-                big_now = True
-                alerts.append(f"⚡ <b>{esc(st['name'])}</b>: תנועה חריגה {'היום' if bar_day == today_il else 'ביום המסחר האחרון'}, {pct(change)}")
-            # a sharp move nobody explained: say so, and keep digging in the next scans
-            mid = f"{st['id']}-{bar_day}"
-            if change is not None and abs(change) >= UNEXPLAINED_PCT and not any(u["id"] == mid for u in unexplained):
-                mv = {"id": mid, "stockId": st["id"], "at": iso(now), "changePct": round(change, 2), "bar": bar_day}
-                why = next((e for e in events if e["stockId"] == st["id"] and explains(e, mv)), None)
+            swing = notify.usual_swing(hist_by_id[st["id"]][1]) if st["id"] in hist_by_id else None
+            rec = sharp_log.get(st["id"]) or {}
+            rec = rec if rec.get("bar") == bar_day else {}
+            if change is not None and not rec and alerted.get(st["id"]) == bar_day:
+                rec = sharp_log[st["id"]] = {"bar": bar_day, "c": round(change, 2), "n": 1}    # alerted before sizes were kept
+            how = "" if change is None else notify.grew(rec["c"], change, swing) if rec else \
+                "new" if notify.is_sharp(change, swing) else ""
+            mv = {"id": f"{st['id']}-{bar_day}", "stockId": st["id"], "at": iso(now), "changePct": round(change or 0, 2),
+                  "bar": bar_day}
+            why = next((e for e in events if e["stockId"] == st["id"] and explains(e, mv)), None) if how else None
+            # a sharp move nobody explained: the alert says so, and the next scans keep digging
+            if how and not any(u["id"] == mv["id"] for u in unexplained):
                 if why:      # kept with its reason: once the reason aged, the same bar used to be reported as unexplained
                     mv["explainedBy"] = why["title"]
-                elif big_now:        # one message for the move and its missing reason, not two
-                    alerts[-1] += "\n❓ לא נמצאה סיבה בחדשות. ממשיך לחפש בסריקות הבאות."
-                else:
-                    alerts.append(f"❓ <b>{esc(st['name'])}</b> זזה {pct(change)} ולא נמצאה סיבה בחדשות.\n"
-                                  "ממשיך לחפש בסריקות הבאות.")
                 unexplained.append(mv)
+            if how and not st.get("muted") and rec.get("n", 0) < notify.SHARP_WORDS_MAX:
+                alerted[st["id"]] = bar_day
+                sharp_log[st["id"]] = {"bar": bar_day, "c": round(change, 2), "n": rec.get("n", 0) + 1}
+                sharp.append({"st": st, "change": change, "swing": swing, "bar": bar_day, "how": how, "last": rec.get("c"),
+                              "why": why})
         stocks_out.append(out)
 
     update_reactions(events, hist_by_id, bench, REACT, now)
@@ -4294,8 +4380,23 @@ def run(now=None):
         for k in ("titleHe", "summary", "effect"):
             if e.get(k) and HEB_RE.search(e[k]):
                 e[k] = clean_he(e[k])
+    # Sharp moves, now that every stock's change is known: what did its sector and its market do on that session?
+    for m in sharp:
+        st = m["st"]
+        side = ".TA" if st["ticker"].endswith(".TA") else ""
+        peers = [(o["name"], o["changePct"]) for o in stocks_out
+                 if o["id"] != st["id"] and "changePct" in o and o.get("barDate") == m["bar"]
+                 and SECTOR_OF.get(o.get("category"), o.get("category")) == SECTOR_OF.get(st.get("category"), st.get("category"))
+                 and st.get("category") not in (None, "other")
+                 and (stocks_by_id[o["id"]].get("ticker") or "").endswith(".TA") == bool(side)]
+        block = notify.sharp_block(st["name"], m["change"], m["swing"], m["bar"] == today_il, m["how"], m["last"], peers,
+                                   index_move(bench.get(BENCH[side]), m["bar"]), side, st.get("category"),
+                                   m["why"] and clip(m["why"].get("titleHe") or m["why"]["title"], 200))
+        heavy[block] = 5
+        alerts.append(block)
     # one alert per story: when several outlets report the same thing, the best report speaks for all of them
     told = state.get("toldStories") or []
+    late_why = {e["id"]: (e, mv) for e, mv in found_why}
     by_story = {}
     for e in new_events:
         if e["important"] and not stocks_by_id.get(e["stockId"], {}).get("muted") and e.get("story") not in told:
@@ -4303,12 +4404,23 @@ def run(now=None):
     for story, group in by_story.items():
         group.sort(key=lambda x: (-x.get("weight", 1), -x.get("quality", 0)))
         e = group[0]
+        held_back = notify.hold_back(e, told_log, now)
+        if held_back:                    # kept on the site and in the next summary, without an alert of its own
+            for x in group:
+                x["noAlert"] = held_back
+            if held_back == "again":     # an old report does not close its story: a fresh one on it may still alert
+                told.append(story)
+            continue
         others = {x["source"] for x in events if x.get("story") == story and x["source"] != e["source"]}
         told.append(story)
+        notify.remember(told_log, e, iso(now))
         who = names.get(e["stockId"], "מאקרו")
         lean = {"up": "נוטה לעלייה", "down": "נוטה לירידה", "flat": "כיוון לא ברור"}[e["impact"]]
         lines = [f"{DIR_ICON[e['impact']]} <b>{esc(who)}</b> · {esc(e['label'])} · {lean}",
                  f"<b>{esc(e.get('titleHe') or bare_title(e['title'], e.get('source', '')))}</b>"]
+        mv = next((late_why.pop(x["id"])[1] for x in group if x["id"] in late_why), None)
+        if mv:
+            lines.append(f"🔎 זו סיבה אפשרית לתנועה {move_day(mv, today_il)} ({pct(mv['changePct'])})")
         if e.get("summary"):
             lines.append(f"💡 {esc(e['summary'])}")
         if e.get("effect"):
@@ -4319,36 +4431,67 @@ def run(now=None):
         src = f'🔗 <a href="{html.escape(e["url"])}">{esc(e.get("source") or "לכתבה")}</a>'
         if others:
             src += f" · דווח גם ב-{len(others)} מקורות נוספים"
+        if notify.age_line(e["at"], now):
+            lines.append(notify.age_line(e["at"], now))
         lines.append(src)
+        heavy["\n".join(lines)] = e.get("weight", 1)
         alerts.append("\n".join(lines))
     state["toldStories"] = told[-400:]
+    # The owner was told "no reason found" about these moves: when one turns up, say so. Until Dec 22 it only
+    # became a lesson on the site.
+    for e, mv in late_why.values():
+        block = "\n".join([f"🔎 <b>{esc(names.get(e['stockId'], ''))}</b>: נמצאה סיבה אפשרית לתנועה {move_day(mv, today_il)} ({pct(mv['changePct'])})",
+                           f"<b>{esc(e.get('titleHe') or bare_title(e['title'], e.get('source', '')))}</b>"]
+                          + ([f"💡 {esc(e['summary'])}"] if e.get("summary") else [])
+                          + [x for x in [notify.age_line(e["at"], now)] if x]
+                          + [f'🔗 <a href="{html.escape(e["url"])}">{esc(e.get("source") or "לכתבה")}</a>'])
+        heavy[block] = 4
+        alerts.append(block)
 
     search_info = search_summary(state, ai_terms, learned, now)
     kpis = [k for k in (state.get("kpi") or []) if k.get("date") != today_il]
     snap = safe(kpi_snapshot, forecasts, search_info, paper_sum, lessons, model, now)
     kpis = (kpis + ([snap] if snap else []))[-90:]
+    # Quiet hours: what was built now waits for one message when they end. A price the owner asked about does not.
+    window = notify.quiet_window(state.get("quiet"))
+    quiet = notify.is_quiet(now, window) and not first_run
+    held, night, built = list(state.get("held") or []), [], len(alerts)
+    if quiet:
+        wait = [a for a in alerts if not a.startswith(notify.URGENT)]
+        held = (held + [{"at": iso(now), "w": heavy.get(a, 3), "text": a} for a in wait])[-notify.HELD_KEEP:]
+        alerts = [a for a in alerts if a.startswith(notify.URGENT)]
+    elif held:
+        night, held = held, []
     digest_key = f"{today_il}-{hour_il}"
-    message = None
+    message, summary = None, []
     if first_run:
         parts_msg = [f"✅ <b>מעקב המניות הופעל</b>\n{len(stocks_out)} מניות במעקב. מעכשיו יגיעו לכאן התראות וסיכומים."]
     else:
-        parts_msg = alerts[:10]
+        parts_msg = (notify.night_blocks(night) if night else []) + alerts[:10]
         if len(alerts) > 10:     # the rest used to be dropped without a word, though each was marked as sent
             parts_msg.append(f"ועוד {len(alerts) - 10} התראות בסריקה הזאת, כולן באתר: {SITE_URL}")
         if hour_il in DIGEST_HOURS and state.get("lastDigest") != digest_key:
-            parts_msg.append(digest(stocks_out, events, now))
+            summary.append(digest(stocks_out, events, now))
             if hour_il == DIGEST_HOURS[-1] and kpis:   # the evening digest carries the day's improvement report
                 report = safe(improvement_report, kpis, lessons, paper_sum, now, state.get("study"), state.get("research"))
                 if report:
-                    parts_msg.append(report)
-    message = "\n\n".join(parts_msg) if parts_msg else None
+                    summary.append(report)
+        if not quiet:
+            parts_msg, summary = parts_msg + summary, []
+    message = "\n\n".join(parts_msg + summary) or None
     if hour_il in DIGEST_HOURS:
         state["lastDigest"] = digest_key
     sent = bool(parts_msg) and (safe(send_all, parts_msg, default=False) or False)
+    if summary:                  # a summary whose hour falls inside the quiet hours arrives without a sound
+        TG["silent"] = True
+        sent = (safe(send_all, summary, default=False) or False) or sent
+        TG["silent"] = False
+    if night and not sent:       # Telegram did not take the morning message: it waits for the next scan
+        held = night
     if sent:
         state["lastAlert"] = iso(now)
-    if not first_run and alerts:
-        safe(push_all, state, alerts[:10])
+    if not first_run and (alerts or (night and sent)):
+        safe(push_all, state, ([notify.night_push(night)] if night and sent else []) + alerts[:10])
 
     if watch_changed:
         WATCH.write_text(json.dumps(watch, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -4377,6 +4520,7 @@ def run(now=None):
                        "telegram": telegram_state(), "newsPaused": NEWS["paused"], "sources": sources_state,
                        "weekly": state.get("weeklyText"), "bot": bot, "tgTo": (state.get("tgBot") or {}).get("to"),
                        "lastAlert": state.get("lastAlert"),
+                       "quiet": state.get("quiet") or notify.QUIET_DEFAULT, "held": len(held),
                        "pushKey": safe(webpush.public_key, secret("TELEGRAM_TOKEN")) if secret("TELEGRAM_TOKEN") else None,
                        "pushOn": len(state.get("push") or []), "lastPush": state.get("lastPush"),
                        "market": {"sp500_5d": market_mom.get(""), "ta125_5d": market_mom.get(".TA"),
@@ -4399,6 +4543,7 @@ def run(now=None):
                "toldStories": state.get("toldStories"), "paper": paper_state, "paperAvoid": avoid, "fx": fx,
                "bars": seen_bars, "judgeV": state.get("judgeV"), "memV": state.get("memV"), "alertV": 2,
                "waiting": state.get("waiting") or [],
+               "quiet": state.get("quiet"), "held": held, "toldLog": told_log, "sharp": sharp_log,
                "kpi": kpis, "research": state.get("research"), "study": state.get("study"),
                "backfill": state.get("backfill"), "more": state.get("more")}
     # a refused key can only be fixed in GitHub's secrets, which a running job does not see: ask the loop
@@ -4412,8 +4557,9 @@ def run(now=None):
     DATA.write_text(json.dumps(public, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     STATE.write_text(json.dumps(private, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     result = dict(public, **private)
-    print(f"stocks={len(stocks_out)} new_events={len(new_events)} alerts={len(alerts)} telegram_sent={sent} "
-          f"model_calls_today={BUDGET['used']}")
+    # alerts: built by this scan, whether sent or held; held: waiting for the end of the quiet hours; night: released
+    print(f"stocks={len(stocks_out)} new_events={len(new_events)} alerts={built} held={len(held)} night={len(night)} "
+          f"telegram_sent={sent} model_calls_today={BUDGET['used']}")
     return result, message
 
 

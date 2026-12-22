@@ -1,0 +1,334 @@
+"""Quiet hours, repeats, old headlines and sharp moves in context. Run: python tests/test_notify.py"""
+import json
+import os
+import shutil
+import sys
+import tempfile
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scanner"))
+import notify  # noqa: E402
+import scan  # noqa: E402
+
+tmp = Path(tempfile.mkdtemp())
+shutil.copy(scan.WATCH, tmp / "watchlist.json")
+scan.WATCH = tmp / "watchlist.json"
+scan.DATA, scan.STATE, scan.ANALYSIS = tmp / "data.json", tmp / "state.json", tmp / "analysis.json"
+sent, silent, pushed, commands = [], [], [], []
+TELEGRAM_UP = {"on": True}
+
+
+def telegram(text):
+    if not TELEGRAM_UP["on"]:
+        return False
+    (silent if scan.TG.get("silent") else sent).append(text)
+    return True
+
+
+scan.send_telegram = telegram
+scan.push_all = lambda state, blocks: pushed.extend(blocks) or True
+scan.fetch_commands = lambda offset: [commands.pop(0)] if commands else []
+scan.translate_he = lambda text: "תרגום: " + text
+scan.fetch_fundamentals = lambda ticker: None
+scan.fetch_bing = lambda q, lang: []
+scan.fetch_yahoo = lambda ticker: []
+scan.sec_ciks = lambda: {}
+scan.fetch_maya = lambda now: []
+scan.extra_sources = lambda *a, **k: ([], [], {}, {})
+scan.reddit_posts = lambda terms: None
+scan.fetch_sentiment = lambda sym: None
+scan.ask_model = lambda *a, **k: None
+scan.research.BARS, scan.research.ARCHIVE, scan.research.MODEL = tmp / "bars.json", tmp / "archive.json", tmp / "model.json"
+scan.research.fetch_daily = lambda ticker: None
+WATCH = json.loads(scan.WATCH.read_text(encoding="utf-8"))
+BY = {s["id"]: s for s in WATCH["stocks"]}
+UTC = timezone.utc
+state = lambda: json.loads(scan.STATE.read_text(encoding="utf-8"))
+public = lambda: json.loads(scan.DATA.read_text(encoding="utf-8"))
+
+
+def fresh(**extra):
+    """Start over: a bot that has run before, with nothing stored."""
+    scan.STATE.write_text(json.dumps(dict({"seen": ["earlier"]}, **extra)))
+    if scan.DATA.exists():
+        scan.DATA.unlink()
+    for box in (sent, silent, pushed, commands):
+        box.clear()
+
+
+def clear():
+    for box in (sent, silent, pushed):
+        box.clear()
+
+
+MOVES = {}          # ticker -> the last sessions' moves in percent
+
+
+def bars(day, moves):
+    """Forty sessions swinging 1% either way, then one a move, the last on this day."""
+    vals = [100.0]
+    for i in range(40):
+        vals.append(vals[-1] * (1.01 if i % 2 else 1 / 1.01))
+    for m in moves:
+        vals.append(vals[-1] * (1 + m / 100))
+    at = day.replace(hour=14, minute=30)
+    return [(at - timedelta(days=len(vals) - 1 - i), v) for i, v in enumerate(vals)]
+
+
+DAY = {"at": datetime(2026, 12, 14, 19, 0, tzinfo=UTC)}
+
+
+def prices(ticker):
+    if ticker == "ILS=X":
+        return bars(DAY["at"], (0.0,)), "ILS"
+    got = bars(DAY["at"], MOVES.get(ticker, (0.1,)))
+    return ([(t, c * 100) for t, c in got], "ILA") if ticker.endswith(".TA") and not ticker.startswith("^") else (got, "USD")
+
+
+scan.fetch_prices = prices
+NEWS = []
+
+
+def news(query, lang, *a, **k):
+    return [dict(n) for n in NEWS if n["q"] == query]
+
+
+scan.fetch_news = news
+
+
+def story(sid, title, at, source="Reuters"):
+    return {"q": BY[sid]["queries"][0], "title": title, "source": source, "url": f"https://example.com/{abs(hash(title))}", "at": at}
+
+
+# 1. Times of day and the window, also across midnight.
+assert [notify.clock(x) for x in ("7", "07:30", "7.30", "0730", "2330", "24:00", "25", "7:75", "abc", "")] == \
+    [420, 450, 450, 450, 1410, 0, None, None, None, None]
+assert notify.parse_quiet("23:30 07:00") == "23:30-07:00" == notify.parse_quiet("2330_0700") == notify.parse_quiet("23:30-7")
+assert notify.parse_quiet("off") == "off" and notify.parse_quiet("7 7") is None and notify.parse_quiet("23") is None
+at = lambda h, m=0: datetime(2026, 12, 14, h, m, tzinfo=scan.IL)
+night = notify.quiet_window("23:30-07:00")
+assert [notify.is_quiet(at(*t), night) for t in ((23, 29), (23, 30), (0, 0), (6, 59), (7, 0), (12, 0))] == [False, True, True, True, False, False]
+usual = notify.quiet_window(None)
+assert [notify.is_quiet(at(*t), usual) for t in ((23, 59), (0, 0), (6, 59), (7, 0))] == [False, True, True, False]
+assert notify.quiet_window("off") is None and not notify.is_quiet(at(3), None)
+print("1 ok: the window, also across midnight")
+
+# 2. A night: two scans hold what they find, the morning scan sends one message, and the next scan sends nothing.
+fresh()
+t0 = datetime(2026, 12, 14, 23, 0, tzinfo=UTC)              # Tuesday 01:00 in Israel
+NEWS[:] = [story("nvda", "NVIDIA wins contract worth $2 billion with US agency", t0 - timedelta(minutes=20))]
+scan.run(t0)
+assert not sent and not silent and not pushed, (sent, silent, pushed)
+assert len(state()["held"]) == 1 and public()["meta"]["held"] == 1 and public()["meta"]["quiet"] == "00:00-07:00"
+NEWS[:] = [story("amd", "AMD wins contract worth $3 billion with cloud provider", t0 + timedelta(hours=2))]
+scan.run(t0 + timedelta(hours=2, minutes=15))
+assert not sent and len(state()["held"]) == 2                  # the first one is still there after another scan
+NEWS[:] = []
+scan.run(t0 + timedelta(hours=5, minutes=45))                 # 06:45: still quiet
+assert not sent and len(state()["held"]) == 2
+TELEGRAM_UP["on"] = False
+scan.run(t0 + timedelta(hours=6, minutes=5))                  # 07:05, but Telegram does not answer: nothing is lost
+assert len(state()["held"]) == 2 and not pushed
+TELEGRAM_UP["on"] = True
+scan.run(t0 + timedelta(hours=6, minutes=10))                 # 07:10
+assert len(sent) == 1 and "בזמן שעות השקט" in sent[0] and "2 התראות" in sent[0], sent
+assert "01:00" in sent[0] and "03:15" in sent[0] and sent[0].index("01:00") < sent[0].index("03:15"), sent[0]
+assert sent[0].count("🔗") == 2 and "📈" not in sent[0]
+assert len(pushed) == 1 and pushed[0].startswith("🌙") and pushed[0].count("•") == 2, pushed
+assert state()["held"] == [] and public()["meta"]["held"] == 0
+clear()
+scan.run(t0 + timedelta(hours=6, minutes=15))
+assert not sent and not pushed
+print("2 ok: a night's alerts arrive once, in the morning, in one message")
+
+# 3. The command: set, show, switch off (what waited is released at once), and the site's buttons.
+fresh()
+NEWS[:] = [story("nvda", "NVIDIA wins contract worth $2 billion with US agency", t0 - timedelta(minutes=20))]
+scan.run(t0)
+assert len(state()["held"]) == 1
+NEWS[:] = []
+commands[:] = [(5, "/quiet off")]
+scan.run(t0 + timedelta(minutes=5))
+assert any("כבויות" in m for m in sent) and any("בזמן שעות השקט" in m for m in sent), sent
+assert state()["quiet"] == "off" and state()["held"] == [] and public()["meta"]["quiet"] == "off"
+clear()
+NEWS[:] = [story("amd", "AMD wins contract worth $3 billion with cloud provider", t0)]
+scan.run(t0 + timedelta(minutes=10))
+assert len(sent) == 1 and "AMD" in sent[0]                     # switched off: alerts at night again
+clear()
+commands[:] = [(6, "/start quiet_2330_0630")]
+NEWS[:] = []
+scan.run(t0 + timedelta(minutes=15))
+assert state()["quiet"] == "23:30-06:30" and "23:30 עד 06:30" in sent[0], sent
+clear()
+commands[:] = [(7, "/quiet לילה")]
+scan.run(t0 + timedelta(minutes=20))
+assert "לא הבנתי" in sent[0] and state()["quiet"] == "23:30-06:30"
+print("3 ok: the hours can be changed and switched off")
+
+# 4. A price the owner asked about goes out at night; a summary inside the quiet hours arrives without a sound.
+fresh()
+w = json.loads(scan.WATCH.read_text(encoding="utf-8"))
+next(s for s in w["stocks"] if s["id"] == "amd")["alerts"] = [{"side": "above", "price": 1.0}]
+scan.WATCH.write_text(json.dumps(w, ensure_ascii=False), encoding="utf-8")
+scan.run(t0)
+assert len(sent) == 1 and sent[0].lstrip(scan.RLM).startswith("🔔") and not state()["held"], sent
+fresh(quiet="21:00-10:00")
+scan.run(datetime(2026, 12, 14, 7, 5, tzinfo=UTC))             # 09:05 in Israel, inside the window
+assert not sent and len(silent) == 1 and "סיכום מעקב מניות" in silent[0], (sent, silent)
+assert scan.TG["silent"] is False
+print("4 ok: price alerts at any hour, a summary in the window without a sound")
+
+# 5. Which headlines get an alert of their own.
+now = datetime(2026, 12, 14, 12, 0, tzinfo=UTC)
+iso = scan.iso
+head = lambda **k: dict({"stockId": "ant", "title": "t", "weight": 3, "dir": -1, "at": iso(now - timedelta(hours=1))}, **k)
+log = []
+notify.remember(log, head(title="Anthropic slows AI development to curb risks"), iso(now - timedelta(hours=20)))
+assert notify.hold_back(head(), log, now) == ""                             # the reader did not call it a repeat
+assert notify.hold_back(head(again=1), log, now) == "again"
+assert notify.hold_back(head(again=1, weight=4), log, now) == ""            # weightier than what was sent
+assert notify.hold_back(head(again=1, dir=1), log, now) == ""               # points the other way
+assert notify.hold_back(head(again=1, stockId="nvda"), log, now) == ""      # another company
+assert notify.hold_back(head(again=1), log, now + timedelta(hours=60)) == "old"
+assert notify.hold_back(head(again=1, at=iso(now + timedelta(hours=59))), log, now + timedelta(hours=60)) == ""     # told too long ago
+assert notify.hold_back(head(at=iso(now - timedelta(hours=40))), [], now) == "old"
+assert notify.hold_back(head(at=iso(now - timedelta(hours=40)), weight=5), [], now) == ""
+assert notify.age_line(iso(now - timedelta(hours=2)), now) == ""
+assert notify.age_line(iso(now - timedelta(hours=5)), now) == "🕐 פורסם היום בשעה 09:00"
+assert notify.age_line(iso(now - timedelta(hours=16)), now) == "🕐 פורסם אתמול בשעה 22:00"
+assert notify.age_line(iso(now - timedelta(hours=60)), now) == "🕐 פורסם ב-12.12 בשעה 02:00"
+print("5 ok: old headlines and repeats are held back, news is not")
+
+# 6. The reader gets what was already alerted once a company, and its word counts only where it had the list.
+os.environ["GEMINI_API_KEY"] = "test-key"
+scan.LLM.clear(), scan.CALLS.clear(), scan.TOLD.clear()
+scan.BUDGET["used"] = 0
+scan.TOLD.update(ant=["Anthropic slows AI development to curb risks"])
+asked = {}
+
+
+def reader(kind, system, user, max_tokens=0):
+    items = json.loads(user)
+    asked.update(items=items, system=system)
+    return {"items": [{"i": it["i"], "relevant": True, "type": "statement", "dir": -1, "weight": 3, "why": "סיבה.", "he": "כותרת בעברית",
+                       "again": 1} for it in items]}
+
+
+real = scan.ask_model
+scan.ask_model = reader
+ev = lambda i, sid: {"id": i, "stockId": sid, "title": f"headline {i}", "source": "Reuters", "quality": 0.9, "at": iso(now), "classifiedBy": "rules",
+                     "weight": 1, "dir": 0, "norule": True, "impact": "flat", "important": False}
+got = {e["id"]: e for e in scan.refine_with_model([ev("a", "ant"), ev("b", "ant"), ev("c", "nvda")], BY, granted=1)}
+given = [it.get("already_told") for it in asked["items"]]
+assert sum(bool(g) for g in given) == 1 and next(it for it in asked["items"] if it.get("already_told"))["company"] == "Anthropic", asked
+assert got["a"].get("again") == 1 == got["b"].get("again") and "again" not in got["c"]
+assert "already_told" in asked["system"]
+scan.ask_model = real
+os.environ.pop("GEMINI_API_KEY")
+print("6 ok: the reader knows what was already alerted")
+
+# 7. Through a scan: a repeat and an old headline send nothing, stay on the site, and the summary counts the repeat.
+fresh()
+noon = datetime(2026, 12, 15, 10, 0, tzinfo=UTC)               # Tuesday 12:00 in Israel
+NEWS[:] = [story("nvda", "NVIDIA wins contract worth $2 billion with US agency", noon - timedelta(minutes=30))]
+scan.run(noon)
+assert len(sent) == 1 and state()["toldLog"][-1]["s"] == "nvda"
+clear()
+real_refine = scan.refine_with_model
+
+
+def refine(cands, stocks, granted=None):
+    kept = real_refine(cands, stocks, granted)
+    for e in kept:
+        e["again"] = 1
+    return kept
+
+
+scan.refine_with_model = refine
+NEWS[:] = [story("nvda", "NVIDIA to acquire chip designer in $9 billion deal", noon + timedelta(minutes=10), "Benzinga")]
+scan.run(noon + timedelta(minutes=15))
+scan.refine_with_model = real_refine
+rep = [e for e in public()["updates"] if e.get("noAlert") == "again"]
+assert not sent and len(rep) == 1, (sent, [(e["title"], e.get("noAlert"), e.get("important")) for e in public()["updates"]])
+NEWS[:] = [story("amd", "AMD wins contract worth $3 billion with cloud provider", noon - timedelta(hours=45))]
+scan.run(noon + timedelta(minutes=30))
+assert not sent and [e["noAlert"] for e in public()["updates"] if e["stockId"] == "amd"] == ["old"], sent
+NEWS[:] = []
+scan.run(noon + timedelta(hours=1, minutes=5))                 # the 13:00 summary
+assert len(sent) == 1 and "ידיעות שחזרו על מה שכבר נשלח" in sent[0] and "NVIDIA (1)" in sent[0], sent
+print("7 ok: repeats and old headlines are not alerts, and are not hidden")
+
+# 8. The morning summary covers the whole night.
+rows = [{"id": "nvda", "name": "NVIDIA"}]
+early = {"id": "e1", "stockId": "nvda", "title": "x", "titleHe": "ידיעה מחצות", "important": True, "weight": 4,
+         "at": "2026-12-14T21:30:00Z", "foundAt": "2026-12-14T21:40:00Z"}
+nine = datetime(2026, 12, 15, 7, 0, tzinfo=UTC)
+assert "ידיעה מחצות" in scan.digest(rows, [early], nine)
+assert "ידיעה מחצות" not in scan.digest(rows, [early], nine + timedelta(hours=4))
+print("8 ok: the 09:00 summary knows what came at midnight")
+
+# 9. Sharp for this stock: measured against its own usual day.
+calm = [(i, v) for i, (_, v) in enumerate(bars(DAY["at"], (0.1,)))]
+assert 0.9 < notify.usual_swing(calm) < 1.1 and notify.usual_swing(calm[:8]) is None
+assert notify.is_sharp(2.6, 1.0) and not notify.is_sharp(2.4, 1.0)           # a bank
+assert not notify.is_sharp(4.5, 4.0) and notify.is_sharp(6.1, 4.0)           # a jumpy stock
+assert notify.is_sharp(8.1, 7.0) and notify.is_sharp(-4.2, None) and not notify.is_sharp(3.9, None)
+assert notify.grew(-3.0, -4.0, 1.0) == "" and notify.grew(-3.0, -5.6, 1.0) == "more" and notify.grew(-3.0, 2.7, 1.0) == "turned"
+assert notify.sector_view(-3, [-2.4, -2.0, -0.6], -0.4) == "sector" and notify.sector_view(-3, [0.2, 0.1], 0.3) == "alone"
+assert notify.sector_view(-3, [0.4], -1.2) == "market" and notify.sector_view(-3, [], None) == ""
+print("9 ok: sharp is relative to the stock")
+
+# 10. The alert says what the sector and the market did, grows once, and tells when a reason turns up.
+fresh()
+ta = [s for s in WATCH["stocks"] if s.get("category") == "defense" and (s.get("ticker") or "").endswith(".TA")]
+MOVES.clear()
+MOVES.update({s["ticker"]: (-2.0,) for s in ta})
+MOVES[BY["eslt"]["ticker"]] = (-3.0,)
+MOVES["^TA125.TA"] = (-0.4,)
+DAY["at"] = datetime(2026, 12, 15, 10, 0, tzinfo=UTC)
+scan.run(DAY["at"])
+assert len(sent) == 1, sent
+block = next(b for b in sent[0].split("\n\n") if BY["eslt"]["name"] in b.split("\n")[0])
+assert sent[0].count("⚡") == 1 and "כל הענף" in block and "ת״א-125" in block and "לא נמצאה סיבה" in block and "יום רגיל" in block, block
+clear()
+scan.run(DAY["at"] + timedelta(minutes=5))
+assert not sent
+MOVES[BY["eslt"]["ticker"]] = (-6.0,)
+scan.run(DAY["at"] + timedelta(minutes=10))
+assert len(sent) == 1 and "התנועה התחזקה" in sent[0], sent
+clear()
+NEWS[:] = [story("eslt", "Elbit Systems faces antitrust investigation over export pricing", DAY["at"] - timedelta(hours=1))]
+scan.run(DAY["at"] + timedelta(minutes=15))
+assert len(sent) == 1 and "סיבה אפשרית לתנועה" in sent[0], (sent, public()["updates"])
+clear()
+NEWS[:] = []
+scan.run(DAY["at"] + timedelta(minutes=20))
+assert not sent, sent
+print("10 ok: a sharp move comes with its context, and its reason when found")
+
+# 11. A muted stock's move is recorded, not sent; a missing category is taken from the company's industry.
+fresh()
+w = json.loads(scan.WATCH.read_text(encoding="utf-8"))
+for s in w["stocks"]:
+    s["muted"] = s["id"] == "eslt"
+    if s["id"] == "nvda":
+        s["category"] = "other"
+scan.WATCH.write_text(json.dumps(w, ensure_ascii=False), encoding="utf-8")
+scan.STATE.write_text(json.dumps({"seen": ["earlier"], "fund": {"nvda": {"industry": "Semiconductors", "day": "2026-12-15"}}}))
+scan.run(DAY["at"])
+assert not sent and any(u["stockId"] == "eslt" for u in state()["unexplained"]), sent
+assert next(s for s in json.loads(scan.WATCH.read_text(encoding="utf-8"))["stocks"] if s["id"] == "nvda")["category"] == "chips"
+assert scan.category_of({"industry": "Banks - Regional"}) == "banks" and scan.category_of({"industry": "Oil & Gas"}) is None and scan.category_of(None) is None
+print("11 ok: muted stays silent; the category is healed")
+
+# 12. More alerts than the message shows: the weightiest are written out, the rest counted.
+many = [{"at": f"2026-12-15T0{i % 6}:{i:02d}:00Z", "w": 5 if i == 3 else 3, "text": f"🔴 <b>S{i}</b> · x\n<b>headline {i}</b>\n💡 why\n📈 long\n🔗 link"}
+        for i in range(20)]
+blocks = notify.night_blocks(many)
+assert len(blocks) == 1 + notify.HELD_SHOWN and "20 התראות" in blocks[0] and any("headline 3<" in b for b in blocks)
+assert all("📈" not in b and "💡" in b for b in blocks[1:]) and notify.night_push(many).count("•") == 4
+assert "התראה אחת" in notify.night_blocks(many[:1])[0]
+print("12 ok: a busy night stays readable")
+print("ALL OK")

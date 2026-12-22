@@ -61,6 +61,8 @@ header.top h1{font:800 24px/1.1 var(--display)}
 .av .dot{top:-4px;inset-inline-end:-4px;border:2px solid var(--card)}
 .star{position:absolute;bottom:-6px;inset-inline-end:-6px;font-size:15px;line-height:1;color:var(--warn);text-shadow:0 0 2px var(--card)}
 .acts{display:flex;flex-wrap:wrap;gap:8px}
+.qrow{display:flex;flex-wrap:wrap;gap:10px 18px}.qrow label{display:flex;align-items:center;gap:8px;font-size:14.5px}
+.qrow input{width:auto;min-width:104px;min-height:44px;font:inherit;padding:8px 12px;border:1px solid var(--line);border-radius:12px;background:var(--card2);color:inherit}
 .act{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);background:var(--card);border-radius:999px;padding:8px 14px;font-size:14px;min-height:40px;text-decoration:none;color:inherit}
 .act[aria-pressed="true"]{background:var(--warnbg);border-color:var(--warnbg);color:var(--warn);font-weight:700}
 .act.danger{color:var(--down)}
@@ -377,6 +379,12 @@ form.add input{flex:1 1 180px;min-width:0;padding:11px 14px;border:1px solid var
     <button class="btn ghost sm" type="button" id="pushBtn" hidden style="align-self:flex-start">📲 התראות לטלפון גם כשהאתר סגור</button>
     <div class="note" id="pushBox" hidden></div>
   </div>
+  <div class="panel" id="quietPanel" hidden>
+    <h3>שעות שקט</h3>
+    <p class="note" id="quietNote"></p>
+    <div class="qrow"><label>משעה <input type="time" id="quietA"></label><label>עד שעה <input type="time" id="quietB"></label></div>
+    <div class="acts" id="quietActs"></div>
+  </div>
   <div class="panel" id="pendingPanel" hidden><h3>ממתינות להוספה</h3><div id="pendingList"></div></div>
   <div class="panel"><h3>במעקב עכשיו</h3><div id="activeList"></div></div>
   <div class="panel" id="archPanel" hidden><h3>מניות שהוסרו</h3><div id="archList"></div></div>
@@ -574,6 +582,7 @@ function updCard(u,withStock,more){var d=dirOf(u.impact),c=el("article","upd "+(
   if(withStock){var n=stockName(u.stockId);if(n)m.appendChild(el("span","who",n))}
   if(u.live)m.appendChild(el("span","tag live","⚡ חי"));else m.appendChild(el("span","tag",u.label||TYPE[u.type]||"עדכון"));
   if(u.important)m.appendChild(el("span","tag imp","חשוב"));
+  if(u.noAlert)m.appendChild(el("span","tag soft",u.noAlert==="again"?"חוזר על ידיעה שכבר נשלחה":"נמצא באיחור, בלי התראה"));
   if(KIND[u.kind])m.appendChild(el("span","tag soft",KIND[u.kind]));
   if(u.subject===0||u.subject===1)m.appendChild(el("span","tag soft",u.subject===0?"המניה רק מוזכרת":"המניה לא לבדה בכותרת"));
   if(isNum(u.weight))m.appendChild(el("span",null,"משמעות "+(u.weight>=4?"גבוהה":u.weight>=3?"בינונית":"נמוכה")));
@@ -990,7 +999,7 @@ function renderManage(){var can=S.mode==="db",tg=S.mode==="static"&&!!(S.meta&&S
   else{ln.appendChild(document.createTextNode("מחירים, גרף וחדשות בזמן אמת על המניות האמריקאיות, בחינם: "));var o=el("ol","steps");
     var a1=el("a",null,"finnhub.io/register");a1.href="https://finnhub.io/register";a1.target="_blank";a1.rel="noopener";var l1=el("li",null,"נרשמים ב-");l1.appendChild(a1);o.appendChild(l1);
     o.appendChild(el("li",null,"אחרי ההרשמה, במסך הראשי (Dashboard) מופיע API Key. מעתיקים אותו."));o.appendChild(el("li",null,"מדביקים כאן ולוחצים שמירה. המפתח נשמר רק במכשיר הזה."));ln.appendChild(o)}
-  renderPush();
+  renderPush();renderQuiet();
   var nb=$("notifBtn");if(nb){nb.hidden=S.mode!=="static";nb.textContent=notifOn()?"✓ התראות בטלפון פעילות":"🔔 הפעלת התראות בטלפון";nb.disabled=notifOn()}
   var sg=clear($("suggest"));SUGGEST.forEach(function(n){var have=S.stocks.concat(S.requests).some(function(x){return [x.name,x.nameEn,x.query].some(function(v){return typeof v==="string"&&v.toLowerCase().indexOf(n.toLowerCase())>=0})});
     if(have)return;var b=el("button","chip","+ "+n);b.type="button";b.addEventListener("click",function(){request(n)});sg.appendChild(b)});
@@ -1208,6 +1217,14 @@ function isIOS(){return /iPhone|iPad|iPod/.test(navigator.userAgent)||(navigator
 function standalone(){try{return !!navigator.standalone||matchMedia("(display-mode: standalone)").matches}catch(e){return false}}
 function u8(b64){var s=(b64+"===".slice((b64.length+3)%4)).replace(/-/g,"+").replace(/_/g,"/"),r=atob(s),a=new Uint8Array(r.length);for(var i=0;i<r.length;i++)a[i]=r.charCodeAt(i);return a}
 function b64u(str){return btoa(str).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"")}
+/* quiet hours: the scanner holds what it would have sent; changed through the bot, like the list of stocks */
+function renderQuiet(){var M=S.meta||{},q=M.quiet,P=$("quietPanel");P.hidden=S.mode!=="static"||!q;if(P.hidden)return;
+  var on=q!=="off",h=on?q.split("-"):["00:00","07:00"],A=$("quietA"),B=$("quietB"),box=clear($("quietActs"));
+  if(P.dataset.q!==q){P.dataset.q=q;A.value=h[0];B.value=h[1]}
+  $("quietNote").textContent=on?"בין "+h[0]+" ל-"+h[1]+" לא נשלחות התראות. כשהשעות נגמרות מגיעה הודעה אחת עם כל מה שהיה. התראות מחיר שהגדרת נשלחות תמיד."+(M.held?" כרגע "+(M.held===1?"ממתינה התראה אחת.":"ממתינות "+M.held+" התראות."):""):"שעות השקט כבויות: כל התראה נשלחת מיד, גם בלילה.";
+  var sv=actLink(on?"שמירת השעות בטלגרם":"הפעלה בטלגרם","quiet_0000_0700");box.appendChild(sv);
+  var upd=function(){var u=botLink("quiet_"+(A.value||"00:00").replace(":","")+"_"+(B.value||"07:00").replace(":","")),bad=A.value===B.value;if(u&&!bad)sv.href=u;else sv.removeAttribute("href");sv.style.opacity=u&&!bad?"":".5"};
+  A.onchange=B.onchange=upd;upd();if(on)box.appendChild(actLink("כיבוי","quiet_off"))}
 function renderPush(){var b=$("pushBtn"),M=S.meta||{};if(!b)return;b.hidden=S.mode!=="static"||!M.pushKey;if(b.hidden){$("pushBox").hidden=true;return}
   b.textContent=M.pushOn?"📲 התראות לטלפון פעילות · רישום מחדש":"📲 התראות לטלפון גם כשהאתר סגור";
   if(M.pushOn&&!PUSH.code){var bx=clear($("pushBox"));bx.hidden=false;bx.textContent=M.pushOn+(M.pushOn>1?" מכשירים מקבלים":" מכשיר מקבל")+" התראות גם כשהאתר סגור."+(M.lastPush?" האחרונה נשלחה "+ago(M.lastPush)+".":"")}}
