@@ -1,0 +1,190 @@
+"""Sharp moves and late finds: one alert a bar, honest reasons, honest lessons. Run: python tests/test_moves.py"""
+import json
+import shutil
+import sys
+import tempfile
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scanner"))
+import scan  # noqa: E402
+
+tmp = Path(tempfile.mkdtemp())
+shutil.copy(scan.WATCH, tmp / "watchlist.json")
+scan.WATCH = tmp / "watchlist.json"
+scan.DATA, scan.STATE, scan.ANALYSIS = tmp / "data.json", tmp / "state.json", tmp / "analysis.json"
+sent = []
+scan.send_telegram = lambda text: sent.append(text) or True
+scan.fetch_commands = lambda offset: []
+scan.translate_he = lambda text: "תרגום: " + text[:20]
+scan.fetch_fundamentals = lambda ticker: None
+scan.fetch_bing = lambda q, lang: []
+scan.fetch_yahoo = lambda ticker: []
+scan.sec_ciks = lambda: {}
+scan.fetch_maya = lambda now: []
+scan.extra_sources = lambda *a, **k: ([], [], {}, {})
+scan.reddit_posts = lambda terms: None
+scan.fetch_sentiment = lambda sym: None
+scan.ask_model = lambda *a, **k: None
+scan.research.BARS, scan.research.ARCHIVE, scan.research.MODEL = tmp / "bars.json", tmp / "archive.json", tmp / "model.json"
+scan.research.fetch_daily = lambda ticker: None
+scan.YOUNG_MIN = scan.BASE_MIN
+P = scan.parse_iso
+
+
+def bars(last_day, moves):
+    """Thirty quiet daily bars ending the day before last_day, then one bar a move (percent), the last on last_day."""
+    vals = [100 + i * 0.1 for i in range(30)]
+    for m in moves:
+        vals.append(vals[-1] * (1 + m / 100))
+    day = last_day.replace(hour=14, minute=30)
+    return [(day - timedelta(days=len(vals) - 1 - i), v) for i, v in enumerate(vals)]
+
+
+def prices(last_day, us_moves, ta_moves=(0.1,)):
+    def f(ticker):
+        if ticker.endswith(".TA"):
+            return [(t, c * 100) for t, c in bars(last_day, ta_moves)], "ILA"
+        return bars(last_day, us_moves), "USD"
+    return f
+
+
+def marks(ch):
+    n = sum(t.count(ch) for t in sent)
+    return n
+
+
+def state():
+    return json.loads(scan.STATE.read_text(encoding="utf-8"))
+
+
+# 1. One alert a bar. A New York move seen on Monday evening is not announced again after Israeli midnight,
+#    and Tuesday's move is announced during Tuesday's session, not held back to the next midnight.
+scan.STATE.write_text('{"seen": ["earlier"]}')
+scan.fetch_news = lambda *a, **k: []
+us = sum(1 for s in json.loads(scan.WATCH.read_text(encoding="utf-8"))["stocks"]
+         if s.get("status") == "traded" and s.get("ticker") and not s["ticker"].endswith(".TA"))
+mon = datetime(2026, 12, 7, 19, 0, tzinfo=timezone.utc)                    # Monday 21:00 in Israel
+scan.fetch_prices = prices(mon, (6.0,))
+scan.run(mon)
+assert marks("⚡") == us and marks("❓") == us, (marks("⚡"), marks("❓"), us)     # one message a stock: the move and the missing reason
+assert len(sent) == 1 and sent[0].count("\n\n") == us - 1, sent
+st = state()
+assert st["alertV"] == 2 and all(u["bar"] == "2026-12-07" and u["id"].endswith("2026-12-07") for u in st["unexplained"])
+n_moves = len(st["unexplained"])
+sent.clear()
+scan.run(mon + timedelta(hours=3, minutes=10))                              # Tuesday 00:10 in Israel, the same bars
+assert marks("⚡") == 0 and marks("❓") == 0, sent
+assert len(state()["unexplained"]) == n_moves
+sent.clear()
+tue = mon + timedelta(days=1)
+scan.fetch_prices = prices(tue, (6.0, -5.0))                                # Tuesday's session: a fall of 5%
+scan.run(tue)
+assert marks("⚡") == us and marks("❓") == us, (marks("⚡"), marks("❓"))
+assert sum(u["bar"] == "2026-12-08" for u in state()["unexplained"]) == us
+sent.clear()
+scan.run(tue + timedelta(hours=3, minutes=10))                              # after midnight again: nothing new
+scan.run(tue + timedelta(days=1, hours=3, minutes=10))                      # and a day with no new bar (a holiday)
+assert marks("⚡") == 0 and marks("❓") == 0, sent
+print("1 ok: one alert a bar, the next session's alert in real time")
+
+# 2. Stored keys from before: a key dated after the last bar is a midnight repeat and must not block the session.
+alerted = {"krmn": "2026-12-22", "ktos": "2026-12-21", "amd": "2026-12-18"}
+moves = [{"id": "ktos-2026-12-21", "stockId": "ktos", "at": "2026-12-21T14:30:00Z", "changePct": 3.02},
+         {"id": "ktos-2026-12-22", "stockId": "ktos", "at": "2026-12-21T22:00:00Z", "changePct": 3.85},
+         {"id": "krmn-2026-12-22", "stockId": "krmn", "at": "2026-12-22T15:00:00Z", "changePct": 6.0, "bar": "2026-12-22"}]
+for sid in ("krmn", "ktos", "amd"):
+    scan.mend_move_keys(alerted, moves, sid, "2026-12-21")
+assert alerted == {"krmn": "2026-12-21", "ktos": "2026-12-21", "amd": "2026-12-18"}, alerted
+assert [u["id"] for u in moves] == ["ktos-2026-12-21", "ktos-2026-12-22-rep", "krmn-2026-12-22"], moves
+assert moves[1].get("explainedBy") and not moves[0].get("explainedBy")
+print("2 ok: stored keys repaired once")
+
+# 3. What may explain a move: weighty, not pointing the other way, not older than a day and a half before it.
+mv = {"id": "x-2026-12-08", "stockId": "x", "at": "2026-12-08T15:00:00Z", "changePct": -3.2}
+ev = lambda d, w, hours: {"stockId": "x", "dir": d, "weight": w, "at": scan.iso(P(mv["at"]) - timedelta(hours=hours)), "title": "t"}
+assert scan.explains(ev(-1, 3, 5), mv) and scan.explains(ev(0, 4, 30), mv) and scan.explains(ev(-1, 3, -6), mv)
+assert not scan.explains(ev(1, 3, 5), mv)            # good news does not explain a fall
+assert not scan.explains(ev(-1, 2, 5), mv)           # a light item does not
+assert not scan.explains(ev(-1, 5, 40), mv)          # nor one from two days before
+print("3 ok: a reason has to fit the move")
+
+# 4. A move that had its reason when first seen keeps it: no "no reason found" once the reason has aged.
+scan.STATE.write_text('{"seen": ["earlier"]}')
+sent.clear()
+wed = datetime(2026, 12, 9, 19, 0, tzinfo=timezone.utc)
+names = {s["id"]: s for s in json.loads(scan.WATCH.read_text(encoding="utf-8"))["stocks"]}
+target = next(s for s in names.values() if s.get("ticker") == "NVDA")
+q0 = target["queries"][0]
+
+
+def news_for(title, hours_ago, source="Reuters"):
+    def f(query, lang, *a, **k):
+        if query == q0:
+            return [{"title": title, "source": source, "url": "https://example.com/n1", "at": wed - timedelta(hours=hours_ago)}]
+        return []
+    return f
+
+
+scan.fetch_news = news_for("NVIDIA wins contract worth $2 billion with US agency", 2)
+scan.fetch_prices = prices(wed, (6.0,))
+scan.run(wed)
+rec = next(u for u in state()["unexplained"] if u["stockId"] == target["id"])
+assert rec.get("explainedBy"), rec
+assert not any("❓" in line and target["name"] in line for t in sent for line in t.split("\n\n")), sent
+sent.clear()
+scan.fetch_news = lambda *a, **k: []
+scan.run(wed + timedelta(days=3))                                           # the weekend: same bar, the reason is old now
+assert marks("❓") == 0 and marks("⚡") == 0, sent
+print("4 ok: a move explained at first sight stays explained")
+
+# 5. Late finds. The gap is from publication to the moment the search found the headline; a copy of a story
+#    already held is not a late find; one such lesson a day for a stock; and the lesson says what changed.
+scan.STATE.write_text('{"seen": ["earlier"]}')
+scan.DATA.unlink()
+day = datetime(2026, 12, 14, 12, 0, tzinfo=timezone.utc)
+scan.fetch_prices = prices(day, (0.2,))
+wed = day
+scan.fetch_news = news_for("NVIDIA wins contract worth $2 billion with US agency", 30)
+res, _ = scan.run(day)
+late = [x for x in res["lessons"] if x["id"].startswith("l-late-")]
+assert len(late) == 1 and "30 שעות" in late[0]["title"], [x["title"] for x in res["lessons"]]
+assert "נסרק עכשיו" not in late[0]["fix"] and "לא נמצא חיפוש חדש" in late[0]["fix"], late[0]["fix"]
+assert any(abs(x["h"] - 30) < 0.2 for x in state()["lags"]), state()["lags"]
+# the same story from another site, a day and a half late: already held, so no lesson (and it is the same day anyway)
+wed = day + timedelta(minutes=15)
+scan.fetch_news = news_for("Nvidia awarded $2 billion contract by US agency, wins big", 36, "Benzinga")
+res, _ = scan.run(wed)
+assert len([x for x in res["lessons"] if x["id"].startswith("l-late-")]) == 1
+# a different important story the next day, also late: a new lesson
+wed = day + timedelta(days=1)
+scan.fetch_prices = prices(wed, (0.2, 0.1))
+scan.fetch_news = news_for("NVIDIA to acquire chip designer in $9 billion deal", 10)
+res, _ = scan.run(wed)
+assert len([x for x in res["lessons"] if x["id"].startswith("l-late-")]) == 2, [x["title"] for x in res["lessons"]]
+stored = res["updates"]
+copy = {"id": "zz", "stockId": target["id"], "title": "Nvidia awarded $2 billion contract by US agency, wins big",
+        "at": scan.iso(day - timedelta(hours=20)), "foundAt": scan.iso(day + timedelta(hours=5))}
+assert scan.told_before(copy, stored, names)
+assert not scan.told_before(dict(copy, title="NVIDIA recalls graphics cards after fire reports"), stored, names)
+print("5 ok: late finds are measured to the find, counted once a story and once a day")
+
+# 6. Lessons shown: the late-find lessons no longer crowd out the rest.
+many = [{"id": f"l-late-{i}", "at": f"2026-12-{10 + i // 6:02d}T10:00:00Z", "stockId": "ant" if i % 2 else "nvda", "title": "t"} for i in range(40)]
+other = [{"id": f"l-x-{i}", "at": "2026-12-01T10:00:00Z", "title": "t"} for i in range(30)]
+shown = scan.trim_lessons(many[:20] + other + many[20:])
+assert sum(x["id"].startswith("l-late-") for x in shown) <= scan.LATE_SHOWN
+assert all(x in shown for x in other) and len(shown) <= 80
+keys = [(x["stockId"], x["at"][:10]) for x in shown if x["id"].startswith("l-late-")]
+assert len(keys) == len(set(keys)), keys
+print("6 ok: at most a few late-find lessons shown, one a stock a day")
+
+# 7. The weekly summary names as fallers only stocks that fell, and the search table drops silent sources.
+hist = {"a": ("A", [(day - timedelta(days=9 - i), v) for i, v in enumerate([100] * 5 + [100, 101, 102, 103, 104])]),
+        "b": ("B", [(day - timedelta(days=9 - i), v) for i, v in enumerate([100] * 5 + [100, 100.2, 100.5, 100.8, 101.1])])}
+txt = scan.weekly_report([{"id": "a", "name": "אלפא"}, {"id": "b", "name": "ביתא"}], [], [], [], hist, day)
+assert "עלו הכי הרבה" in txt and "ירדו הכי הרבה" not in txt, txt
+info = scan.search_summary({"engines": {"2026-12-14": {"google": {"items": 5, "new": 1}, "globenewswire": {"items": 0, "new": 0}}}}, {}, {}, day)
+assert list(info["engines"]) == ["google"], info
+print("7 ok: weekly fallers really fell; a silent source is not listed")
+print("ALL OK")

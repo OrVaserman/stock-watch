@@ -1456,18 +1456,58 @@ def same_story(w1, w2):
     return common >= 2 and common / len(w1 | w2) >= 0.2
 
 
+def story_words(e, stocks_by_id):
+    """A headline's meaningful words, without the company's own names."""
+    st = stocks_by_id.get(e["stockId"]) or {}
+    drop = set()
+    for n in [st.get("name") or "", st.get("nameEn") or ""] + list(st.get("match") or []):
+        drop |= set(str(n).lower().split())
+    return words(e["title"], drop)
+
+
+def told_before(e, stored, stocks_by_id):
+    """Did the bot already hold this story when the headline turned up? True when a stored item on the same
+    stock, found earlier and published within three days of it, tells the same story."""
+    w = story_words(e, stocks_by_id)
+    if not w:
+        return False
+    at, found = parse_iso(e["at"]), parse_iso(e.get("foundAt") or e["at"])
+    for o in stored:
+        if o["stockId"] != e["stockId"] or o["id"] == e["id"] or not o.get("foundAt"):
+            continue
+        if parse_iso(o["foundAt"]) < found and abs((parse_iso(o["at"]) - at).total_seconds()) <= 72 * 3600 \
+                and same_story(w, story_words(o, stocks_by_id)):
+            return True
+    return False
+
+
+def mend_move_keys(alerted, unexplained, sid, bar_day):
+    """Stored sharp-move keys from before they were kept per bar (see the alert in run()): one dated after the
+    stock's last bar is a midnight repeat of that bar. Bring the alert's key back to the bar, and take the
+    repeat's record out of the way of the coming session."""
+    if alerted.get(sid, "") > bar_day:
+        alerted[sid] = bar_day
+    for u in unexplained:
+        if u["stockId"] == sid and "bar" not in u and u["id"][-10:] > bar_day:
+            u["id"] += "-rep"
+            u.setdefault("explainedBy", "repeat of the bar before")
+
+
+def explains(e, mv):
+    """Can this item be the reason for a sharp move? It has to be weighty, not point the other way, and not be
+    older than a day and a half before the move was seen. Until Dec 22 any weighty item counted: a fall of 3.2%
+    was "explained" by an article about a new market for the company's drone."""
+    return (e.get("weight", 1) >= 3 and (e.get("dir") or 0) * mv["changePct"] >= 0
+            and parse_iso(e["at"]) >= parse_iso(mv["at"]) - timedelta(hours=36))
+
+
 def mark_repeats(candidates, known, stocks_by_id):
     """Mark the unread headlines that tell a story again: e["rep"] is 2 when the model has already read that
     story for the stock (a stored item within 48 hours of it), 1 when a better unread headline in the list tells
     it, 0 otherwise. Of the 298 headlines waiting on the night of Dec 21, 123 repeated a story already read.
     A repeat is not dropped or given the first one's reading (the match is loose: two different stories can
     share words); it goes to the back of the reading order. The leading press (quality 0.9 and up) is never marked."""
-    def toks(e):
-        st = stocks_by_id.get(e["stockId"]) or {}
-        drop = set()
-        for n in [st.get("name") or "", st.get("nameEn") or ""] + list(st.get("match") or []):
-            drop |= set(str(n).lower().split())
-        return words(e["title"], drop)
+    toks = lambda e: story_words(e, stocks_by_id)
     read = {}
     for e in known or []:
         if e.get("classifiedBy") == "model" and e.get("at"):
@@ -2475,6 +2515,7 @@ def search_summary(state, ai_terms, learned, now):
     lags = sorted(x["h"] for x in (state.get("lags") or []))
     imp = sorted(x["h"] for x in (state.get("lags") or []) if x.get("imp"))
     med = lambda a: a[len(a) // 2] if a else None
+    eng = {k: v for k, v in eng.items() if v["items"]}       # a source that returned nothing all week (or was removed)
     return {"engines": eng, "lagMedian": med(lags), "lagImportant": med(imp), "lagN": len(lags),
             "aiQueries": sum(len((v or {}).get("queries", [])) for v in ai_terms.values()),
             "aiAliases": sum(len((v or {}).get("aliases", [])) for v in ai_terms.values()),
@@ -2498,8 +2539,11 @@ def weekly_report(stocks_out, forecasts, events, lessons, hist_by_id, now):
             moves.append(((closes[-1][1] / closes[-6][1] - 1) * 100, o["name"]))
     if moves:
         moves.sort()
-        lines.append("🟢 עלו הכי הרבה: " + ", ".join(f"{esc(n)} {pct(m)}" for m, n in moves[::-1][:3]))
-        lines.append("🔴 ירדו הכי הרבה: " + ", ".join(f"{esc(n)} {pct(m)}" for m, n in moves[:3]))
+        up, down = [x for x in moves[::-1] if x[0] > 0][:3], [x for x in moves if x[0] < 0][:3]
+        if up:
+            lines.append("🟢 עלו הכי הרבה: " + ", ".join(f"{esc(n)} {pct(m)}" for m, n in up))
+        if down:     # only stocks that did fall: in a strong week the list named one that rose 1.1%
+            lines.append("🔴 ירדו הכי הרבה: " + ", ".join(f"{esc(n)} {pct(m)}" for m, n in down))
     imp = [e for e in events if e.get("important") and parse_iso(e["at"]) >= week]
     lines.append(f"עדכונים חשובים השבוע: {len(imp)}.")
     good = [(st["hit"] / (st["hit"] + st["opp"]), k, st["hit"] + st["opp"]) for k, st in (REACT.get("byType") or {}).items()
@@ -2807,6 +2851,23 @@ def add_lesson(lessons, lid, now, title, what, fix, stock_id=None, sig=1, cat="g
     if stock_id:
         item["stockId"] = stock_id
     lessons.insert(0, item)
+
+
+LATE_SHOWN = 12           # "found late" lessons kept at most
+
+
+def trim_lessons(lessons):
+    """The lessons kept and shown, newest first. Of the "found late" lessons at most one a stock a day and
+    LATE_SHOWN in all: on Dec 21 they were 59 of the 80 shown, 33 of them about one company."""
+    out, seen = [], set()
+    for x in lessons:
+        if x["id"].startswith("l-late-"):
+            key = (x.get("stockId"), x["at"][:10])
+            if key in seen or len(seen) >= LATE_SHOWN:
+                continue
+            seen.add(key)
+        out.append(x)
+    return out[:80]
 
 
 def backtest(params, hist, events, weights):
@@ -3773,14 +3834,21 @@ def run(now=None):
     events = retain_events(events + new_events, now)
     names = {s["id"]: s["name"] for s in watch["stocks"]}
 
+    # How late did the search find each headline? Until Dec 22 the gap ran to the moment the headline was kept,
+    # so the hours a headline waited for its reading were blamed on the search (3 of 20 lessons checked), every
+    # late copy of a story the bot already held counted as a late find (6 of 17), and 59 of the 80 lessons
+    # shown were this one lesson, each saying a source "is now scanned" when nothing had changed.
     lags = state.get("lags") or []
+    late_today = {x.get("stockId") for x in lessons if x["id"].startswith("l-late-") and x["at"][:10] == iso(now)[:10]}
     for e in new_events:
         if e.get("via") and e["stockId"] != "macro":
-            h = (now - parse_iso(e["at"])).total_seconds() / 3600
+            h = (parse_iso(e.get("foundAt") or iso(now)) - parse_iso(e["at"])).total_seconds() / 3600
             if 0 <= h <= 72:
                 lags.append({"h": round(h, 1), "via": e["via"], "imp": bool(e.get("important")), "at": iso(now)})
             st = stocks_by_id.get(e["stockId"])
-            if e.get("important") and h >= 4 and st and not first_run:
+            if e.get("important") and h >= 4 and st and not first_run and st["id"] not in late_today \
+                    and not told_before(e, events, stocks_by_id):
+                late_today.add(st["id"])            # one such lesson a day for a stock: the rest are in the gap figures
                 q = e.get("q", "")
                 promoted = e["via"] == "google" and q and q != (st.get("queries") or [""])[0] \
                     and q not in learned.get(st["id"], [])
@@ -3791,24 +3859,32 @@ def run(now=None):
                            f"\"{e.get('titleHe') or e['title']}\" פורסמה ב-{e.get('source', '')} ונמצאה דרך {eng_he}"
                            + (f" בחיפוש \"{q}\"." if q and e["via"] != "yahoo" else "."),
                            (f"החיפוש \"{q}\" נכנס לסריקה הקבועה (כל 5 דקות)." if promoted else
-                            "המקור הזה נסרק עכשיו בכל סריקה רחבה, והפער נמדד בלוח \"מנוע החיפוש\"."),
+                            "לא נמצא חיפוש חדש להוסיף. האיחור נרשם בלוח \"מנוע החיפוש\"."),
                            st["id"], sig=3 if h >= 12 else 2, cat="search")
     state["lags"] = lags[-300:]
 
     # a reason found late for a sharp move becomes a lesson, and the search that found it becomes permanent
     for e in new_events:
         mv = open_moves.get(e["stockId"])
-        if mv and e.get("weight", 1) >= 3 and not mv.get("explainedBy"):
-            mv["explainedBy"] = e["title"]
+        if mv and not mv.get("explainedBy") and explains(e, mv):
+            for u in unexplained:              # every open record of this stock's move, so it is explained once
+                if u["stockId"] == e["stockId"] and not u.get("explainedBy") \
+                        and (now - parse_iso(u["at"])) < timedelta(hours=48):
+                    u["explainedBy"] = e["title"]
             hours = round((now - parse_iso(mv["at"])).total_seconds() / 3600)
             st = stocks_by_id[e["stockId"]]
-            if e.get("q") and e["q"] not in st.get("queries", []) and e["q"] not in learned.get(st["id"], []):
-                learned[st["id"]] = (learned.get(st["id"], []) + [e["q"]])[-3:]
+            q = e.get("q") or ""
+            added = bool(q) and q not in st.get("queries", []) and q not in learned.get(st["id"], [])
+            if added:
+                learned[st["id"]] = (learned.get(st["id"], []) + [q])[-3:]
             lessons.insert(0, {"id": "l-" + mv["id"], "at": iso(now), "stockId": st["id"], "sig": 3 if abs(mv["changePct"]) >= 5 else 2,
                                "cat": "search",
                                "title": f"תנועה של {mv['changePct']:+.1f}% שהוסברה באיחור של כ-{hours} שעות",
                                "what": f"הסיבה שנמצאה: {e['title']}",
-                               "fix": f"החיפוש \"{e.get('q', '')}\" נוסף לסריקה הקבועה של המניה.", "auto": True})
+                               "fix": (f"החיפוש \"{q}\" נוסף לסריקה הקבועה של המניה." if added else
+                                       f"החיפוש \"{q}\" כבר בסריקה הקבועה, ולכן לא השתנה דבר." if q else
+                                       "הידיעה הגיעה ממקור שנקרא במלואו ולא מחיפוש, ולכן לא השתנה דבר בחיפוש."),
+                               "auto": True})
 
     for st in watch["stocks"]:
         out = {k: st[k] for k in ("id", "name", "category", "status", "focus") if k in st}
@@ -3949,18 +4025,30 @@ def run(now=None):
                                       "signal": dominant, "barDate": prices[st["id"]][1].date().isoformat(),
                                       "chg": round(change, 2) if change is not None else None,
                                       "basis": fc["basis"], "newsDir": fc.get("newsDir")})
-            if change is not None and abs(change) >= BIG_MOVE_PCT and alerted.get(st["id"]) != today_il and not st.get("muted"):
-                alerted[st["id"]] = today_il
-                alerts.append(f"⚡ <b>{esc(st['name'])}</b>: תנועה חריגה היום, {pct(change)}")
+            # The move is the last daily bar's, so the alert and the record are kept per bar. Until Dec 22 they
+            # were kept per Israeli date: at every midnight the same bar alerted again, and the repeat took the
+            # coming day's key, so that session's own alert was held back until the next midnight.
+            bar_day = prices[st["id"]][1].date().isoformat() if st["id"] in prices else today_il
+            if state.get("alertV") != 2 and st["id"] in prices:
+                mend_move_keys(alerted, unexplained, st["id"], bar_day)
+            big_now = False
+            if change is not None and abs(change) >= BIG_MOVE_PCT and alerted.get(st["id"]) != bar_day and not st.get("muted"):
+                alerted[st["id"]] = bar_day
+                big_now = True
+                alerts.append(f"⚡ <b>{esc(st['name'])}</b>: תנועה חריגה {'היום' if bar_day == today_il else 'ביום המסחר האחרון'}, {pct(change)}")
             # a sharp move nobody explained: say so, and keep digging in the next scans
-            mid = f"{st['id']}-{today_il}"
+            mid = f"{st['id']}-{bar_day}"
             if change is not None and abs(change) >= UNEXPLAINED_PCT and not any(u["id"] == mid for u in unexplained):
-                reason = any(e["stockId"] == st["id"] and e.get("weight", 1) >= 3
-                             and (now - parse_iso(e["at"])) < timedelta(hours=36) for e in events)
-                if not reason:
-                    unexplained.append({"id": mid, "stockId": st["id"], "at": iso(now), "changePct": round(change, 2)})
+                mv = {"id": mid, "stockId": st["id"], "at": iso(now), "changePct": round(change, 2), "bar": bar_day}
+                why = next((e for e in events if e["stockId"] == st["id"] and explains(e, mv)), None)
+                if why:      # kept with its reason: once the reason aged, the same bar used to be reported as unexplained
+                    mv["explainedBy"] = why["title"]
+                elif big_now:        # one message for the move and its missing reason, not two
+                    alerts[-1] += "\n❓ לא נמצאה סיבה בחדשות. ממשיך לחפש בסריקות הבאות."
+                else:
                     alerts.append(f"❓ <b>{esc(st['name'])}</b> זזה {pct(change)} ולא נמצאה סיבה בחדשות.\n"
                                   "ממשיך לחפש בסריקות הבאות.")
+                unexplained.append(mv)
         stocks_out.append(out)
 
     update_reactions(events, hist_by_id, bench, REACT, now)
@@ -4182,6 +4270,8 @@ def run(now=None):
         parts_msg = [f"✅ <b>מעקב המניות הופעל</b>\n{len(stocks_out)} מניות במעקב. מעכשיו יגיעו לכאן התראות וסיכומים."]
     else:
         parts_msg = alerts[:10]
+        if len(alerts) > 10:     # the rest used to be dropped without a word, though each was marked as sent
+            parts_msg.append(f"ועוד {len(alerts) - 10} התראות בסריקה הזאת, כולן באתר: {SITE_URL}")
         if hour_il in DIGEST_HOURS and state.get("lastDigest") != digest_key:
             parts_msg.append(digest(stocks_out, events, now))
             if hour_il == DIGEST_HOURS[-1] and kpis:   # the evening digest carries the day's improvement report
@@ -4229,7 +4319,7 @@ def run(now=None):
                        "market": {"sp500_5d": market_mom.get(""), "ta125_5d": market_mom.get(".TA"),
                                   "sp500": day_change(bench.get("^GSPC")), "ta125": day_change(bench.get("^TA125.TA"))}},
               "stocks": stocks_out, "updates": [{k: v for k, v in e.items() if k != "snippet"} for e in events], "forecasts": forecasts, "weights": weights, "model": model,
-              "reactions": reactions, "lessons": lessons[:80], "adjust": ADJ,
+              "reactions": reactions, "lessons": trim_lessons(lessons), "adjust": ADJ,
               "search": search_info, "paper": paper_sum, "kpi": kpis[-60:], "research": state.get("research"), "study": state.get("study"),
               "backfill": {k: v for k, v in (state.get("backfill") or {}).items() if k != "queue"}}
     private = {"unexplained": unexplained[-60:], "learnedQueries": learned, "alerted": alerted,
@@ -4244,7 +4334,7 @@ def run(now=None):
                "weeklyText": state.get("weeklyText"), "tgBot": state.get("tgBot"), "lastAlert": state.get("lastAlert"),
                "push": state.get("push") or [], "lastPush": state.get("lastPush"),
                "toldStories": state.get("toldStories"), "paper": paper_state, "paperAvoid": avoid, "fx": fx,
-               "bars": seen_bars, "judgeV": state.get("judgeV"), "memV": state.get("memV"),
+               "bars": seen_bars, "judgeV": state.get("judgeV"), "memV": state.get("memV"), "alertV": 2,
                "waiting": state.get("waiting") or [],
                "kpi": kpis, "research": state.get("research"), "study": state.get("study"),
                "backfill": state.get("backfill"), "more": state.get("more")}
