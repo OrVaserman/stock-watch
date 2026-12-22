@@ -424,6 +424,24 @@ assert scan.hit_rate({"n": 50, "hit": 0, "opp": 0})[0] == 0.5, "news without a d
 lessons = []
 scan.reaction_lessons(lessons, now5)
 assert lessons and "פחות מהצפוי" in lessons[0]["title"], lessons
+# a kind hovering at the line does not write its lesson again, and a newer count replaces the older lesson
+scan.REACT.clear()
+scan.REACT.update({"byType": {"deal": {"n": 40, "dir": 36, "hit": 23, "opp": 13, "sum": 20.0, "abs": 40.0}}})     # 64%
+lessons = []
+scan.reaction_lessons(lessons, now5)
+assert [x["id"] for x in lessons] == ["l-react-deal-strong-36"] and scan.REACT["bands"]["deal"] == "strong"
+scan.REACT["byType"]["deal"].update(hit=23, opp=15)                                                                  # 60.5%: still strong
+scan.reaction_lessons(lessons, now5)
+assert scan.REACT["bands"]["deal"] == "strong" and len(lessons) == 1
+scan.REACT["byType"]["deal"].update(hit=25, opp=15)                                                                  # 62.5%: no second lesson
+scan.reaction_lessons(lessons, now5)
+assert len(lessons) == 1, [x["id"] for x in lessons]
+scan.REACT["byType"]["deal"].update(hit=20, opp=20)                                                                  # 50%: clearly mid now
+scan.reaction_lessons(lessons, now5)
+assert scan.REACT["bands"]["deal"] == "mid" and len(lessons) == 1
+scan.REACT["byType"]["deal"].update(hit=30, opp=15)                                                                  # 67%: strong again, one lesson
+scan.reaction_lessons(lessons, now5)
+assert [x["id"] for x in lessons] == ["l-react-deal-strong-45"], [x["id"] for x in lessons]
 scan.REACT.clear()
 print("reaction checks passed")
 

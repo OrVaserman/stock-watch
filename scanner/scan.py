@@ -1533,11 +1533,13 @@ def mend_move_keys(alerted, unexplained, sid, bar_day):
 
 
 def explains(e, mv):
-    """Can this item be the reason for a sharp move? It has to be weighty, not point the other way, and not be
-    older than a day and a half before the move was seen. Until Dec 22 any weighty item counted: a fall of 3.2%
-    was "explained" by an article about a new market for the company's drone."""
+    """Can this item be the reason for a sharp move? It has to be weighty, not point the other way, and be
+    published between a day and a half before the move was seen and a day after it (the search for a reason
+    goes on for two days, and a new story of the second day is not the reason for the first). Until Dec 22 any
+    weighty item counted: a fall of 3.2% was "explained" by an article about a new market for the company's drone."""
+    seen = parse_iso(mv["at"])
     return (e.get("weight", 1) >= 3 and (e.get("dir") or 0) * mv["changePct"] >= 0
-            and parse_iso(e["at"]) >= parse_iso(mv["at"]) - timedelta(hours=36))
+            and seen - timedelta(hours=36) <= parse_iso(e["at"]) <= seen + timedelta(hours=24))
 
 
 def mark_repeats(candidates, known, stocks_by_id):
@@ -2409,9 +2411,14 @@ def reaction_lessons(lessons, now):
         hit = st["hit"] / decided                # of the times the price moved, how often it moved the news's way
         band = "weak" if hit < 0.42 else "strong" if hit > 0.62 else "mid"
         bands = REACT.setdefault("bands", {})
+        # a kind hovering at the line keeps its band until it is clearly past it: "acquisition" at 62% went
+        # strong, mid and strong again within three days, and the same lesson was written twice
+        if band == "mid" and ((bands.get(kind) == "strong" and hit >= 0.58) or (bands.get(kind) == "weak" and hit <= 0.46)):
+            band = bands[kind]
         if band != bands.get(kind):
             if band != "mid":
                 label = TYPE_LABELS.get(kind, kind)
+                lessons[:] = [x for x in lessons if not x["id"].startswith(f"l-react-{kind}-")]   # the newer count replaces the older
                 add_lesson(lessons, f"l-react-{kind}-{band}-{decided}", now,
                            f"ידיעות מסוג \"{label}\" {'הזיזו את המחיר פחות מהצפוי' if band == 'weak' else 'הזיזו את המחיר בעקביות'}",
                            f"מתוך {decided} ידיעות כאלה שאחריהן המחיר זז (מעבר לתנועת השוק), ב-{round(hit * 100)}% הוא זז בכיוון "
@@ -3934,7 +3941,8 @@ def run(now=None):
                 learned[st["id"]] = (learned.get(st["id"], []) + [q])[-3:]
             lessons.insert(0, {"id": "l-" + mv["id"], "at": iso(now), "stockId": st["id"], "sig": 3 if abs(mv["changePct"]) >= 5 else 2,
                                "cat": "search",
-                               "title": f"תנועה של {pct(mv['changePct'])} שהוסברה באיחור של כ-{hours} שעות",
+                               "title": (f"תנועה של {pct(mv['changePct'])} שהוסברה באיחור של כ-{hours} שעות" if hours >= 1 else
+                                         f"הסיבה לתנועה של {pct(mv['changePct'])} נמצאה בחיפוש המורחב"),     # not "late by about 0 hours"
                                "what": f"הסיבה שנמצאה: {e['title']}",
                                "fix": (f"החיפוש \"{q}\" נוסף לסריקה הקבועה של המניה." if added else
                                        f"החיפוש \"{q}\" כבר בסריקה הקבועה, ולכן לא השתנה דבר." if q else

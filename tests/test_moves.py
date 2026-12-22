@@ -107,6 +107,7 @@ assert scan.explains(ev(-1, 3, 5), mv) and scan.explains(ev(0, 4, 30), mv) and s
 assert not scan.explains(ev(1, 3, 5), mv)            # good news does not explain a fall
 assert not scan.explains(ev(-1, 2, 5), mv)           # a light item does not
 assert not scan.explains(ev(-1, 5, 40), mv)          # nor one from two days before
+assert not scan.explains(ev(-1, 5, -30), mv)         # nor a new story published more than a day after the move
 print("3 ok: a reason has to fit the move")
 
 # 4. A move that had its reason when first seen keeps it: no "no reason found" once the reason has aged.
