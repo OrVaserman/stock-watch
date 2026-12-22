@@ -438,4 +438,85 @@ with contextlib.redirect_stdout(out):
 assert "SECRET" not in out.getvalue() and "ConnectionError" in out.getvalue(), out.getvalue()
 requests.post, scan.TG_WAITS = real_post, real_waits
 print("15 ok: tried again, and the address stays out of the log")
+# 16. One affair makes many headlines: each new step of it rings once, and nothing else about it does.
+does = lambda title, general=False: set(notify.steps(title, general))
+for title, want in (("US Senate passes chip export restrictions in wake of Nvidia scandal", {"senate"}),
+                    ("Senate passes three AI chip export bills. The House votes Monday", {"senate"}),
+                    ("House to vote on Senate-passed chip export control package", set()), ("House poised to pass chip bill", set()),
+                    ("House Votes, 331-0, to Restrict Chip Exports After Nvidia Scandal", {"house"}),
+                    ("House Votes 331-0 To Pass AI Chip Export Controls Bill", {"house"}),
+                    ("US House passes chips export bill that could force Japan to tighten curbs", {"house"}),
+                    ("After Nvidia scandal, Congress tightens chip export control laws", {"house"}),
+                    ("Nvidia, AMD and other AI stocks fall after Congress passes chip export bill", {"house"}),
+                    ("Will Trump sign the chip export bill?", set()), ("White House backs chip export bill", set()),
+                    ("S&P Downgrades Nvidia to AA- After CEO Scandal", {"rating"}), ("Elbit in talks to sell rockets to Greece", set()),
+                    ("Fed raises interest rates, hints at two more hikes", {"fed up"}), ("Bank of Israel unlikely to cut rates in January", set()),
+                    ("בנק ישראל הוריד את הריבית ל-4%", {"boi down"}), ("Kratos beats estimates, raises 2027 forecast", {"results", "outlook"})):
+    assert does(title) == want, (title, does(title))
+assert does("Trump signs chip export bill passed by the House 331-0") >= {"signed"} and does("Trump vetoes chip export bill") == {"veto"}
+assert does("Russia and Ukraine agree to a ceasefire", True) == {"truce"} and does("AI attacks and a trade truce") == set()
+
+affair = ["DW News. The US Senate Banking Committee grilled Commerce Secretary Howard Lutnick over China's access to advanced AI chips",
+          "US Senate passes chip export restrictions in wake of Nvidia scandal", "Senate Passes Bill to Tighten AI Chip Export Controls",
+          "US Senate approves tougher restrictions on AI chip exports to China", "Senate Passes Export-Control Bill to Curb China Chip Access Amid Nvidia Scandal",
+          "House to vote on AI chip export controls", "House Votes, 331-0, to Restrict Chip Exports After Nvidia Scandal", "US Congress passes AI chip export controls",
+          "China threatens 'countermeasures' over new US chip restrictions", "China threatens to retaliate as US Congress passes AI chip curbs",
+          "Trump signs AI chip export controls bill", "Trump signs sweeping chip export controls into law"]
+weigh = notify.term_weights(affair * 2 + heads * 3)
+
+
+def rung(rows, reader=()):
+    """Which of these (company, headline) would ring, told ten minutes apart. reader: the headlines it called repeats."""
+    log, out = [], []
+    for i, (sid, title) in enumerate(rows):
+        at = DAY["at"] + timedelta(minutes=10 * i)
+        e = {"stockId": sid, "title": title, "dir": 0 if sid == "macro" else -1, "weight": 4, "at": scan.iso(at), "again": int(title in reader)}
+        if not notify.hold_back(e, log, at, scan.own_words(BY.get(sid)), weigh):
+            notify.remember(log, e, scan.iso(at))
+            out.append(title)
+    return out
+
+
+assert rung([("macro", t) for t in affair]) == [affair[i] for i in (0, 1, 6, 8, 10)], rung([("macro", t) for t in affair])
+assert rung([("nvda", affair[1]), ("macro", affair[2]), ("macro", affair[4]), ("nvda", affair[6]), ("macro", affair[7])]) == [affair[1], affair[6]], "told on a company, told in general"
+assert rung([("macro", affair[1]), ("macro", affair[6])], reader=[affair[6]]) == [affair[1], affair[6]], "the reader's word does not hold for a vote"
+assert rung([("macro", affair[8]), ("macro", "Beijing slams US chip law as reckless")], reader=["Beijing slams US chip law as reckless"]) == [affair[8]]
+assert len(rung([("macro", "BOJ raises rates to 1.5%"), ("macro", "ECB raises rates to 2.75%"), ("macro", "ECB raises rates again, a second bank to do so in a day")])) == 2
+twice = [("eslt", "Elbit wins contract for rocket launchers from Germany"), ("eslt", "Elbit wins contract for rocket launchers from the Netherlands"),
+         ("eslt", "אלביט זכתה בחוזה בהיקף 130 מיליון דולר באסיה"), ("eslt", "אלביט מערכות: חוזה של 130 מיליון דולר ללקוח באסיה"), ("eslt", "אלביט זכתה בחוזה בהיקף 400 מיליון דולר באסיה")]
+assert rung(twice) == [twice[i][1] for i in (0, 1, 2, 4)], rung(twice)
+same_week = ["China Rare Earth Export Controls and US Chip Curbs", "Trump Told Xi That The U.S. is Willing to Export More Chips to China, Beijing News Agency Claims",
+             "US Expands Export Controls on Quantum and Chip Technologies Worldwide"]
+assert rung([("macro", t) for t in same_week]) == same_week, "sharing the week's subject is not repeating"
+two_names = [("anduril", "Britain picks Anduril to develop drone wingmen for Apache helicopters"), ("anduril", "UK Hires Anduril to Build a Drone Wingman for Its Apaches"),
+             ("krmn", "Karman Space & Defense Secures $300 Million L3Harris Long-Term..."), ("krmn", "Karman wins $300M L3Harris deal for missile nozzle assemblies"),
+             ("ktos", "Kratos Receives Approximately $200 Million in Funding for Hypersonic System Related Programs"), ("ktos", "Kratos wins ~$200M in hypersonic and national security funding"),
+             ("ant", "Anthropic halts work on 2M chips order"), ("ant", "אנתרופיק עברה שווי של 2 טריליון דולר"), ("ant", "Anthropic tops $2 trillion in market value for the first time")]
+assert rung(two_names) == [two_names[i][1] for i in (0, 2, 4, 6, 7)], rung(two_names)
+assert notify.told_titles([{"s": "nvda", "t": affair[6], "w": 4, "d": -1, "at": scan.iso(DAY["at"])}], DAY["at"])["macro"] == [affair[6]]
+
+fresh()                                                               # and through the scans, one after the other
+MOVES.clear()
+tale = ["NVIDIA wins contract worth $2 billion with US agency", "NVIDIA awarded $2 billion contract by US agency",
+        "Regulators approve: NVIDIA wins contract worth $2 billion with US agency"]
+for i, title in enumerate(tale):
+    NEWS[:] = [story("nvda", title, DAY["at"] + timedelta(minutes=5 * i))]
+    clear()
+    scan.run(DAY["at"] + timedelta(minutes=5 * i))
+    assert len(sent) == (1, 0, 1)[i], (i, title, sent)
+rows = {e["title"]: e for e in public()["updates"]}
+assert len({rows[t]["story"] for t in tale}) == 1, "all three are chained into one story, and the third rang all the same"
+assert [rows[t].get("noAlert") for t in tale] == [None, "again", None]
+one = [story("nvda", tale[0], DAY["at"] + timedelta(hours=1), source=x) for x in ("Reuters", "Bloomberg")] + \
+    [story("nvda", "NVIDIA wins $2 billion contract with a US agency", DAY["at"] + timedelta(hours=1), source="CNBC")]
+fresh()
+NEWS[:] = one
+scan.run(DAY["at"] + timedelta(hours=1))
+assert len(sent) == 1 and sent[0].count("🔗") == 1 and "דווח גם" in sent[0], sent
+
+read_ones = [{"stockId": "macro", "title": "US Senate passes chip export restrictions", "at": scan.iso(DAY["at"]), "classifiedBy": "model"}]
+unread = [{"id": str(i), "stockId": "macro", "title": t, "at": scan.iso(DAY["at"]), "quality": 0.6} for i, t in enumerate((
+    "House passes chip export restrictions 331-0", "Senate passes chip export restrictions bill", "Congress passes chip export restrictions, 331-0"))]
+assert [e["rep"] for e in scan.mark_repeats(unread, read_ones, BY)] == [0, 2, 1], "a new step is read before the repeats of the old one"
+print("16 ok: a new step of an affair rings, and only that")
 print("ALL OK")

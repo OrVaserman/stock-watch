@@ -1546,7 +1546,7 @@ def same_story(w1, w2):
 def own_words(st):
     """Every word a company is called by, in lower case: they say nothing about what a headline on it reports."""
     names_ = [(st or {}).get("name") or "", (st or {}).get("nameEn") or ""] + list((st or {}).get("match") or [])
-    return {w for n in names_ for w in re.findall(r"[a-z0-9&]+", str(n).lower())}
+    return {w for n in names_ for w in re.findall(r"[a-z0-9&]+|[\u05d0-\u05ea]+", str(n).lower())}
 
 
 def story_words(e, stocks_by_id):
@@ -1601,16 +1601,22 @@ def mark_repeats(candidates, known, stocks_by_id):
     story for the stock (a stored item within 48 hours of it), 1 when a better unread headline in the list tells
     it, 0 otherwise. Of the 298 headlines waiting on the night of Dec 21, 123 repeated a story already read.
     A repeat is not dropped or given the first one's reading (the match is loose: two different stories can
-    share words); it goes to the back of the reading order. The leading press (quality 0.9 and up) is never marked."""
+    share words); it goes to the back of the reading order. The leading press (quality 0.9 and up) is never marked,
+    and neither is a headline that reports a step none of the matching ones did: the House's vote is not a repeat of
+    the Senate's (notify.steps)."""
     toks = lambda e: story_words(e, stocks_by_id)
+    done = lambda e: notify.steps(e["title"], e["stockId"] == "macro")
     read = {}
     for e in known or []:
         if e.get("classifiedBy") == "model" and e.get("at"):
-            read.setdefault(e["stockId"], []).append((parse_iso(e["at"]), toks(e)))
+            read.setdefault(e["stockId"], []).append((parse_iso(e["at"]), toks(e), done(e)))
     told = {}
     for e in sorted(candidates, key=worth, reverse=True):
-        w, at = toks(e), parse_iso(e["at"])
-        near = lambda pool: any(abs((at - t).total_seconds()) <= 48 * 3600 and same_story(w, w2) for t, w2 in pool)
+        w, at, did = toks(e), parse_iso(e["at"]), done(e)
+
+        def near(pool):
+            like = [s2 for t, w2, s2 in pool if abs((at - t).total_seconds()) <= 48 * 3600 and same_story(w, w2)]
+            return bool(like) and not did - set().union(*like)
         if e.get("quality", 0) >= 0.9 or not w:
             e["rep"] = 0
         elif near(read.get(e["stockId"], [])):
@@ -1619,7 +1625,7 @@ def mark_repeats(candidates, known, stocks_by_id):
             e["rep"] = 1
         else:
             e["rep"] = 0
-        told.setdefault(e["stockId"], []).append((at, w))
+        told.setdefault(e["stockId"], []).append((at, w, did))
     return candidates
 
 
@@ -4504,32 +4510,28 @@ def run(now=None):
                                    m["why"] and clip(m["why"].get("titleHe") or m["why"]["title"], 200))
         heavy[block] = 5
         alerts.append(block)
-    # one alert per story: when several outlets report the same thing, the best report speaks for all of them
+    # One alert an event, its best report first, and on a company rather than in general. Until Dec 23 headlines were
+    # taken by the story they were chained into, and a story rang once: notify.steps tells what that kept quiet.
     told = state.get("toldStories") or []
     late_why = {e["id"]: (e, mv) for e, mv in found_why}
-    by_story = {}
-    for e in new_events:
-        if e["important"] and not stocks_by_id.get(e["stockId"], {}).get("muted") and e.get("story") not in told:
-            by_story.setdefault(e.get("story") or e["id"], []).append(e)
-    weigh = notify.term_weights(x["title"] for x in events) if by_story else None
-    for story, group in by_story.items():
-        group.sort(key=lambda x: (-x.get("weight", 1), -x.get("quality", 0)))
-        e = group[0]
-        held_back = notify.hold_back(e, told_log, now, own_words(stocks_by_id.get(e["stockId"])), weigh)
+    fresh = [e for e in new_events if e["important"] and not stocks_by_id.get(e["stockId"], {}).get("muted")]
+    weigh = notify.term_weights(x["title"] for x in events) if fresh else None
+    for e in sorted(fresh, key=lambda x: (-x.get("weight", 1), x["stockId"] == "macro", -x.get("quality", 0))):
+        own = own_words(stocks_by_id.get(e["stockId"]))
+        held_back = notify.hold_back(e, told_log, now, own, weigh)
         if held_back:                    # kept on the site and in the next summary, without an alert of its own
-            for x in group:
-                x["noAlert"] = held_back
-            if held_back == "again":     # an old report does not close its story: a fresh one on it may still alert
-                told.append(story)
+            e["noAlert"] = held_back
             continue
-        others = {x["source"] for x in events if x.get("story") == story and x["source"] != e["source"]}
-        told.append(story)
+        same = [x for x in events if x["stockId"] == e["stockId"] and abs(parse_iso(x["at"]) - parse_iso(e["at"])) <= timedelta(hours=48)
+                and notify.same_event(e["title"], x["title"], own, weigh, e["stockId"] == "macro")]
+        others = {x["source"] for x in same if x["source"] != e["source"]}
+        told.append(e.get("story") or e["id"])
         notify.remember(told_log, e, iso(now))
         who = names.get(e["stockId"], "מאקרו")
         lean = {"up": "נוטה לעלייה", "down": "נוטה לירידה", "flat": "כיוון לא ברור"}[e["impact"]]
         lines = [f"{DIR_ICON[e['impact']]} <b>{esc(who)}</b> · {esc(e['label'])} · {lean}",
                  f"<b>{esc(e.get('titleHe') or bare_title(e['title'], e.get('source', '')))}</b>"]
-        mv = next((late_why.pop(x["id"])[1] for x in group if x["id"] in late_why), None)
+        mv = next((late_why.pop(x["id"])[1] for x in [e] + same if x["id"] in late_why), None)
         if mv:
             lines.append(f"🔎 זו סיבה אפשרית לתנועה {move_day(mv, today_il)} ({pct(mv['changePct'])})")
         if e.get("summary"):
