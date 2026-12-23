@@ -69,7 +69,10 @@ SEEN_KEEP = 8000          # headline ids remembered, so a headline is not taken 
 MAX_FORECASTS = 600
 DIGEST_HOURS = (9, 13, 17, 22)   # Israel time
 FORECAST_HOUR = 9         # Israel time: the day's recorded forecast is made at the first run after this hour
-MODEL_DAILY_CAP = 110     # headline-reading calls per day (the free allowance is 150)
+MODEL_DAILY_CAP = 135     # answered calls a day, over all models. Each has a free allowance of its own, which is not
+                          # published here: "modelUse" in the state counts what each one answered and refused
+JUDGE_DAILY = 25          # of them, for the second look at the headlines that would ring (second_look) ...
+JUDGE_START = 4           # ... and what of these may be used straight after midnight
 MODEL_RESERVE = 25        # kept for the digests, post-mortems and the nightly review: headline reading stops short
                           # of it, and it is paced through the day so evening news is read by the model too
 
@@ -93,25 +96,29 @@ BACKFILL_HOURS = (1, 6)   # above leaves them nothing to spare otherwise (Israel
 # given up unread, and through Tel Aviv's session the reader got one call an hour.
 CALLS = {}
 CALLS_KEPT = 5            # the day's last calls are not for reading: the evening summary and the lessons need them
-READ_CAP = MODEL_DAILY_CAP - MODEL_RESERVE - BACKFILL_DAILY      # the reader's calls in a day, at most
+READ_CAP = MODEL_DAILY_CAP - JUDGE_DAILY - MODEL_RESERVE - BACKFILL_DAILY      # the reader's calls in a day, at most
 
 
 def read_cap():
     """The reader's calls for today: its full share, less whatever the other callers have taken beyond theirs,
     so that the pace still ends at midnight under the day's ceiling instead of running into it in the evening."""
-    others = max(0, BUDGET["used"] - CALLS.get("read", 0) - CALLS.get("backfill", 0))
-    return max(0, min(READ_CAP, MODEL_DAILY_CAP - CALLS_KEPT - BACKFILL_DAILY - others))
+    others = max(0, BUDGET["used"] - CALLS.get("read", 0) - CALLS.get("backfill", 0) - CALLS.get("judge", 0))
+    return max(0, min(READ_CAP, MODEL_DAILY_CAP - JUDGE_DAILY - CALLS_KEPT - BACKFILL_DAILY - others))
+
+
+def day_share(now=None):
+    """The part of the day's news that has come by this hour, by PACE: 0 at midnight in Israel, 1 at the next."""
+    t = (now or datetime.now(timezone.utc)).astimezone(IL)
+    h = t.hour + t.minute / 60
+    return sum((min(h, b) - a) * w for a, b, w in PACE if h > a) / sum((b - a) * w for a, b, w in PACE)
 
 
 def classify_allowance(now=None):
     """How many headline-reading calls may have been used by this time of day."""
-    now = now or datetime.now(timezone.utc)
-    t = now.astimezone(IL)
-    h = t.hour + t.minute / 60
-    total = sum((b - a) * w for a, b, w in PACE)
-    done = sum((min(h, b) - a) * w for a, b, w in PACE if h > a)
     cap = read_cap()
-    return min(cap, PACE_START + int(max(0, cap - PACE_START) * done / total))
+    return min(cap, PACE_START + int(max(0, cap - PACE_START) * day_share(now)))
+
+
 MIN_SAMPLES = 8           # forecasts of one signal type needed before its weight is adjusted
 RULE_BASES = ("base", "filing", "memory", "newyork", "outside")     # calls made by a measured rule, not by reading the news
 # The daily call from New York's trading outside regular hours (model.outside_study). Off until its live inputs have
@@ -1345,6 +1352,13 @@ BUSY = set()
 THINK_ROOM = 3000
 
 
+USE = {}                  # today, per model: [answered, overloaded or silent, "day's allowance used up", "too fast"]
+
+
+def count_use(model, what):
+    USE.setdefault(model, [0, 0, 0, 0])[what] += 1
+
+
 def ask_model(kind, system, user, max_tokens=3000):
     """One chat request to the configured provider. Returns parsed JSON, or None when unavailable."""
     provider = llm_provider()
@@ -1396,6 +1410,8 @@ def ask_model(kind, system, user, max_tokens=3000):
                         r = ask_gemini_native(model, system, user, max_tokens)
                 if r.status_code == 429 and ("per day" in r.text.lower() or "perday" in r.text.lower()):
                     LLM[kind] = [m for m in LLM[kind] if m != model]   # this model's free day is used up
+                    count_use(model, 2)
+                    print(f"[info] model {model}: the day's free allowance is used up")     # until Dec 23 this left no trace
                     LLM["error"] = f"{model}: המכסה היומית החינמית נגמרה, עוברים למודל הבא."
                     if not LLM[kind]:
                         LLM["exhausted"] = True
@@ -1403,12 +1419,14 @@ def ask_model(kind, system, user, max_tokens=3000):
                         return None
                     break
                 if r.status_code == 429 and attempt == 1 and time.monotonic() - CLOCK["start"] < MODEL_SECONDS - 20:
+                    count_use(model, 3)
                     time.sleep(10)            # per-minute limit: wait once, then move on
                     continue
                 if r.status_code != 200:
                     busy += r.status_code >= 500
                     if r.status_code >= 500:
                         BUSY.add(model)
+                        count_use(model, 1)
                     print(f"[warn] model {model}: HTTP {r.status_code} {r.text[:200]!r}")
                     try:
                         msg = (r.json()[0] if isinstance(r.json(), list) else r.json()).get("error", {}).get("message", "")
@@ -1432,6 +1450,7 @@ def ask_model(kind, system, user, max_tokens=3000):
                     print(f"[info] model {model}: answer {how}"
                           + (f" ({len(got.get('items') or [])} whole items kept)" if how == "partial" and "items" in got else ""))
                 BUDGET["used"] += 1              # only answered calls count against the day's allowance
+                count_use(model, 0)
                 LLM["ok"], LLM["model"] = datetime.now(timezone.utc).isoformat(timespec="seconds"), model
                 LLM.pop("error", None)
                 BUSY.discard(model)
@@ -1441,6 +1460,7 @@ def ask_model(kind, system, user, max_tokens=3000):
                 busy += isinstance(exc, requests.RequestException)      # no answer at all counts as overloaded
                 if isinstance(exc, requests.RequestException):
                     BUSY.add(model)
+                    count_use(model, 1)
                 if isinstance(exc, json.JSONDecodeError):      # show the place the answer broke, not the envelope
                     try:
                         why = r.json()["choices"][0].get("finish_reason")
@@ -1778,6 +1798,49 @@ def refine_with_model(candidates, stocks_by_id, granted=None):
         e.pop("rep", None)
         keep.append(e)
     return keep
+
+
+JUDGE_SYSTEM = """You are the last check before a news alert rings on a private investor's phone. "told" are the alerts he already got in the last three days, newest first. "items" are new headlines that may ring now.
+For every item answer two questions:
+- "same": did he already get this event? The number n of the alert in "told" that already told it, or 0. It is the same event when it is the same decision, deal, vote, ruling, figure or statement, also when the wording, the outlet, the currency or the angle differs, and when the item recaps, explains or reacts to it, or reports how prices moved because of it. The next step of an affair is another event: talks and then a signed deal, one chamber's vote and then the other's, a law and then the answer of another country, another contract, a new figure. When it is another event, 0.
+- "of": when an earlier item of this list already tells the same event, that item's i. Otherwise -1.
+- "news": 1 when the headline reports something that happened, was decided, was published or was said. 0 when it is a market wrap or a price move without a new event behind it, a list, a question, an explainer, a prediction or an opinion.
+Examples. Told "Acme's credit rating cut by S&P over controls": "S&P downgrades Acme to A" is the same; "Acme sinks 4% as rating is cut" is the same; "Moody's also cuts Acme" is another event. Told "Acme in talks for a $2 billion loan": "Acme seeks $2B" is the same; "Acme secures $2 billion loan" is another event.
+Return only JSON: {"items":[{"i":0,"same":0,"of":-1,"news":1}]}, one entry for every item."""
+JUDGE_TOLD, JUDGE_ITEMS, JUDGED_KEEP = 40, 12, 250
+
+
+def second_look(items, told_log, names, now):
+    """What the model makes of the headlines that may ring, given every alert of the last three days, on any company:
+    {id: {"same": the alert it repeats, "of": the headline of this scan it repeats, "news": 0 or 1}}, or None without
+    an answer. The reader marks repeats too ("again"), as one of twelve questions on sixteen headlines, and only against
+    the same company's alerts: on Dec 22 it let "S&P Downgrades Nvidia" ring a quarter of an hour after "Nvidia
+    credit rating cut by S&P". Words alone do no better: on the 292 headlines of Dec 10 to 23 marked by hand, whatever
+    quieted half of the repeats also quieted China's answer to the chip law."""
+    if not items or CALLS.get("judge", 0) >= JUDGE_START + int((JUDGE_DAILY - JUDGE_START) * day_share(now)):
+        return None                     # paced like the reader's, so that the evening in New York still has some
+    if BUSY or OUTAGE["on"] or (CLOCK["start"] and time.monotonic() - CLOCK["start"] > MODEL_SECONDS / 2):
+        return None                     # a slow hour: the prices and the state do not wait for a record
+    told = [t for t in sorted(told_log, key=lambda t: t["at"], reverse=True) if now - parse_iso(t["at"]) < timedelta(hours=notify.TOLD_HOURS)][:JUDGE_TOLD]
+    who = lambda sid: names.get(sid) or "general news"
+    items = items[:JUDGE_ITEMS]
+    got = ask_model(CLASSIFY_MODELS, JUDGE_SYSTEM, json.dumps(
+        {"told": [{"n": i + 1, "when": parse_iso(t["at"]).astimezone(IL).strftime("%d.%m %H:%M"), "about": who(t["s"]), "headline": t["t"]} for i, t in enumerate(told)],
+         "items": [{"i": i, "about": who(e["stockId"]), "headline": bare_title(e["title"], e.get("source", ""))} for i, e in enumerate(items)]},
+        ensure_ascii=False), max_tokens=1200)
+    if not got:
+        return None
+    CALLS["judge"] = CALLS.get("judge", 0) + 1
+    out = {}
+    for item in got.get("items", []) if isinstance(got, dict) else []:
+        try:
+            i, n, of = int(item["i"]), int(item.get("same") or 0), int(item.get("of", -1) if item.get("of") is not None else -1)
+            e = items[i]
+        except (KeyError, IndexError, TypeError, ValueError):
+            continue
+        out[e["id"]] = {"same": told[n - 1]["t"] if 0 < n <= len(told) else "", "of": items[of]["title"] if 0 <= of < i else "",
+                        "news": 0 if item.get("news") in (0, False, "0") else 1}
+    return out
 
 
 SEARCH_TERMS_SYSTEM = """You help a news scanner not miss material news about one listed company.
@@ -3982,7 +4045,10 @@ def run(now=None):
     BUDGET["used"] = (state.get("modelCalls") or {}).get(today_il, 0)
     CALLS.clear()
     if (state.get("calls") or {}).get("day") == today_il:
-        CALLS.update({k: int(v) for k, v in state["calls"].items() if k in ("read", "backfill")})
+        CALLS.update({k: int(v) for k, v in state["calls"].items() if k in ("read", "backfill", "judge")})
+    use_days = dict(state.get("modelUse") or {})
+    USE.clear()
+    USE.update({m: list(v) for m, v in (use_days.get(today_il) or {}).items()})
     OUTAGE["on"] = False
     BUSY.clear()
     LLM.clear()
@@ -4699,6 +4765,7 @@ def run(now=None):
         alerts.append(block)
     # one alert per story: when several outlets report the same thing, the best report speaks for all of them
     told = state.get("toldStories") or []
+    log_before = list(told_log)
     late_why = {e["id"]: (e, mv) for e, mv in found_why}
     by_story = {}
     for e in new_events:
@@ -4711,7 +4778,8 @@ def run(now=None):
     for story, group in by_story.items():
         group.sort(key=lambda x: (-x.get("weight", 1), -x.get("quality", 0)))
         e = group[0]
-        held_back = notify.hold_back(e, told_log, now, own_words(stocks_by_id.get(e["stockId"])), weigh)
+        held_back = notify.hold_back(e, told_log, now, own_words(stocks_by_id.get(e["stockId"])), weigh,
+                                     any(s["id"] == e["stockId"] for s in traded))
         if held_back:                    # kept on the site and in the next summary, without an alert of its own
             for x in group:
                 x["noAlert"] = held_back
@@ -4813,6 +4881,19 @@ def run(now=None):
     if not first_run and (alerts or (night and sent)):
         safe(push_all, state, ([notify.night_push(night)] if night and sent else []) + alerts[:10])
 
+    # A second look at what could have rung, by the model, with every alert before it. For now it only keeps a record
+    # beside what was done ("judged"), after the messages have gone out: it decides nothing until that record is good.
+    judged = list(state.get("judged") or [])
+    asked = [e for e in new_events if e["important"] and not stocks_by_id.get(e["stockId"], {}).get("muted")
+             and e.get("noAlert") not in ("old", "move")]
+    asked.sort(key=lambda x: (-x.get("weight", 1), x["stockId"] == "macro", -x.get("quality", 0)))
+    looks = safe(second_look, asked, log_before, {s["id"]: s.get("nameEn") or s["name"] for s in watch["stocks"]}, now) if asked and not first_run else None
+    for e in asked if looks is not None else []:
+        v = looks.get(e["id"])
+        judged.append({"at": iso(now), "id": e["id"], "s": e["stockId"], "t": clip(e["title"], 120), "w": e.get("weight"), "live": e.get("noAlert") or "",
+                       **({k: clip(x, 100) if isinstance(x, str) else x for k, x in v.items()} if v else {"none": 1})})
+    judged = judged[-JUDGED_KEEP:]
+
     if watch_changed:
         WATCH.write_text(json.dumps(watch, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     bot = safe(bot_name, state, today_il)
@@ -4825,9 +4906,10 @@ def run(now=None):
                        "lostToday": LLM.get("lostN", 0), "lostRepToday": LLM.get("lostRepN", 0),
                        "waiting": len(state.get("waiting") or []),
                        "waitingNew": sum(not e.get("rep") for e in state.get("waiting") or []),
-                       "mendedToday": LLM.get("mended", 0), "cap": MODEL_DAILY_CAP - MODEL_RESERVE,
+                       "mendedToday": LLM.get("mended", 0), "cap": MODEL_DAILY_CAP - JUDGE_DAILY - MODEL_RESERVE,
                        "readCalls": CALLS.get("read", 0), "backfillCalls": CALLS.get("backfill", 0),
-                       "otherCalls": max(0, BUDGET["used"] - CALLS.get("read", 0) - CALLS.get("backfill", 0)),
+                       "judgeCalls": CALLS.get("judge", 0),
+                       "otherCalls": max(0, BUDGET["used"] - CALLS.get("read", 0) - CALLS.get("backfill", 0) - CALLS.get("judge", 0)),
                        "capTotal": MODEL_DAILY_CAP}
     if NEWS["fail"] >= 5 and NEWS["ok"] == 0:      # the news source is refusing us: give it a quarter of an hour
         state["newsPauseUntil"] = iso(now + timedelta(minutes=15))
@@ -4855,6 +4937,7 @@ def run(now=None):
     private = {"unexplained": unexplained[-60:], "learnedQueries": learned, "alerted": alerted,
                "lastDigest": state.get("lastDigest"), "seen": seen, "tgOffset": state.get("tgOffset", 0),
                "tgChat": TG["chat"],
+               "modelUse": {k: v for k, v in sorted(dict(use_days, **{today_il: USE}).items())[-14:]}, "judged": judged,
                "modelCalls": {today_il: BUDGET["used"]}, "calls": dict(CALLS, day=today_il), "llm": dict(LLM, day=today_il),
                "reactions": REACT, "scanN": scan_n, "bench": bench, "fund": fund,
                "newsPauseUntil": state.get("newsPauseUntil"), "sources": sources_state, "cik": state.get("cik"),

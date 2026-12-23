@@ -1,0 +1,243 @@
+"""The second look at the headlines that would ring, reports of price moves, and what each model answered.
+Run: python tests/test_judge.py"""
+import json
+import os
+import shutil
+import sys
+import tempfile
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scanner"))
+import notify  # noqa: E402
+import scan  # noqa: E402
+
+tmp = Path(tempfile.mkdtemp())
+shutil.copy(scan.WATCH, tmp / "watchlist.json")
+scan.WATCH = tmp / "watchlist.json"
+scan.DATA, scan.STATE, scan.ANALYSIS = tmp / "data.json", tmp / "state.json", tmp / "analysis.json"
+sent, silent, pushed, commands = [], [], [], []
+TELEGRAM_UP = {"on": True}
+
+
+def telegram(text):
+    if not TELEGRAM_UP["on"]:
+        return False
+    (silent if scan.TG.get("silent") else sent).append(text)
+    return True
+
+
+scan.send_telegram = telegram
+scan.push_all = lambda state, blocks: pushed.extend(blocks) or True
+scan.fetch_commands = lambda offset: [commands.pop(0)] if commands else []
+scan.translate_he = lambda text: "תרגום: " + text
+scan.fetch_fundamentals = lambda ticker: None
+scan.fetch_bing = lambda q, lang: []
+scan.fetch_yahoo = lambda ticker: []
+scan.sec_ciks = lambda: {}
+scan.fetch_maya = lambda now: []
+scan.extra_sources = lambda *a, **k: ([], [], {}, {})
+scan.reddit_posts = lambda terms: None
+scan.fetch_sentiment = lambda sym: None
+scan.ask_model = lambda *a, **k: None
+scan.research.BARS, scan.research.ARCHIVE, scan.research.MODEL = tmp / "bars.json", tmp / "archive.json", tmp / "model.json"
+scan.research.HOURS, scan.research.fetch_hours = tmp / "hours.json", lambda ticker, first: []
+scan.fetch_outside = lambda ticker: []
+scan.research.fetch_daily = lambda ticker: None
+WATCH = json.loads(scan.WATCH.read_text(encoding="utf-8"))
+BY = {s["id"]: s for s in WATCH["stocks"]}
+UTC = timezone.utc
+state = lambda: json.loads(scan.STATE.read_text(encoding="utf-8"))
+public = lambda: json.loads(scan.DATA.read_text(encoding="utf-8"))
+
+
+def fresh(**extra):
+    """Start over: a bot that has run before, with nothing stored."""
+    scan.STATE.write_text(json.dumps(dict({"seen": ["earlier"]}, **extra)))
+    if scan.DATA.exists():
+        scan.DATA.unlink()
+    for box in (sent, silent, pushed, commands):
+        box.clear()
+
+
+def clear():
+    for box in (sent, silent, pushed):
+        box.clear()
+
+
+MOVES = {}          # ticker -> the last sessions' moves in percent
+
+
+def bars(day, moves):
+    """Forty sessions swinging 1% either way, then one a move, the last on this day."""
+    vals = [100.0]
+    for i in range(40):
+        vals.append(vals[-1] * (1.01 if i % 2 else 1 / 1.01))
+    for m in moves:
+        vals.append(vals[-1] * (1 + m / 100))
+    at = day.replace(hour=14, minute=30)
+    return [(at - timedelta(days=len(vals) - 1 - i), v) for i, v in enumerate(vals)]
+
+
+DAY = {"at": datetime(2026, 12, 14, 19, 0, tzinfo=UTC)}
+
+
+def prices(ticker):
+    if ticker == "ILS=X":
+        return bars(DAY["at"], (0.0,)), "ILS"
+    got = bars(DAY["at"], MOVES.get(ticker, (0.1,)))
+    return ([(t, c * 100) for t, c in got], "ILA") if ticker.endswith(".TA") and not ticker.startswith("^") else (got, "USD")
+
+
+scan.fetch_prices = prices
+NEWS = []
+
+
+def news(query, lang, *a, **k):
+    return [dict(n) for n in NEWS if n["q"] == query]
+
+
+scan.fetch_news = news
+
+
+def story(sid, title, at, source="Reuters"):
+    return {"q": BY[sid]["queries"][0], "title": title, "source": source, "url": f"https://example.com/{abs(hash(title))}", "at": at}
+
+
+
+AT = datetime(2026, 12, 15, 10, 0, tzinfo=UTC)          # Tuesday 12:00 in Israel
+iso = scan.iso
+head = lambda **k: dict({"id": "x", "stockId": "nvda", "title": "Nvidia revenue doubles as AI demand surges", "rule": "earnings", "kind": "fact",
+                         "dir": 1, "weight": 4, "at": iso(AT)}, **k)
+
+# 1. A report of a price move is no alert of its own where the price is followed.
+move = head(kind="move", rule="other", title="Nvidia shares jump 10% as Lutnick testifies")
+assert notify.hold_back(move, [], AT, priced=True) == "move" and notify.hold_back(move, [], AT) == "", "a private company has no price alerts"
+assert notify.hold_back(dict(move, rule="statement"), [], AT, priced=True) == "", "what a leader said is news, also when the price moved"
+assert notify.hold_back(dict(move, kind="fact"), [], AT, priced=True) == ""
+print("1 ok: price moves")
+
+# 2. What the model is asked, and what its answer is taken for.
+told = [{"s": "nvda", "t": "Nvidia credit rating cut by S&P over controls", "d": -1, "w": 4, "at": iso(AT - timedelta(hours=2))},
+        {"s": "macro", "t": "House passes chip export bill 331-0", "d": 0, "w": 4, "at": iso(AT - timedelta(hours=1))},
+        {"s": "amd", "t": "AMD opens a plant", "d": 1, "w": 4, "at": iso(AT - timedelta(hours=80))}]
+items = [head(id="a", title="S&P Downgrades Nvidia to AA- - Reuters", source="Reuters"), head(id="b", title="Nvidia rating lowered by S&P"),
+         head(id="c", title="China threatens countermeasures", stockId="macro"), head(id="d", title="Are chip stocks a buy?"), head(id="e", title="No answer for this one")]
+asked = []
+
+
+def answer(got):
+    def model(kind, system, user, max_tokens=0):
+        if system != scan.JUDGE_SYSTEM:
+            return None
+        asked.append(json.loads(user))
+        return got
+    scan.ask_model = model
+
+
+scan.CALLS.clear()
+answer({"items": [{"i": 0, "same": 2, "of": -1, "news": 1}, {"i": 1, "same": 0, "of": 0, "news": 1}, {"i": 2, "same": 0, "of": 3, "news": 1},
+                  {"i": 3, "same": 99, "of": None, "news": 0}, {"i": "?"}, {"i": 17, "same": 1}]})
+got = scan.second_look(items, told, {"nvda": "Nvidia"}, AT)
+assert [t["headline"] for t in asked[0]["told"]] == ["House passes chip export bill 331-0", "Nvidia credit rating cut by S&P over controls"], asked    # newest first, three days back
+assert asked[0]["told"][0] == {"n": 1, "when": "15.12 11:00", "about": "general news", "headline": "House passes chip export bill 331-0"}
+assert asked[0]["items"][0] == {"i": 0, "about": "Nvidia", "headline": "S&P Downgrades Nvidia to AA-"} and asked[0]["items"][2]["about"] == "general news"
+assert got["a"] == {"same": "Nvidia credit rating cut by S&P over controls", "of": "", "news": 1}
+assert got["b"] == {"same": "", "of": items[0]["title"], "news": 1} and got["c"]["of"] == "", "a later headline is not what an earlier one repeats"
+assert got["d"] == {"same": "", "of": "", "news": 0} and "e" not in got and scan.CALLS["judge"] == 1
+il = lambda h, m=0: datetime(2026, 12, 15, h, m, tzinfo=scan.IL)
+allowed = lambda t: next(n for n in range(99) if scan.CALLS.update(judge=n) or scan.second_look(items, told, {}, t) is None)
+assert allowed(il(0)) == scan.JUDGE_START == 4 and allowed(il(12)) == 10 and allowed(il(16, 30)) == 15 and allowed(il(23, 59)) == 24, [allowed(il(h)) for h in (0, 12, 16, 23)]
+scan.CALLS.clear()
+n = len(asked)
+scan.BUSY.add("m1")
+assert scan.second_look(items, told, {}, AT) is None
+scan.BUSY.clear()
+scan.CLOCK["start"] = scan.time.monotonic() - scan.MODEL_SECONDS * 0.6
+assert scan.second_look(items, told, {}, AT) is None and len(asked) == n, "a slow hour: nobody waits for a record"
+scan.CLOCK["start"] = 0
+answer(None)
+assert scan.second_look(items, told, {}, AT) is None and "judge" not in scan.CALLS and scan.second_look([], told, {}, AT) is None
+print("2 ok: the question and the answer")
+
+# 3. Through a scan: the answer is written down beside what was done, after the message went out, and changes nothing.
+fresh()
+asked.clear()
+real_look, order = scan.second_look, []
+scan.second_look = lambda items, log, names, now: order.append((len(sent), [e["title"] for e in items], [t["t"] for t in log], names["nvda"])) or real_look(items, log, names, now)
+answer({"items": [{"i": 0, "same": 0, "of": -1, "news": 1}]})
+first = "NVIDIA wins contract worth $2 billion with US agency"
+NEWS[:] = [story("nvda", first, AT - timedelta(minutes=30))]
+scan.run(AT)
+assert len(sent) == 1 and order == [(1, [first], [], BY["nvda"]["nameEn"])], (sent, order)
+row = state()["judged"][0]
+assert row["t"] == first and row["live"] == "" and row["same"] == "" and row["news"] == 1 and state()["calls"]["judge"] == 1, row
+clear()
+answer({"items": [{"i": 0, "same": 1, "of": -1, "news": 0}]})
+NEWS[:] = [story("amd", "AMD wins contract worth $3 billion with cloud provider", AT), story("amd", "AMD acquires chip designer in $9 billion deal", AT - timedelta(hours=45))]
+scan.run(AT + timedelta(minutes=5))
+assert len(sent) == 1 and "AMD" in sent[0], sent                       # "same", says the model: it rings all the same for now
+assert order[-1][1] == ["AMD wins contract worth $3 billion with cloud provider"] and order[-1][2] == [first], order    # the old one is not asked about
+rows = state()["judged"]
+assert len(rows) == 2 and rows[1]["same"] == first and rows[1]["news"] == 0 and rows[1]["s"] == "amd", rows
+clear()
+answer(None)
+NEWS[:] = [story("nvda", "NVIDIA to acquire chip designer in $9 billion deal", AT + timedelta(minutes=8))]
+scan.run(AT + timedelta(minutes=10))
+assert len(sent) == 1 and len(state()["judged"]) == 2, "no answer, no record, and the alert went out"
+NEWS[:] = []
+n = len(order)
+scan.run(AT + timedelta(minutes=15))
+assert len(order) == n, "nothing new that matters: nobody is asked"
+scan.second_look = real_look
+print("3 ok: a record beside the alerts")
+
+# 4. The day's budget: the second look has its own share, which the reader does not pay for.
+scan.BUDGET["used"] = 60
+scan.CALLS.clear()
+scan.CALLS.update(read=20, backfill=5, judge=25)
+assert scan.READ_CAP == 80 and scan.read_cap() == 80, (scan.READ_CAP, scan.read_cap())      # ten for the others, 25 for the second look
+scan.BUDGET["used"] = 60 + 25
+assert scan.read_cap() == 65, scan.read_cap()          # 35 for the others: as before the second look came, when the day had 110
+scan.CALLS.clear()
+scan.BUDGET["used"] = 0
+print("4 ok: the budget")
+
+# 5. What each model answered and refused is counted by day, and a used-up allowance leaves a line in the log.
+import contextlib  # noqa: E402
+import importlib  # noqa: E402
+import io  # noqa: E402
+import requests  # noqa: E402
+
+
+class R:
+    def __init__(self, status, text):
+        self.status_code, self.text = status, text
+
+    def json(self):
+        return json.loads(self.text)
+
+
+ok = R(200, json.dumps({"choices": [{"message": {"content": '{"a": 1}'}}]}))
+real_ask = importlib.util.spec_from_file_location("scan2", scan.__file__)
+fresh_scan = importlib.util.module_from_spec(real_ask)
+real_ask.loader.exec_module(fresh_scan)
+os.environ["GEMINI_API_KEY"] = "test-key"
+plan = {"m1": [R(429, "Quota exceeded: requests per day"), ok], "m2": [R(503, "overloaded")], "m3": [ok]}
+real_post, requests.post = requests.post, lambda url, json=None, **k: plan[json["model"]].pop(0)
+fresh_scan.LLM.update(provider="Gemini", fast=["m1", "m2", "m3"])
+fresh_scan.CLOCK["start"] = 0
+out = io.StringIO()
+with contextlib.redirect_stdout(out):
+    assert fresh_scan.ask_model("fast", "s", "u") == {"a": 1}
+requests.post = real_post
+os.environ.pop("GEMINI_API_KEY")
+assert fresh_scan.USE == {"m1": [0, 0, 1, 0], "m2": [0, 1, 0, 0], "m3": [1, 0, 0, 0]} and fresh_scan.LLM["fast"] == ["m2", "m3"], (fresh_scan.USE, fresh_scan.LLM)
+assert "m1: the day's free allowance is used up" in out.getvalue() and "test-key" not in out.getvalue(), out.getvalue()
+fresh(modelUse={"2026-12-14": {"m1": [9, 0, 0, 0]}, "2026-12-15": {"m1": [3, 1, 0, 0]}})
+scan.run(AT + timedelta(minutes=20))
+assert state()["modelUse"] == {"2026-12-14": {"m1": [9, 0, 0, 0]}, "2026-12-15": {"m1": [3, 1, 0, 0]}}, state()["modelUse"]       # the day goes on
+scan.run(AT + timedelta(days=1))
+assert state()["modelUse"]["2026-12-16"] == {} and state()["modelUse"]["2026-12-15"] == {"m1": [3, 1, 0, 0]}, state()["modelUse"]
+print("5 ok: every model's day is counted")
+print("ALL OK")

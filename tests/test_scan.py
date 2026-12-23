@@ -118,7 +118,7 @@ assert "backlog-id" in saved["seen"] and got[0]["id"] in saved["seen"]
 assert scan.event_id("amd", "AMD to present at an investor conference in January") not in saved["seen"], "unread: the next scan retries it"
 assert res["meta"]["sources"]["more"]["prnewswire"]["new"] == 2 and saved["more"]["status"]["prnewswire"]["s"] == "ok"
 rd = res["model"]["reader"]
-assert rd["readToday"] == 0 and rd["lostToday"] == 0 and rd["cap"] == scan.MODEL_DAILY_CAP - scan.MODEL_RESERVE, rd   # the feed item waits; it is not given up
+assert rd["readToday"] == 0 and rd["lostToday"] == 0 and rd["cap"] == scan.MODEL_DAILY_CAP - scan.JUDGE_DAILY - scan.MODEL_RESERVE, rd   # the feed item waits; it is not given up
 assert (rd["readCalls"], rd["backfillCalls"], rd["otherCalls"], rd["capTotal"]) == (0, 0, 0, scan.MODEL_DAILY_CAP) and rd["lostRepToday"] == 0, rd
 assert set(saved["calls"]) == {"day"} and saved["calls"]["day"], saved["calls"]      # no model answered: nothing to count yet
 n_events = len(res["updates"])
@@ -1107,7 +1107,7 @@ print("news memory size checks passed")
 
 # ---- the day's reading calls follow the news, and the best headline of every stock is read first -------------
 il = lambda hh, mm=0: datetime(2026, 12, 21, hh, mm, tzinfo=scan.IL)
-cap = scan.MODEL_DAILY_CAP - scan.MODEL_RESERVE - scan.BACKFILL_DAILY
+cap = scan.MODEL_DAILY_CAP - scan.JUDGE_DAILY - scan.MODEL_RESERVE - scan.BACKFILL_DAILY
 al = scan.classify_allowance
 assert al(il(0, 0)) == scan.PACE_START and al(il(23, 59)) in (cap - 1, cap), "the last call is kept for the end of the day"
 assert [al(il(h)) for h in range(24)] == sorted(al(il(h)) for h in range(24)), "never goes down within a day"
