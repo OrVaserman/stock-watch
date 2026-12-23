@@ -7,6 +7,7 @@ Three questions, each answered by plain functions that scan.py calls with what i
   report something days old?
 - sharp moves: is today's move unusual for this stock, and is it the stock alone or its whole sector?
 """
+import functools
 import html
 import math
 import re
@@ -189,6 +190,147 @@ def retold(title, other, names, weigh, general=False):
     return total(both) / total(a | b) >= RETOLD_ALL or (not general and total(both) / min(total(a), total(b)) >= RETOLD_PART)
 
 
+# ---- the steps of an affair --------------------------------------------------------------------------------
+# One affair makes hundreds of headlines. They are chained into a story by two shared words, and a story rings once,
+# which keeps most repeats quiet, but a long affair becomes one endless story: rebuilt from the archive, one held 739
+# headlines on chip exports. On a copy of the live state of Dec 23, "China hits back at chip law with rare earth
+# export ban" would have been dropped without a trace. So a headline that reports a step which no alert of the last
+# three days did rings whatever the chain says. The steps only ever add an alert. A version that also silenced by
+# them failed on its first night: "Shares slip below IPO price" was a repeat to it, of "Share price up 87% against
+# IPO price" two days before.
+COMING = re.compile(  # what is still ahead, or only possible: a vote to come is not a vote
+    r"\bto (?:vote|pass|sign|approve|win|cut|raise|hike|buy|acquire|join|sell|award)\b|\b(?:will|would|could|may|might|set (?:to|for)|poised|"
+    r"expected|expects?|prepar(?:e|es|ing)|plans?|weighs?|consider(?:s|ing)?|mulls?|eyes|seeks?|rush(?:es)? to|rac(?:e|es) to|"
+    r"moves? to|up for|looms|proposed?|proposes|debates?|in talks|talks|(?:un)?likely|possible|odds|bets|hints?|signals?|nears?|if|unless|whether)\b|"
+    r"\bvotes? (?:next|on|set|due|later|today|this|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\b|צפוי|עשוי|מתכנ|במגעים")
+BANKS = {"fed": r"\bfed\b|\bfomc\b|federal reserve|הפד", "ecb": r"\becb\b|european central bank", "boj": r"\bboj\b|bank of japan",
+         "boe": r"\bboe\b|bank of england", "boi": r"bank of israel|בנק ישראל"}
+RATES = {"up": r"\b(?:rais(?:es|ed)|hik(?:es|ed)|lift(?:s|ed))\b.{0,30}\brates?\b|\brate hike\b|העל(?:ה|את) .{0,5}ריבית",
+         "down": r"\b(?:cuts?|lower(?:s|ed))\b.{0,25}\brates?\b|\brate cut\b|הור(?:יד|דת) .{0,5}ריבית",
+         "hold": r"\b(?:holds?|held|keeps?|kept|leaves?|left)\b.{0,30}\brates?\b|הותיר"}
+STEPS = {k: re.compile(v) for k, v in {
+    "senate": r"\bsenate\b(?!-).{0,60}\b(?:pass(?:es|ed)?|approv(?:es?|ed)|clear(?:s|ed)|oks|okays|votes?,? (?:to|for|unanimously|\d+)|voted|nod)\b|\bpass(?:es|ed)? (?:us |u\.s\. |the )?senate\b",
+    "house": r"(?<!white )\b(?:house|congress|lawmakers)\b(?!-).{0,60}\b(?:pass(?:es|ed|age)?|approv(?:es?|ed)|clear(?:s|ed)|votes?,? (?:to|for|unanimously|\d+)|voted|sends?|sent|"
+             r"adopt(?:s|ed)|cracks? down|tightens)\b|\b(?:passed|approved|passage) (?:by |in )?(?:the |us |u\.s\. )*(?:house|congress)\b|"
+             r"\b(?:heads?|sends?|sent|sending|goes) .{0,30}\btrump\b",
+    "signed": r"\b(?:trump|biden|president|governor)\b.{0,40}\bsign(?:s|ed)\b|\bsigned into law\b|\bexecutive order\b|\btrump orders\b",
+    "veto": r"\bveto(?:es|ed)\b",
+    "answer": r"\bretaliat\w*|\bcounter-?measures?\b|\b(?:vows?|threatens?) .{0,25}measures\b|\bhits? back\b|\bsummons\b|\bsummoned\b",
+    "rating": r"\b(?:s&p|moody'?s|fitch)\b.{0,60}\b(?:cuts?|lower(?:s|ed)|downgrad\w+|upgrad\w+|rais(?:es|ed))\b|\bcredit (?:rating|downgrade|upgrade)\b|דירוג (?:ה)?אשראי",
+    "deal": r"\b(?:contracts?|deals?|agreements?|orders? (?:worth|valued|from|for))\b|\b(?:wins?|won|award(?:s|ed)|secur(?:es|ed)|lands|inks|bags) .{0,40}\b(?:orders?|package|"
+            r"program|award)\b|\b(?:wins?|won|secur(?:es|ed)|awarded|lands|bags) .{0,12}\$|חוזה|עסקה|עסקת|הסכם|הזמנה|זכתה|זכייה",
+    "approved": r"\b(?:regulators?|commission|germany|bundestag|parliament|fda|faa|ftc|cma|pentagon|cabinet|knesset|court)\b.{0,40}\b(?:clear(?:s|ed)?|approv(?:es?|ed)|pass(?:es|ed)|"
+                r"green-?lights?)\b|\b(?:wins?|gets?|receives?) .{0,25}\bapproval\b|\bfinal approval\b|אישר|אישרה|אושר",
+    "probe": r"\bprob(?:e|es|ed|ing)\b|\binvestigat\w+|\binquiry\b|\bsubpoena\w*|\braid(?:s|ed)\b|\bhearings?\b|\bgrill(?:s|ed)\b|\btestif\w+|\bfbi\b|חקירה|נחקר",
+    "court": r"\bsu(?:es|ed)\b|\blawsuits?\b|\bcourt\b|\bjudge\b|\bruling\b|\bsettle(?:s|d|ment)\b|\bfine[ds]\b|תביעה|בית (?:ה)?משפט|קנס",
+    "ban": r"\bban(?:s|ned)?\b|\bblock(?:s|ed)\b|\bsanction(?:s|ed)\b|\bblacklist\w*|\bsuspend(?:s|ed)\b|\bcuts? ties\b|\bsupply.chain '?risk|סנקציות",
+    "leader": r"\bresign(?:s|ed|ation)\b|\bsteps? down\b|\bstepped down\b|\boust(?:s|ed)?\b|\breinstat\w*|\bappoint(?:s|ed)\b|\bsuccession\b|\binterim\b|"
+              r"\bnew ceo\b|\bceo (?:quits|out)\b|התפטר|פורש מ|מונה ל|מנכ\"ל חדש",
+    "results": r"\bresults\b|\bearnings\b|\bq[1-4]\b|\b(?:beats?|miss(?:es|ed))\b.{0,25}\b(?:estimates|expectations|forecasts?)\b|\b(?:revenue|sales|profits?)\b.{0,20}\b(?:rose|rises?|jump(?:s|ed)|doubl(?:es|ed)|gr(?:ows|ew)|f(?:alls?|ell)|up|down|growth|beats?|miss(?:es)?)\b|"
+               r"תוצאות|דוחות|הרווח",
+    "outlook": r"\bguidance\b|\boutlook\b|\b(?:rais(?:es|ed)|cuts?|lower(?:s|ed)|lift(?:s|ed)) .{0,25}\bforecasts?\b|העלתה את התחזית|הורידה את התחזית",
+    "money": r"\bloans?\b|\bfinancing\b|\bbonds?\b|\b(?:share|stock|notes?|secondary|public) (?:sale|offering)\b|\bbuyback\b|\bdividend\b|\bstock split\b|\bconvertible\b|"
+             r"\brais(?:es|ed) (?:usd |\$)|גיוס|אג\"ח|דיבידנד",
+    "index": r"\b(?:join(?:s|ed|ing)?|added to|adds?|entry|enters?|inclusion)\b.{0,30}\b(?:nasdaq|s&p|index)\b|\b(?:nasdaq|s&p)\b.{0,15}\b(?:entry|inclusion|debut)\b",
+    "buyer": r"\bacquir(?:e|es|ed|ing)\b|\bacquisition\b|\bmerger?\b|\bbuyout\b|\btakeover\b|רוכשת|רכישת|מיזוג",
+    "slow": r"\bslow(?:s|ed|ing|down)?\b|\bpaus(?:e|es|ed)\b|\bbrakes?\b|\bto limit claude\b|מאטה|האטה",
+    "recall": r"\brecall(?:s|ed)\b"}.items()}
+STEPS_MACRO = {k: re.compile(v) for k, v in {        # words that mean this only in general news
+    "truce": r"\bcease-?fire\b|\btruce\b|\bpeace deal\b|הפסקת אש", "war": r"\battack(?:s|ed)?\b|\bair ?strikes?\b|\binva(?:des|ded|sion)\b|\bstruck\b|תקיפה|תקפ",
+    "tariff": r"\btariffs?\b|מכס", "cpi": r"\bcpi\b|\binflation (?:hits?|rose|rises|falls?|fell|slows?|jumps?|cools?)\b|מדד המחירים", "pce": r"\bpce\b",
+    "jobs": r"\bpayrolls\b|\bjobs report\b|\bunemployment\b|\bjobless\b", "gdp": r"\bgdp\b"}.items()}
+TO_COME = {"senate", "house", "signed", "deal", "approved", "money", "buyer", "index", "court"}     # these can also lie ahead
+FIRM = {"senate", "house", "signed", "veto", "rating", "approved", "buyer", "results", "outlook"}   # a new one of these outweighs the reader's "again"
+PUBLIC = {"senate", "house", "signed", "veto", "answer"}          # told on one company, these are told as general news too
+HARD = FIRM | PUBLIC                                              # worth a second alert of one story in one scan
+OF_WHAT = PUBLIC | {"deal", "buyer", "approved", "ban", "court", "probe", "money", "war", "truce", "tariff"}      # done again and again, each time to something else
+STEP_WORDS = frozenset("congress pass bill contract buy cut rise fall rating results retaliate trump president white sign signs signed ban bans package sends heads desk "
+                       "final approval regulators measures threatens vows hits sweeping court judge probe fbi big major".split())
+BEHIND = re.compile(r"(?<=.{12})(?:\bin (?:the )?(?:wake|aftermath) of\b|\bamid(?:st)?\b|\bon the heels of\b|\bdespite\b|על רקע|בצל ).*$")
+FIRST = re.compile(r"^(after|following|amid(?:st)?|in the wake of|despite)\b([^,]*),\s*(.+)$")
+SINCE = re.compile(r"\b(?:after|following|as)\b|לאחר|אחרי|בעקבות")
+PLACES = {w: k for k, ws in {
+    "china": "china chinese beijing סין", "eu": "eu europe european brussels אירופה", "germany": "germany german berlin bundeswehr גרמניה", "uk": "uk britain british london בריטניה",
+    "japan": "japan japanese tokyo יפן", "korea": "korea korean seoul קוריאה", "taiwan": "taiwan taiwanese טאיוואן", "india": "india indian הודו",
+    "saudi": "saudi riyadh סעודיה", "gulf": "uae emirati emirates qatar kuwait bahrain dubai", "poland": "poland polish פולין", "netherlands": "netherlands dutch הולנד",
+    "france": "france french צרפת", "italy": "italy italian איטליה", "spain": "spain spanish ספרד", "greece": "greece greek יוון", "nordic": "finland finnish sweden swedish norway norwegian denmark danish פינלנד שוודיה",
+    "romania": "romania romanian רומניה", "ukraine": "ukraine ukrainian kyiv אוקראינה", "russia": "russia russian moscow kremlin רוסיה", "iran": "iran iranian tehran איראן",
+    "israel": "israel israeli idf ישראל", "singapore": "singapore singaporean", "australia": "australia australian אוסטרליה", "canada": "canada canadian קנדה",
+    "turkey": "turkey turkish טורקיה", "latin": "mexico mexican brazil brazilian argentina chile", "asia": "philippines vietnam thailand indonesia malaysia"}.items() for w in ws.split()}
+PARTIES = frozenset("""openai microsoft amazon google alphabet meta apple tesla oracle intel broadcom samsung tsmc hynix micron spacex l3harris lockheed boeing rtx
+    raytheon northrop anduril coreweave nebius softbank dell cisco ibm salesforce palantir nvidia amd anthropic kratos elbit rafael iai aerovironment karman qualcomm
+    arm marvell xai mistral airbus rheinmetall leidos saic""".split())
+
+
+def _plain(title):
+    return re.sub(r"\s+", " ", str(title or "").lower().replace("’", "'").replace("‘", "'")).strip()
+
+
+@functools.lru_cache(maxsize=6000)
+def steps(title, general=False):
+    """What a headline says was done, as a set of names ("house", "rating", "fed up"): of its main clause, or, when
+    that only says a price moved, of the cause it gives ("Chip stocks fall after Congress passes ..."). The
+    background it mentions ("amid the Nvidia probe") is not a step, and neither is one still ahead or only possible."""
+    text = _plain(title)
+    first = FIRST.match(text)
+    main, cause = (first.group(3), first.group(2) if first.group(1) in ("after", "following") else "") if first else (BEHIND.sub("", text), "")
+    if not cause:
+        halves = SINCE.split(main, maxsplit=1)
+        main, cause = halves[0], halves[1] if len(halves) > 1 else ""
+
+    def done(part):
+        out = set()
+        for clause in re.split(r"[;:|–—]|,(?! ?\d)| - |\. |\b(?:that|which)\b", part):
+            got = {k for k, r in STEPS.items() if r.search(clause)} | ({k for k, r in STEPS_MACRO.items() if r.search(clause)} if general else set())
+            banks = [b for b, r in BANKS.items() if re.search(r, clause)]
+            got |= {f"{b} {way}" for way, r in RATES.items() if banks and re.search(r, clause) for b in banks}
+            if COMING.search(re.sub(r"\bvot(?:es|ed)\b[^a-z]*\bto\b", "", clause)):      # "votes 331-0 to pass" is done
+                got = {k for k in got if k not in TO_COME and " " not in k}
+            out |= got
+        return out
+    return frozenset(done(main) or done(cause))
+
+
+def _marks(title, table):
+    ws = re.findall(r"[a-z0-9]+|[\u0590-\u05ff]+", _plain(title))
+    if table is PLACES:
+        return {PLACES[w] for w in ws if w in PLACES} | {PLACES[w[1:]] for w in ws if w[1:] in PLACES and "\u05d0" <= w[0] <= "\u05ea"}
+    return {w for w in ws if w in table}
+
+def apart(title, other, names=()):
+    """Do two headlines name different things for sure: other sums of money, other countries, or, for a contract or
+    a purchase, other partners?"""
+    sa, sb = _sums(gist(title, names)), _sums(gist(other, names))
+    if sa and sb and not any(abs(x - y) <= 0.15 * max(x, y) for x in sa for y in sb):
+        return True
+    pa, pb = _marks(title, PLACES), _marks(other, PLACES)
+    if pa and pb and not pa & pb:
+        return True
+    ca, cb = _marks(title, PARTIES) - set(names), _marks(other, PARTIES) - set(names)
+    return bool({"deal", "buyer"} & steps(title) and ca and cb and not ca & cb)
+
+
+def new_step(e, log, now, names=()):
+    """The steps a headline reports that no alert of the last three days did, on its own company or, for what
+    governments do to each other and in votes, on any and in general news. A step that was told is new again when
+    the two headlines are about different things for sure (apart), or when it is one that is done again and again
+    (a vote, a contract) and they share no word on what it was about: the House votes on chips, and on defense."""
+    general = e["stockId"] == "macro"
+    told = [t for t in log or [] if now - _at(t["at"]) < timedelta(hours=TOLD_HOURS)]
+    about = lambda title: gist(title, names) - STEP_WORDS
+    mine = about(e["title"])
+
+    def known(k):
+        for t in told:
+            if ((t["s"] == e["stockId"] or (k in PUBLIC and (general or t["s"] == "macro")))
+                    and k in steps(t["t"], t["s"] == "macro") and not apart(e["title"], t["t"], names)):
+                other = about(t["t"])
+                if k not in OF_WHAT or not mine or not other or mine & other:
+                    return True
+        return False
+    return {k for k in steps(e["title"], general) if not known(k)}
+
+
 def hold_back(e, log, now, names=(), weigh=None):
     """Why an important headline does not get an alert of its own, or "" when it does.
 
@@ -198,16 +340,19 @@ def hold_back(e, log, now, names=(), weigh=None):
     "again": the reader, given what was already alerted for this company, found that it repeats it, or its words say
     so (retold), and it is no weightier than what was sent. 25 of the 57 were about the same company, kind and direction as an alert of the
     day before; but among them were real news (Anthropic's decision to slow down, a day after its head called for
-    regulation), so kind and direction alone do not decide.
+    regulation), so kind and direction alone do not decide. Shared words are no repeat when the headline reports a
+    new step (new_step), and the reader's word does not hold against a new one that is firm, such as a vote.
 
     Such a headline stays on the site, counts in the forecast like any other, and is mentioned in the next summary."""
     weight = e.get("weight", 1)
     if weight < 5 and now - _at(e["at"]) > timedelta(hours=OLD_HOURS):
         return "old"
+    step = new_step(e, log, now, names)
     for t in log or []:
         if (t["s"] == e["stockId"] and now - _at(t["at"]) < timedelta(hours=TOLD_HOURS)
                 and t.get("w", 1) >= weight and t.get("d", 0) * (e.get("dir") or 0) >= 0
-                and (e.get("again") or (weigh and retold(e["title"], t["t"], names, weigh, e["stockId"] == "macro")))):
+                and ((e.get("again") and not step & FIRM)
+                     or (weigh and not step and retold(e["title"], t["t"], names, weigh, e["stockId"] == "macro")))):
             return "again"
     return ""
 

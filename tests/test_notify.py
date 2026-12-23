@@ -438,4 +438,70 @@ with contextlib.redirect_stdout(out):
 assert "SECRET" not in out.getvalue() and "ConnectionError" in out.getvalue(), out.getvalue()
 requests.post, scan.TG_WAITS = real_post, real_waits
 print("15 ok: tried again, and the address stays out of the log")
+# 16. A story that was told rings again only for a new step of it, and a step only ever adds an alert.
+does = lambda title, general=False: set(notify.steps(title, general))
+for title, want in (("US Senate passes chip export restrictions in wake of Nvidia scandal", {"senate"}),
+                    ("Senate passes three AI chip export bills. The House votes Monday", {"senate"}),
+                    ("House to vote on Senate-passed chip export control package", set()), ("House poised to pass chip bill", set()),
+                    ("House Votes, 331-0, to Restrict Chip Exports After Nvidia Scandal", {"house"}),
+                    ("House Votes 331-0 To Pass AI Chip Export Controls Bill", {"house"}),
+                    ("US House passes chips export bill that could force Japan to tighten curbs", {"house"}),
+                    ("After Nvidia scandal, Congress tightens chip export control laws", {"house"}),
+                    ("Nvidia, AMD and other AI stocks fall after Congress passes chip export bill", {"house"}),
+                    ("Will Trump sign the chip export bill?", set()), ("White House backs chip export bill", set()),
+                    ("S&P Downgrades Nvidia to AA- After CEO Scandal", {"rating"}), ("Elbit in talks to sell rockets to Greece", set()),
+                    ("Fed raises interest rates, hints at two more hikes", {"fed up"}), ("Bank of Israel unlikely to cut rates in January", set()),
+                    ("בנק ישראל הוריד את הריבית ל-4%", {"boi down"}), ("Kratos beats estimates, raises 2027 forecast", {"results", "outlook"})):
+    assert does(title) == want, (title, does(title))
+assert does("Trump signs chip export bill passed by the House 331-0") >= {"signed"} and does("Trump vetoes chip export bill") == {"veto"}
+assert does("Russia and Ukraine agree to a ceasefire", True) == {"truce"} and does("AI attacks and a trade truce") == set()
+
+on = lambda sid, title, **k: dict({"stockId": sid, "title": title, "dir": 0 if sid == "macro" else -1, "weight": 4, "at": scan.iso(DAY["at"])}, **k)
+log = []
+for sid, title in (("nvda", "House Votes, 331-0, to Restrict Chip Exports After Nvidia Scandal"), ("macro", "ECB raises rates to 2.75%"),
+                   ("eslt", "Elbit wins contract for rocket launchers from Germany"), ("krmn", "Karman wins $180 million missile contract"), ("ktos", "Kratos wins contract from Lockheed")):
+    notify.remember(log, on(sid, title), scan.iso(DAY["at"]))
+fresh_in = lambda sid, title: notify.new_step(on(sid, title), log, DAY["at"] + timedelta(hours=5), scan.own_words(BY.get(sid)))
+assert fresh_in("macro", "US Congress passes sweeping chip export curbs") == set(), "told on a company, told in general"
+assert fresh_in("macro", "China hits back at chip law with rare earth export ban") == {"answer", "ban"}
+assert fresh_in("nvda", "Trump signs AI chip export controls into law, Nvidia falls in premarket") == {"signed"}
+assert fresh_in("macro", "House passes $900 billion defense bill") == {"house"} and fresh_in("eslt", "Elbit wins contract for naval drones") == {"deal"}
+assert fresh_in("eslt", "אלביט זכתה בחוזה נוסף") == set(), "no words to compare: the chain decides, as before"
+assert fresh_in("macro", "Bank of Japan raises rates to 1.5%") == {"boj up"} and fresh_in("macro", "ECB raises rates as inflation persists") == set()
+assert fresh_in("eslt", "Elbit wins contract for rocket launchers from the Netherlands") == {"deal"} and fresh_in("eslt", "Elbit awarded German contract for rockets") == set()
+assert fresh_in("krmn", "Karman lands $950 million missile deal") == {"deal"} and fresh_in("krmn", "Karman lands missile deal worth $180 million") == set()
+assert fresh_in("ktos", "Kratos wins contract from Northrop") == {"deal"} and fresh_in("ktos", "Kratos lands a new Lockheed contract") == set()
+assert notify.new_step(on("nvda", "House passes chip bill"), log, DAY["at"] + timedelta(hours=80)) == {"house"}, "three days on it is news again"
+# the reader's word: it stands, except against a firm step nobody was told of
+hold = lambda title, **k: notify.hold_back(on("nvda", title, **k), log, DAY["at"] + timedelta(hours=5), scan.own_words(BY["nvda"]), weigh)
+assert hold("Jensen Huang on chip exports, again", again=1) == "again" and hold("House passes chip export bill, Nvidia falls", again=1) == "again"
+assert hold("S&P cuts Nvidia's credit rating to AA-", again=1) == "" and hold("Shares slip below IPO price, raising questions") == ""
+
+MOVES.clear()                                                         # and through the scans, one after the other
+fresh()
+tale = ["NVIDIA wins contract worth $2 billion with US agency", "NVIDIA awarded $2 billion contract by US agency",
+        "Regulators approve: NVIDIA wins contract worth $2 billion with US agency", "NVIDIA contract worth $2 billion with US agency approved by regulators, it wins"]
+for i, title in enumerate(tale):
+    NEWS[:] = [story("nvda", title, DAY["at"] + timedelta(minutes=5 * i))]
+    clear()
+    scan.run(DAY["at"] + timedelta(minutes=5 * i))
+    assert len(sent) == (1, 0, 1, 0)[i], (i, title, sent)
+rows = {e["title"]: e for e in public()["updates"]}
+assert len({rows[t]["story"] for t in tale}) == 1, "all are chained into one story"
+assert [rows[t].get("noAlert") for t in tale] == [None, "again", None, "again"], [rows[t].get("noAlert") for t in tale]
+fresh()                                                               # three outlets at once ring once; a firm step among them rings too
+NEWS[:] = [story("nvda", tale[0], DAY["at"] + timedelta(hours=1), source=x) for x in ("Reuters", "Bloomberg")] + \
+    [story("nvda", "NVIDIA wins $2 billion contract with a US agency", DAY["at"] + timedelta(hours=1), source="CNBC")]
+scan.run(DAY["at"] + timedelta(hours=1))
+assert len(sent) == 1 and sent[0].count("🔗") == 1 and "דווח גם" in sent[0], sent
+fresh()
+NEWS[:] = [story("nvda", tale[0], DAY["at"] + timedelta(hours=1), source="Reuters"), story("nvda", tale[2], DAY["at"] + timedelta(hours=1), source="CNBC")]
+scan.run(DAY["at"] + timedelta(hours=1))
+assert sum(t.count("🔗") for t in sent) == 2 and all(e.get("noAlert") is None for e in public()["updates"]), sent
+
+read_ones = [{"stockId": "macro", "title": "US Senate passes chip export restrictions", "at": scan.iso(DAY["at"]), "classifiedBy": "model"}]
+unread = [{"id": str(i), "stockId": "macro", "title": t, "at": scan.iso(DAY["at"]), "quality": 0.6} for i, t in enumerate((
+    "House passes chip export restrictions 331-0", "Senate passes chip export restrictions bill", "Congress passes chip export restrictions, 331-0"))]
+assert [e["rep"] for e in scan.mark_repeats(unread, read_ones, BY)] == [0, 2, 1], "a new step is read before the repeats of the old one"
+print("16 ok: a told story rings again for a new step of it, and only for that")
 print("ALL OK")
