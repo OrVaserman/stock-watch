@@ -127,7 +127,7 @@ asked = []
 
 
 def answer(got):
-    def model(kind, system, user, max_tokens=0):
+    def model(kind, system, user, max_tokens=0, **k):
         if system != scan.JUDGE_SYSTEM:
             return None
         asked.append(json.loads(user))
@@ -230,6 +230,13 @@ fresh_scan.CLOCK["start"] = 0
 out = io.StringIO()
 with contextlib.redirect_stdout(out):
     assert fresh_scan.ask_model("fast", "s", "u") == {"a": 1}
+assert fresh_scan.USE == {"m1": [0, 0, 1, 0], "m2": [0, 1, 0, 0], "m3": [1, 0, 0, 0]}
+tour = []
+requests.post = lambda url, json=None, **k: tour.append(json["model"]) or R(503, "overloaded")
+fresh_scan.BUSY.clear()
+with contextlib.redirect_stdout(out):
+    assert fresh_scan.ask_model("fast", "s", "u", models=1) is None and tour == ["m2"], "one is asked, not all"
+fresh_scan.USE["m2"][1] -= 1
 requests.post = real_post
 os.environ.pop("GEMINI_API_KEY")
 assert fresh_scan.USE == {"m1": [0, 0, 1, 0], "m2": [0, 1, 0, 0], "m3": [1, 0, 0, 0]} and fresh_scan.LLM["fast"] == ["m2", "m3"], (fresh_scan.USE, fresh_scan.LLM)

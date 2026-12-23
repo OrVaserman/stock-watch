@@ -42,7 +42,7 @@ assert [outside.last_session(t) for t in (at(22, 2), at(22, 12), at(22, 16, 5), 
     ["2026-12-21", "2026-12-21", "2026-12-22", "2026-12-24", "2026-12-24", "2026-12-24", "2026-12-24"]
 assert [outside.moment(at(22, h, 15)) for h in (2, 4, 5, 6, 8, 9, 12, 17)] == ["night", "night", "night", "5", "7", "8", "", "night"]
 fut = [(at(21, 15, 30), 99.0), (at(21, 15, 45), 100.0), (at(21, 16), 100.5), (at(22, 1, 45), 98.0)]
-assert outside.since_close(fut, "2026-12-21", at(22, 2)) == -2.0 and outside.since_close(fut, "2026-12-21", at(21, 16, 10)) == 0.5
+assert outside.since_close(fut, "2026-12-21", at(22, 2))[0] == -2.0 and outside.since_close(fut, "2026-12-21", at(21, 16, 10))[0] == 0.5
 assert outside.since_close([], "2026-12-21", at(22, 2)) is None and outside.since_close(fut[2:], "2026-12-21", at(22, 2)) is None
 print("1 ok: phases, the last price, and what is worth a word")
 
@@ -233,7 +233,7 @@ fresh(study={"outside": {"night": REC, "7": dict(REC, usedHit=64.0)}, "dual": {}
 assert scan.OUT_LIVE is False
 wide(nine)                                                            # switched off: the price is shown, the habit makes the call
 assert stock("nvda")["outside"]["pc"] == -4.2 and all(s["forecast"]["basis"] == "base" for s in public()["stocks"] if "forecast" in s)
-assert state()["future"]["pc"] == -1.0, "the future is followed already, to be compared with the history"
+assert state()["future"]["pc"] == -1.0 == round((state()["future"]["p"] / state()["future"]["p0"] - 1) * 100, 3), "the future is followed already, with its two prices, to be compared with the history"
 scan.OUT_LIVE = True
 fresh(study={"outside": {"night": REC, "7": dict(REC, usedHit=64.0)}, "dual": {}, "trainedOn": "2026-12-23"})
 wide(nine)

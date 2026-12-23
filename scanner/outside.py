@@ -75,13 +75,13 @@ def last_session(now):
 
 
 def since_close(bars, day, now):
-    """How far an index future, which trades nearly around the clock, has moved since 16:00 in New York on that day,
-    in percent, or None. bars: [(time, price)] in quarter hours, stamped with their beginning."""
+    """How far an index future, which trades nearly around the clock, has moved since 16:00 in New York on that day:
+    (percent, the price then, the last price), or None. bars: [(time, price)] in quarter hours, stamped with their beginning."""
     got = sorted((b for b in bars or [] if b[1] and b[0] <= now), key=lambda b: b[0])
     before = [p for t, p in got if (t.astimezone(NY) + STEP).strftime("%Y-%m-%d %H:%M") <= day + " 16:00"]
     if not before or got[-1][0].astimezone(NY).date().isoformat() < day:
         return None
-    return round((got[-1][1] / before[-1] - 1) * 100, 3)
+    return round((got[-1][1] / before[-1] - 1) * 100, 3), round(before[-1], 2), round(got[-1][1], 2)
 
 
 def moment(t):

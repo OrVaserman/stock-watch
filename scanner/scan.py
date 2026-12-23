@@ -1359,8 +1359,9 @@ def count_use(model, what):
     USE.setdefault(model, [0, 0, 0, 0])[what] += 1
 
 
-def ask_model(kind, system, user, max_tokens=3000):
-    """One chat request to the configured provider. Returns parsed JSON, or None when unavailable."""
+def ask_model(kind, system, user, max_tokens=3000, models=6):
+    """One chat request to the configured provider. Returns parsed JSON, or None when unavailable.
+    models: how many are asked, one after the other, when they do not answer."""
     provider = llm_provider()
     if not provider or LLM.get("exhausted") or LLM.get("badKey"):
         return None
@@ -1378,7 +1379,7 @@ def ask_model(kind, system, user, max_tokens=3000):
     if kind == THESIS_MODELS:
         max_tokens += THINK_ROOM
     tried = busy = 0
-    for model in sorted(LLM[kind], key=lambda m: m in BUSY):      # stable: the usual order, busy ones last
+    for model in sorted(LLM[kind], key=lambda m: m in BUSY)[:models]:      # stable: the usual order, busy ones last
         tried += 1
         for attempt in (1, 2):
             r = None
@@ -1491,7 +1492,7 @@ Rules:
 - "effects" is required only for company "macro": the likely direction for each sector. Example: an interest-rate cut is -1 for banks (narrower margins) and 1 for ai, tech and chips; a security escalation in Israel is 1 for defense and -1 for aviation and banks.
 - "why" and "effect" must be specific to this company and this news, in plain Hebrew a non-expert understands. Name company names in their usual form.
 - An item may carry "snippet" (the article's opening lines) and "marketCap" (the company's market value). Use both. Judge weight and size against marketCap: a $50 million contract is 4 for a $1 billion company and 1 for a $200 billion one.
-- kind matters as much as dir. "X shares jump after...", "Why X stock is falling today", "X hits record high": the price already moved, so kind is "move" (dir is the direction of the cause). The same for a whole sector or market ("chip stocks slide after the vote", "Wall Street ends lower as ..."), also when the cause is named. A price target, a rating, a "should you buy" piece, a prediction: "opinion". A weekly summary or a story from days ago told again: "recap". Only something that newly happened or was newly disclosed is "fact".
+- kind matters as much as dir. "X shares jump after...", "Why X stock is falling today", "X hits record high": the price already moved, so kind is "move" (dir is the direction of the cause). A price target, a rating, a "should you buy" piece, a prediction: "opinion". A weekly summary or a story from days ago told again: "recap". Only something that newly happened or was newly disclosed is "fact".
 - subject: 2 only when the headline is about this company itself; 1 when it shares the headline with others (a sector story, a list); 0 when it is merely mentioned.
 - An item may carry "already_told": the headlines about this company the reader was already alerted to in the last three days. The list holds for every item of that company here. again is 1 when the headline brings no new event beyond that list: the same deal, contract, ruling or decision reported again or in other words, the same people repeating the same position, or reactions and commentary on it. again is 0 when something new happened: a decision after a call for one, an approval after a proposal, another contract, a new number, a different subject. When unsure, 0.
 - A law firm advertising for clients ("investor alert", "class action deadline", "investigation on behalf of shareholders") is not news about the company: relevant false.
@@ -1827,7 +1828,7 @@ def second_look(items, told_log, names, now):
     got = ask_model(CLASSIFY_MODELS, JUDGE_SYSTEM, json.dumps(
         {"told": [{"n": i + 1, "when": parse_iso(t["at"]).astimezone(IL).strftime("%d.%m %H:%M"), "about": who(t["s"]), "headline": t["t"]} for i, t in enumerate(told)],
          "items": [{"i": i, "about": who(e["stockId"]), "headline": bare_title(e["title"], e.get("source", ""))} for i, e in enumerate(items)]},
-        ensure_ascii=False), max_tokens=4000)      # room for a model that thinks before it answers
+        ensure_ascii=False), max_tokens=4000, models=2)      # room for a model that thinks before it answers; no tour of all six
     if not got:
         return None
     CALLS["judge"] = CALLS.get("judge", 0) + 1
@@ -4151,7 +4152,7 @@ def run(now=None):
         got_f, day_f = safe(fetch_outside, fmodel.OUT_FUTURE), outside.last_session(now)
         moved = safe(outside.since_close, got_f, day_f, now) if got_f else None
         if moved is not None:
-            future = {"after": day_f, "pc": moved, "t": iso(now)}
+            future = {"after": day_f, "t": iso(now), **dict(zip(("pc", "p0", "p"), moved))}     # p0: the price at that close
     alerts, new_events, stocks_out, prices = [], [], [], {}
     heavy = {}                                   # how weighty each alert is, for the order of the morning message
     sharp, found_why = [], []                    # sharp moves of this scan; reasons found now for earlier ones
