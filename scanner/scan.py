@@ -124,9 +124,11 @@ def classify_allowance(now=None):
 
 MIN_SAMPLES = 8           # forecasts of one signal type needed before its weight is adjusted
 RULE_BASES = ("base", "filing", "memory", "newyork", "outside")     # calls made by a measured rule, not by reading the news
-# The daily call from New York's trading outside regular hours (model.outside_study). Off until its live inputs have
-# been compared for a morning with the history it was graded on; the prices, the alerts and the reasons do not wait.
-OUT_LIVE = False
+# The daily call from New York's trading outside regular hours (model.outside_study). On since Dec 24, after the prices the
+# scans had seen on two days were compared with the history it was graded on: the evening's last price was the same for
+# all seven stocks on both, the close it is measured from differed by 0.00 to 0.24 percent, and the index future by up
+# to 0.05 points of a percent at every hour looked at. False switches it off.
+OUT_LIVE = True
 PRICE_BASES = ("newyork", "outside")     # ... of these, from a price outside this market's hours: what the bot would have said without it is kept beside the call
 
 # Language model for reading headlines and writing the daily analysis. Any provider with an
@@ -3292,12 +3294,13 @@ def early_rules(study):
     return {m: v for m, v in ((study or {}).get("outside") or {}).items() if v.get("on") and v.get("fit")}
 
 
-def early_call(rules, now, closes, mine, future):
+def early_call(rules, now, closes, mine, future, ticker=None):
     """The call for a New York stock's coming session from its price outside regular hours and the index futures, or
     None. Both are needed: the rule was graded on days that had both. closes: its daily closes; mine: its price since
-    the last one, if any; future: percent since that close."""
+    the last one, if any; future: percent since that close. Only for the stocks it was graded on: one listed last month
+    (Anthropic, on Nov 19) has no usual day yet to measure a move by."""
     rec = rules.get(outside.moment(now)) or rules.get("night")
-    if not rec or future is None or not (mine or {}).get("p"):
+    if not rec or future is None or not (mine or {}).get("p") or ticker not in rec.get("of", (ticker,)):
         return None
     own = mine["pc"]
     r = fmodel._ret(fmodel.np.array([c for _, c in closes], dtype=float))
@@ -4149,7 +4152,7 @@ def study_step(prev, res_info, stocks, today, hour):
         return None
     research.save(research.MODEL, m)
     filings = safe(fmodel.filing_study, bars, (research.load(research.ARCHIVE, {}) or {}).get("sec"))
-    early = safe(fmodel.outside_study, bars, research.load(research.HOURS, None)) if OUT_LIVE else None
+    early = (safe(fmodel.outside_study, bars, research.load(research.HOURS, None)) or {}) if OUT_LIVE else None     # {}: tried, not again today
     return {"filings": filings, "dual": safe(fmodel.dual_study, bars), "outside": early, "trainedOn": today, "tickers": res_info.get("tickers"), "stockDays": m["stockDays"], "stocks": m["stocks"],
             "firstBar": res_info.get("firstBar"), "grades": m["grades"],
             "promoted": sorted(k for k, f in m["fits"].items() if f["promote"])}
@@ -4556,7 +4559,7 @@ def run(now=None):
                     since = _close_time(closes[-2][0], "") if now < _settled_time(closes[-1][0], "") else None
                     if not since and ny_now != "day" and out_rules:
                         fresh_f = future.get("after") == bar and now - parse_iso(future["t"]) < timedelta(hours=3)
-                        ahead = safe(early_call, out_rules, now, closes, mine, future["pc"] if fresh_f else None)
+                        ahead = safe(early_call, out_rules, now, closes, mine, future["pc"] if fresh_f else None, st["ticker"])
                     if mine.get("p"):
                         out["outside"] = {k: mine[k] for k in ("k", "p", "t", "pc")}
                         swing_o = notify.usual_swing(closes + [(now, price)])

@@ -596,7 +596,7 @@ def outside_study(bars, hours, seed=17):
     with the whole 90% interval above zero, still did in the latest ones, and did on the watched stocks alone."""
     book, hours = bars.get("t", bars), hours or {}
     fut = {int(k): v for k, v in (((hours.get("f") or {}).get(OUT_FUTURE) or {}).get("x") or {}).items()}
-    rows, moves = {m: [] for m in OUT_MOMENTS}, {}
+    rows, moves, of = {m: [] for m in OUT_MOMENTS}, {}, {m: set() for m in OUT_MOMENTS}
     for t, rec in (hours.get("s") or {}).items():
         b = book.get(t) or {}
         if b.get("role") not in ("watch", "peer") or t in DUAL.values() or len(b.get("d") or []) < 100:
@@ -617,6 +617,8 @@ def outside_study(bars, hours, seed=17):
                     moves[k] = (p1 / p0 - 1) * 100 if p0 and p1 else None
                 if abs(own) < OUT_BAD and moves[k] is not None:
                     seen = True if m == "night" else any(x.get(d[i], [0, 0, []])[2][:int(m) - 3])
+                    if b["role"] == "watch":
+                        of[m].add(t)
                     rows[m].append((d1.toordinal(), own, moves[k], vol[i], r[i], hab, b["role"] == "watch", d1.year * 12 + d1.month, seen))
     out = {}
     for m, got in rows.items():
@@ -656,7 +658,7 @@ def outside_study(bars, hours, seed=17):
             s = w & (np.abs(mu) >= a) & (np.abs(mu) < b)
             if s.any():
                 bins.append({"from": a, "n": int(s.sum()), "hit": pct(ok[s]), "habit": pct(hok[s])})
-        out[m] = {"bins": bins, "n": int((done & watch).sum()), "from": date.fromordinal(int(day[done].min())).isoformat(),
+        out[m] = {"of": sorted(of[m]), "bins": bins, "n": int((done & watch).sum()), "from": date.fromordinal(int(day[done].min())).isoformat(),
                   "to": date.fromordinal(int(day.max())).isoformat(), "hitAll": pct(ok[done & watch]), "habitAll": pct(hok[done & watch]),
                   "used": int(w.sum()), "usedHit": pct(ok[w]), "usedHabit": pct(hok[w]), "gainLow": round(lo, 1), "gainHigh": round(hi, 1),
                   "devLow": round(dlo, 1), "devHigh": round(dhi, 1), "lateN": int(late.sum()), "lateHit": pct(ok[late]), "lateHabit": pct(hok[late]),
