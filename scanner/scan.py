@@ -3916,9 +3916,12 @@ def backfill_step(bf, stocks, stocks_by_id, now, today):
     # only what live news leaves unused: the day's reading budget is paced, and weekend statements are what
     # Monday's calls depend on, so old headlines never get ahead of it
     took = CALLS.get("backfill", 0)
+    il = now.astimezone(IL)
     spare = classify_allowance(now) - BACKFILL_SPARE - CALLS.get("read", 0) - max(0, took - BACKFILL_DAILY)
+    if il.weekday() < 5 and il.hour >= 9:         # a scan reads them before its alerts go out: not while markets trade
+        spare = 0
     # ... and a few calls a day of their own in the quiet hours, so the learning from old news keeps moving
-    own = BACKFILL_DAILY - took if BACKFILL_HOURS[0] <= now.astimezone(IL).hour < BACKFILL_HOURS[1] else 0
+    own = BACKFILL_DAILY - took if BACKFILL_HOURS[0] <= il.hour < BACKFILL_HOURS[1] else 0
     grant = max(spare, own)
     if not llm_ready() or grant <= 0 or BUDGET["used"] >= MODEL_DAILY_CAP - CALLS_KEPT:
         return bf, []                                 # nobody to read them now: wait, do not skip

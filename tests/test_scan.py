@@ -1218,6 +1218,11 @@ assert took == [] and day_bf["used"] == 0, "outside the quiet hours it takes onl
 reading(read=scan.classify_allowance(noon) - scan.BACKFILL_SPARE - 2)
 took.clear()
 day_bf, _ = scan.backfill_step(dict(bfq, at="2026-12-21"), wl, {"amd": wl[0]}, noon, "2026-12-21")
+assert took == [] and day_bf["used"] == 0, "two calls to spare on a trading day: they are not taken while alerts wait"
+saturday = datetime(2026, 12, 19, 12, 0, tzinfo=scan.IL)
+reading(read=scan.classify_allowance(saturday) - scan.BACKFILL_SPARE - 2)
+took.clear()
+day_bf, _ = scan.backfill_step(dict(bfq, at="2026-12-19"), wl, {"amd": wl[0]}, saturday, "2026-12-19")
 assert len(took) == 2 and day_bf["used"] == 2, "live news left two calls unused: old headlines take exactly those"
 # live news: the calls old headlines took are not held against its pace
 scan.classify_allowance = lambda now=None: 20
