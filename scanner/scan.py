@@ -1820,8 +1820,9 @@ def second_look(items, told_log, names, now):
     quieted half of the repeats also quieted China's answer to the chip law."""
     if not items or CALLS.get("judge", 0) >= JUDGE_START + int((JUDGE_DAILY - JUDGE_START) * day_share(now)):
         return None                     # paced like the reader's, so that the evening in New York still has some
-    if BUSY or OUTAGE["on"] or (CLOCK["start"] and time.monotonic() - CLOCK["start"] > MODEL_SECONDS / 2):
-        return None                     # a slow hour: the prices and the state do not wait for a record
+    if OUTAGE["on"] or (CLOCK["start"] and time.monotonic() - CLOCK["start"] > MODEL_SECONDS / 2):
+        return None                     # a slow hour: the prices and the state do not wait for a record. One model that
+                                        # is busy does not count: on its first day that skipped the first headline to look at
     told = [t for t in sorted(told_log, key=lambda t: t["at"], reverse=True) if now - parse_iso(t["at"]) < timedelta(hours=notify.TOLD_HOURS)][:JUDGE_TOLD]
     who = lambda sid: names.get(sid) or "general news"
     items = items[:JUDGE_ITEMS]
@@ -4796,11 +4797,16 @@ def run(now=None):
             else:
                 by_story.setdefault(e.get("story") or e["id"], []).append(e)
     weigh = notify.term_weights(x["title"] for x in events) if by_story else None
+    priced = {s["id"] for s in traded}
     for story, group in by_story.items():
-        group.sort(key=lambda x: (-x.get("weight", 1), -x.get("quality", 0)))
+        for x in group:                  # a report of a price move does not ring, nor does it speak for its story's others
+            if notify.only_a_move(x, x["stockId"] in priced):
+                x["noAlert"] = "move"
+        group = sorted((x for x in group if x.get("noAlert") != "move"), key=lambda x: (-x.get("weight", 1), -x.get("quality", 0)))
+        if not group:
+            continue
         e = group[0]
-        held_back = notify.hold_back(e, told_log, now, own_words(stocks_by_id.get(e["stockId"])), weigh,
-                                     any(s["id"] == e["stockId"] for s in traded))
+        held_back = notify.hold_back(e, told_log, now, own_words(stocks_by_id.get(e["stockId"])), weigh)
         if held_back:                    # kept on the site and in the next summary, without an alert of its own
             for x in group:
                 x["noAlert"] = held_back

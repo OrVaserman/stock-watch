@@ -112,9 +112,37 @@ head = lambda **k: dict({"id": "x", "stockId": "nvda", "title": "Nvidia revenue 
 
 # 1. A report of a price move is no alert of its own where the price is followed.
 move = head(kind="move", rule="other", title="Nvidia shares jump 10% as Lutnick testifies")
-assert notify.hold_back(move, [], AT, priced=True) == "move" and notify.hold_back(move, [], AT) == "", "a private company has no price alerts"
-assert notify.hold_back(dict(move, rule="statement"), [], AT, priced=True) == "", "what a leader said is news, also when the price moved"
-assert notify.hold_back(dict(move, kind="fact"), [], AT, priced=True) == ""
+assert notify.only_a_move(move, True) and not notify.only_a_move(move, False), "a private company has no price alerts"
+assert not notify.only_a_move(dict(move, rule="statement"), True), "what a leader said is news, also when the price moved"
+assert not notify.only_a_move(dict(move, kind="fact"), True)
+# in one scan with a better source, it does not take the news of its own story down with it
+real_refine = scan.refine_with_model
+
+
+def reading(cands, stocks, granted=None):
+    kept = real_refine(cands, stocks, granted)
+    for e in kept:
+        e["kind"] = "move" if "soars" in e["title"] else "fact"
+    return kept
+
+
+scan.refine_with_model = reading
+up, deal = "NVIDIA soars after it wins contract worth $2 billion with US agency", "NVIDIA wins contract worth $2 billion with US agency"
+fresh()
+NEWS[:] = [story("nvda", up, AT - timedelta(minutes=20)), story("nvda", deal, AT - timedelta(minutes=30), "Small Blog")]
+scan.run(AT)
+rows = {e["title"]: e for e in public()["updates"] if e["stockId"] == "nvda"}
+assert rows[up]["story"] == rows[deal]["story"] and rows[up]["quality"] > rows[deal]["quality"], rows
+assert len(sent) == 1 and deal in sent[0].replace("תרגום: ", "") and rows[up]["noAlert"] == "move" and "noAlert" not in rows[deal], (sent, rows)
+fresh()
+NEWS[:] = [story("nvda", up, AT - timedelta(minutes=20))]
+scan.run(AT)
+assert not sent and [e["noAlert"] for e in public()["updates"] if e["stockId"] == "nvda"] == ["move"] and "toldLog" in state() and state()["toldLog"] == []
+NEWS[:] = [story("nvda", deal, AT - timedelta(minutes=30), "Small Blog")]
+scan.run(AT + timedelta(minutes=5))
+assert len(sent) == 1, "the news itself, a scan later, still rings"
+NEWS[:] = []
+scan.refine_with_model = real_refine
 print("1 ok: price moves")
 
 # 2. What the model is asked, and what its answer is taken for.
@@ -151,10 +179,14 @@ assert allowed(il(0)) == scan.JUDGE_START == 4 and allowed(il(12)) == 10 and all
 scan.CALLS.clear()
 n = len(asked)
 scan.BUSY.add("m1")
-assert scan.second_look(items, told, {}, AT) is None
+assert scan.second_look(items, told, {}, AT) and len(asked) == n + 1, "one busy model is no reason not to ask"
 scan.BUSY.clear()
+scan.CALLS.clear()
+scan.OUTAGE["on"] = True
+assert scan.second_look(items, told, {}, AT) is None
+scan.OUTAGE["on"] = False
 scan.CLOCK["start"] = scan.time.monotonic() - scan.MODEL_SECONDS * 0.6
-assert scan.second_look(items, told, {}, AT) is None and len(asked) == n, "a slow hour: nobody waits for a record"
+assert scan.second_look(items, told, {}, AT) is None and len(asked) == n + 1, "a slow hour: nobody waits for a record"
 scan.CLOCK["start"] = 0
 answer(None)
 assert scan.second_look(items, told, {}, AT) is None and "judge" not in scan.CALLS and scan.second_look([], told, {}, AT) is None

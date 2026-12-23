@@ -189,16 +189,20 @@ def retold(title, other, names, weigh, general=False):
     return total(both) / total(a | b) >= RETOLD_ALL or (not general and total(both) / min(total(a), total(b)) >= RETOLD_PART)
 
 
-def hold_back(e, log, now, names=(), weigh=None, priced=False):
+def only_a_move(e, priced):
+    """Did the reader find that the headline only reports a price move, of a stock whose price is followed (priced)? A
+    sharp move has an alert of its own, which names the reason. What a leader said is news also when the price moved.
+    Of the 178 alerts the rules would have sent on the important headlines of Dec 10 to 23, marked by hand by the event
+    each reports, that is six, and no event went untold for it."""
+    return bool(priced) and e.get("kind") == "move" and e.get("rule") != "statement"
+
+
+def hold_back(e, log, now, names=(), weigh=None):
     """Why an important headline does not get an alert of its own, or "" when it does.
 
     "old": it was published more than a day and a half ago. Of the 57 alerts sent from Dec 18 to 22, nine were for
     headlines more than a day old, with nothing in the message to say so: on Dec 21 "AMD jumps 10%" went out for
     Friday's move while the stock was down.
-    "move": the reader found that it only reports a price move, of a stock whose price is followed (priced). A sharp
-    move has an alert of its own, which names the reason.
-    Of the 178 alerts the rules would have sent on the important headlines of Dec 10 to 23, marked by hand, that is six,
-    and no event went untold for it.
     "again": the reader, given what was already alerted for this company, found that it repeats it, or its words say
     so (retold), and it is no weightier than what was sent. 25 of the 57 were about the same company, kind and direction as an alert of the
     day before; but among them were real news (Anthropic's decision to slow down, a day after its head called for
@@ -208,8 +212,6 @@ def hold_back(e, log, now, names=(), weigh=None, priced=False):
     weight = e.get("weight", 1)
     if weight < 5 and now - _at(e["at"]) > timedelta(hours=OLD_HOURS):
         return "old"
-    if priced and e.get("kind") == "move" and e.get("rule") != "statement":
-        return "move"
     for t in log or []:
         if (t["s"] == e["stockId"] and now - _at(t["at"]) < timedelta(hours=TOLD_HOURS)
                 and t.get("w", 1) >= weight and t.get("d", 0) * (e.get("dir") or 0) >= 0
