@@ -247,7 +247,7 @@ clear()
 real_refine = scan.refine_with_model
 
 
-def refine(cands, stocks, granted=None):
+def refine(cands, stocks, granted=None, waits=None):
     kept = real_refine(cands, stocks, granted)
     for e in kept:
         e["again"] = 1

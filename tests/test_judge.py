@@ -119,8 +119,8 @@ assert not notify.only_a_move(dict(move, kind="fact"), True)
 real_refine = scan.refine_with_model
 
 
-def reading(cands, stocks, granted=None):
-    kept = real_refine(cands, stocks, granted)
+def reading(cands, stocks, granted=None, waits=None):
+    kept = real_refine(cands, stocks, granted, waits)
     for e in kept:
         e["kind"] = "move" if "soars" in e["title"] else "fact"
     return kept

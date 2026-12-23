@@ -1525,6 +1525,7 @@ TOLD = {}            # per company: the headlines already alerted in the last th
 
 READ_IDLE_MIN = 45
 WAIT_HOURS = 24           # a headline the reader has not got to waits this long for a call, then is given up
+KEYWORD_AFTER_MIN = 60    # with the reader silent for so long, an unread headline is stored on its keyword alone
 WAIT_MAX = 300            # headlines waiting at most; beyond it the least promising are given up
 
 
@@ -1534,6 +1535,12 @@ def read_with_queue(new_events, waiting, stocks_by_id, now, feed_ids=(), known=N
     burst of news at a busy hour was mostly lost; now it waits for a later call. Headlines from the feeds read
     whole (feed_ids) are offered again by their own source, so they do not wait here. known: the stored items,
     so a headline repeating a story already read waits behind the ones that tell something new.
+    Until Dec 23 only headlines without a keyword from the lesser press waited. The leading press (quality 0.9 and up)
+    and every keyword match that the reader did not get to in their own scan were stored on the keyword at once, and
+    since alerts are made of a scan's new headlines, nothing the reader found in them later could ring: Reuters had
+    the report on Anthropic's agents at 21:20 on Dec 22, and the owner heard of it at 11:15 the next day from a
+    smaller site. Now they wait as well, unless they repeat a story already read or ring on the keyword as it is,
+    for as long as there is a reader to wait for.
     Returns (events to keep, headlines still waiting, counts): counts has read (read now), kept (of them, found
     relevant), lost (given up unread, a new story) and lostRep (given up unread, a repeat of a story)."""
     can_wait = llm_ready() and not LLM.get("exhausted") and not LLM.get("badKey")
@@ -1544,9 +1551,16 @@ def read_with_queue(new_events, waiting, stocks_by_id, now, feed_ids=(), known=N
         (fresh if ok else gone).append(e)
     have = {e["id"] for e in new_events}
     cands = mark_repeats(list(new_events) + [e for e in fresh if e["id"] not in have], known, stocks_by_id)
-    kept = refine_with_model(cands, stocks_by_id)
+    age = lambda e: (now - parse_iso(e.get("foundAt") or iso(now))).total_seconds() / 60
+    waits = lambda e: can_wait and not e.get("rep") and not e.get("important") and (
+        age(e) < KEYWORD_AFTER_MIN or not reader_idle(minutes=KEYWORD_AFTER_MIN))
+    kept = refine_with_model(cands, stocks_by_id, waits=waits)
     kept_ids = {e["id"] for e in kept}
-    left = [e for e in cands if e["id"] not in READ_IDS and e["id"] not in kept_ids and e["id"] not in feed_ids]
+    for e in kept:                       # minutes from finding to reading, for the record
+        if e["id"] in READ_IDS and age(e) >= 1:
+            e["lag"] = int(age(e))
+    left = [e for e in cands if e["id"] not in READ_IDS and e["id"] not in kept_ids
+            and (e["id"] not in feed_ids or not e.get("norule"))]      # a feed brings again what matched a name only
     left = reading_order(left, stocks_by_id) if can_wait else []
     gone += ([] if can_wait else [e for e in cands if e["id"] not in READ_IDS and e["id"] not in kept_ids
                                   and e["id"] not in feed_ids]) + left[WAIT_MAX:]
@@ -1557,13 +1571,13 @@ def read_with_queue(new_events, waiting, stocks_by_id, now, feed_ids=(), known=N
 
 
 
-def reader_idle(now=None):
-    """Has the model answered nothing for READ_IDLE_MIN minutes?"""
+def reader_idle(now=None, minutes=READ_IDLE_MIN):
+    """Has the model answered nothing for so many minutes?"""
     try:
         last = datetime.fromisoformat(LLM["ok"])
     except (KeyError, TypeError, ValueError):
         return True
-    return (now or datetime.now(timezone.utc)) - last >= timedelta(minutes=READ_IDLE_MIN)
+    return (now or datetime.now(timezone.utc)) - last >= timedelta(minutes=minutes)
 
 
 def worth(e):
@@ -1711,10 +1725,11 @@ def reading_order(candidates, stocks_by_id):
     return [e for _, _, _, e in ranked]
 
 
-def refine_with_model(candidates, stocks_by_id, granted=None):
+def refine_with_model(candidates, stocks_by_id, granted=None, waits=None):
     """Let the language model re-read the new headlines. Returns the events to keep. granted: None for live news,
     which is paced through the day on the reader's own count; a number for old headlines (the backfill), which
-    may make that many calls now."""
+    may make that many calls now. waits: says of an unread headline whether it still waits for the reader, and is
+    then not kept on its keyword (see read_with_queue)."""
     calls, who = 0, "read" if granted is None else "backfill"
     candidates = reading_order(candidates, stocks_by_id)
     for start in range(0, len(candidates), CLASSIFY_BATCH):
@@ -1789,6 +1804,8 @@ def refine_with_model(candidates, stocks_by_id, granted=None):
                 e["effects"] = {c: max(-1, min(1, int(fx.get(c, 0) or 0))) for c in CATEGORIES}
     keep = []
     for e in candidates:
+        if waits and e["id"] not in READ_IDS and waits(e):
+            continue
         if e.get("relevant") is False or (e["stockId"] == "macro" and e.get("norule")):
             continue   # judged irrelevant, or a macro headline nobody could classify
         if e.get("norule") and e.get("classifiedBy") == "rules" and (e.get("quality", 0) < 0.9 or e.get("via") in SOURCE_NAMES):
@@ -4213,8 +4230,8 @@ def run(now=None):
     for key, name in (("readN", "read"), ("keptN", "kept"), ("lostN", "lost"), ("lostRepN", "lostRep")):
         LLM[key] = LLM.get(key, 0) + rd[name]
     # a headline from a feed read whole that the model did not get to (budget, outage) is not kept on a name
-    # match alone, and is not forgotten either: the next scan brings it again
-    unread -= {e["id"] for e in new_events}
+    # match alone, and is not forgotten either: the next scan brings it again. One that waits in the queue does not
+    unread -= {e["id"] for e in new_events} | {e["id"] for e in state["waiting"]}
     unread = {i for i in unread if i not in READ_IDS}
     if unread:
         seen = [i for i in seen if i not in unread]

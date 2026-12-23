@@ -179,7 +179,7 @@ def refresh_hours(book, tickers, today, hour, fetch=fetch_hours):
 
 
 ARCHIVE_FIELDS = ("id", "stockId", "at", "foundAt", "type", "rule", "dir", "weight", "size", "horizon", "quality",
-                  "source", "via", "classifiedBy", "effects", "label", "kind", "subject")
+                  "source", "via", "classifiedBy", "effects", "label", "kind", "subject", "lag")
 
 
 def archive_events(archive, events):

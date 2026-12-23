@@ -1253,19 +1253,19 @@ scan.LLM.pop("exhausted", None); scan.LLM.pop("badKey", None)
 scan.LLM["ok"] = scan.iso(datetime.now(timezone.utc))            # the reader answered a moment ago
 scan.READ_IDS.clear()
 scan.classify_allowance = lambda now=None: 20
-# 1. the hour's calls are used up: nothing is read, and the headlines wait (a rule-kept one is kept as before)
+# 1. the hour's calls are used up: nothing is read, and the headlines wait, the one with a keyword as well
 reading(read=50)
 first = [hd(i) for i in range(5)] + [hd("r", norule=False, weight=3, quality=0.7), hd("f", via="finnhub")]
 kept, wait1, c1 = scan.read_with_queue(first, [], sbw, wnow, feed_ids={"hf"})
-assert [e["id"] for e in kept] == ["hr"] and sorted(e["id"] for e in wait1) == [f"h{i}" for i in range(5)], (kept, wait1)
-assert c1 == {"read": 0, "kept": 0, "lost": 0, "lostRep": 0} and "rep" not in kept[0], c1
+assert kept == [] and sorted(e["id"] for e in wait1) == [f"h{i}" for i in range(5)] + ["hr"], (kept, wait1)
+assert c1 == {"read": 0, "kept": 0, "lost": 0, "lostRep": 0}, c1
 # 2. a later scan has calls: the waiting ones are read with the new one, the stock in focus first
 scan.READ_IDS.clear()
 reading(read=5)
 answered.clear()
 kept, wait2, c2 = scan.read_with_queue([hd(7, sid="poli"), hd(8, sid="poli")], wait1, sbw, wnow + timedelta(minutes=15), set())
-assert [len(a) for a in answered] == [7] and wait2 == [] and c2 == {"read": 7, "kept": 6, "lost": 0, "lostRep": 0}, (answered, wait2, c2)
-assert sorted(e["id"] for e in kept) == ["h0", "h1", "h2", "h3", "h4", "h8"] and all(e["classifiedBy"] == "model" for e in kept), "h7 was judged irrelevant"
+assert [len(a) for a in answered] == [8] and wait2 == [] and c2 == {"read": 8, "kept": 7, "lost": 0, "lostRep": 0}, (answered, wait2, c2)
+assert sorted(e["id"] for e in kept) == ["h0", "h1", "h2", "h3", "h4", "h8", "hr"] and all(e["classifiedBy"] == "model" for e in kept), "h7 was judged irrelevant"
 # 3. a headline that has waited a day, and one whose stock left the list, are given up; the count says so
 old_q = [hd(20, hours=25), hd(21, sid="gone"), hd(22)]
 reading(read=50)
