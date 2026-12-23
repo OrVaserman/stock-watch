@@ -1884,7 +1884,14 @@ For every item give three answers:
 Examples. Told "Acme's credit rating cut by S&P over controls": "S&P downgrades Acme to A" is the same; "Acme sinks 4% as rating is cut" is the same; "Moody's also cuts Acme" is another event. Told "Acme in talks for a $2 billion loan": "Acme seeks $2B" is the same; "Acme secures $2 billion loan" is another event.
 Return only JSON: {"items":[{"i":0,"same":0,"of":-1,"news":1}]}, one entry for every item."""
 JUDGE_TOLD, JUDGE_ITEMS, JUDGED_KEEP = 40, 12, 250
+LOOK_LIVE = False         # does its answer decide what rings? Not before the exam (exam_step) shows what it would silence
 LOOK_WAIT_HOURS = 12      # how long headlines may wait for a scan that has time for a second look at them
+
+
+def look_row(at, e, live, v):
+    """A line of the record: a headline, what was done with it, and what the second look said."""
+    return {"at": at, "id": e["id"], "s": e["stockId"], "t": clip(e["title"], 120), "w": e.get("weight"), "live": live,
+            **({k: clip(v[k], 100) if isinstance(v[k], str) else v[k] for k in ("same", "of", "news")} if v else {"none": 1})}
 
 
 def second_look(items, told_log, names, now):
@@ -1899,6 +1906,15 @@ def second_look(items, told_log, names, now):
     if OUTAGE["on"] or (CLOCK["start"] and time.monotonic() - CLOCK["start"] > MODEL_SECONDS / 2):
         return None                     # a slow hour: the prices and the state do not wait for a record. One model that
                                         # is busy does not count: on its first day that skipped the first headline to look at
+    out = look_at(items, told_log, names, now)
+    if out is not None:
+        CALLS["judge"] = CALLS.get("judge", 0) + 1
+    return out
+
+
+def look_at(items, told_log, names, now):
+    """The question of the second look itself, and its answer by headline. "of" names the earlier headline of the same
+    list, "ofId" its id."""
     told = [t for t in sorted(told_log, key=lambda t: t["at"], reverse=True) if now - parse_iso(t["at"]) < timedelta(hours=notify.TOLD_HOURS)][:JUDGE_TOLD]
     who = lambda sid: names.get(sid) or "general news"
     items = items[:JUDGE_ITEMS]
@@ -1908,7 +1924,6 @@ def second_look(items, told_log, names, now):
         ensure_ascii=False), max_tokens=4000, models=2)      # room for a model that thinks before it answers; no tour of all six
     if not got:
         return None
-    CALLS["judge"] = CALLS.get("judge", 0) + 1
     out = {}
     for item in got.get("items", []) if isinstance(got, dict) else []:
         try:
@@ -1917,8 +1932,61 @@ def second_look(items, told_log, names, now):
         except (KeyError, IndexError, TypeError, ValueError):
             continue
         out[e["id"]] = {"same": told[n - 1]["t"] if 0 < n <= len(told) else "", "of": items[of]["title"] if 0 <= of < i else "",
-                        "news": 0 if item.get("news") in (0, False, "0") else 1}
+                        "ofId": items[of]["id"] if 0 <= of < i else "", "news": 0 if item.get("news") in (0, False, "0") else 1}
     return out
+
+
+def verdict(looks, eid, rang):
+    """Whether a headline rings after the second look: "" when it does, "again" when the event was told already or by
+    a headline of this scan that rings, "talk" when nothing happened in it. Without an answer about it, it rings."""
+    v = (looks or {}).get(eid)
+    if not v:
+        return ""
+    return "again" if v["same"] or v.get("ofId") in rang else "" if v["news"] else "talk"
+
+
+EXAM = Path(__file__).resolve().parent / "exam.json"
+EXAM_A_SCAN = 3
+
+
+def exam_step(exam, now, names):
+    """One sitting of the second look on 292 past headlines, those of Dec 10 to 23 that could have rung, which were
+    marked by hand by the event each reports. The marks are not here: its answers stay in the state ("exam") and are
+    compared with them by hand, to know what it would have silenced before it silences anything. The headlines come in
+    their order, a few scans' worth at a time, and what it lets ring is what it is told of next. A few calls a scan, at
+    its end, when there is time. They are not taken from the day's calls, and do not count as a sign of life from the
+    reader (reader_idle). Returns the exam's state."""
+    exam = dict(exam or {"i": 0, "told": [], "out": {}})
+    if not EXAM.exists():
+        return exam
+    sheets = json.loads(EXAM.read_text(encoding="utf-8"))
+    used, done = BUDGET["used"], 0
+    mine = {k: LLM.get(k) for k in ("ok", "model", "error")}
+    while exam["i"] < len(sheets) and done < EXAM_A_SCAN:
+        if OUTAGE["on"] or (CLOCK["start"] and time.monotonic() - CLOCK["start"] > MODEL_SECONDS / 2):
+            break
+        sheet = sheets[exam["i"]]
+        looks = look_at(sheet, exam["told"], names, parse_iso(sheet[0]["at"]))
+        if looks is None:
+            break
+        done, rang = done + 1, set()
+        for e in sheet:
+            v = looks.get(e["id"])
+            exam["out"][e["id"]] = [clip(v["same"], 60), v["ofId"], v["news"]] if v else []
+            if not verdict(looks, e["id"], rang):
+                rang.add(e["id"])
+                exam["told"] = (exam["told"] + [{"at": e["at"], "s": e["stockId"], "t": clip(bare_title(e["title"], e.get("source", "")), 140)}])[-60:]
+        exam["i"] += 1
+    BUDGET["used"] = used
+    for k, v in mine.items():
+        if v is None:
+            LLM.pop(k, None)
+        else:
+            LLM[k] = v
+    if done:
+        CALLS["exam"] = CALLS.get("exam", 0) + done
+        print(f"[info] exam of the second look: {exam['i']} of {len(sheets)}")
+    return exam
 
 
 SEARCH_TERMS_SYSTEM = """You help a news scanner not miss material news about one listed company.
@@ -4144,7 +4212,7 @@ def run(now=None):
     BUDGET["used"] = (state.get("modelCalls") or {}).get(today_il, 0)
     CALLS.clear()
     if (state.get("calls") or {}).get("day") == today_il:
-        CALLS.update({k: int(v) for k, v in state["calls"].items() if k in ("read", "backfill", "judge")})
+        CALLS.update({k: int(v) for k, v in state["calls"].items() if k in ("read", "backfill", "judge", "exam")})
     use_days = dict(state.get("modelUse") or {})
     USE.clear()
     USE.update({m: list(v) for m, v in (use_days.get(today_il) or {}).items()})
@@ -4880,6 +4948,7 @@ def run(now=None):
                 by_story.setdefault(e.get("story") or e["id"], []).append(e)
     weigh = notify.term_weights(x["title"] for x in events) if by_story else None
     priced = {s["id"] for s in traded}
+    ready, spoken = [], list(told_log)
     for story, group in by_story.items():
         for x in group:                  # a report of a price move does not ring, nor does it speak for its story's others
             if notify.only_a_move(x, x["stockId"] in priced):
@@ -4888,13 +4957,34 @@ def run(now=None):
         if not group:
             continue
         e = group[0]
-        held_back = notify.hold_back(e, told_log, now, own_words(stocks_by_id.get(e["stockId"])), weigh)
+        held_back = notify.hold_back(e, spoken, now, own_words(stocks_by_id.get(e["stockId"])), weigh)
         if held_back:                    # kept on the site and in the next summary, without an alert of its own
             for x in group:
                 x["noAlert"] = held_back
             if held_back == "again":     # an old report does not close its story: a fresh one on it may still alert
                 told.append(story)
             continue
+        notify.remember(spoken, e, iso(now))
+        ready.append((story, group))
+    # The second look: the model, given every alert of the last three days on any company, says which of these tell
+    # something the owner has already got, or nothing that happened. Without its answer they ring.
+    judged, before = list(state.get("judged") or []), list(told_log)
+    ready.sort(key=lambda g: (-g[1][0].get("weight", 1), g[1][0]["stockId"] == "macro", -g[1][0].get("quality", 0)))
+    en_names = {s["id"]: s.get("nameEn") or s["name"] for s in watch["stocks"]}
+    looks = safe(second_look, [g[0] for _, g in ready], before, en_names, now) if LOOK_LIVE and ready and not first_run else None
+    rang = set()
+    for story, group in ready:
+        e = group[0]
+        silent = verdict(looks, e["id"], rang)
+        if looks is not None:
+            judged.append(look_row(iso(now), e, silent or "rang", looks.get(e["id"])))
+        if silent:
+            for x in group:
+                x["noAlert"] = silent
+            if silent == "again":        # talk does not close its story: a report of something that happened may still ring
+                told.append(story)
+            continue
+        rang.add(e["id"])
         others = {x["source"] for x in events if x.get("story") == story and x["source"] != e["source"]}
         told.append(story)
         notify.remember(told_log, e, iso(now))
@@ -4990,28 +5080,24 @@ def run(now=None):
     if not first_run and (alerts or (night and sent)):
         safe(push_all, state, ([notify.night_push(night)] if night and sent else []) + alerts[:10])
 
-    # A second look at what could have rung, by the model, with every alert before it. For now it only keeps a record
-    # beside what was done ("judged"), after the messages have gone out: it decides nothing until that record is good.
-    # A scan that read headlines has no time left for it (on its first afternoon that skipped nine of twelve), so they
-    # wait for the next one that has, and are then judged by what had been told before their own scan.
-    judged = list(state.get("judged") or [])
+    # What was not looked at before it rang, or was kept from ringing by the rules, is looked at now, for the record
+    # ("judged"). A scan that read headlines has no time left for it (on its first afternoon that skipped nine of
+    # twelve), so they wait for the next one that has, and are then judged by what had been told before their own scan.
     look_later = [b for b in state.get("lookLater") or [] if now - parse_iso(b["at"]) < timedelta(hours=LOOK_WAIT_HOURS)]
     asked = [e for e in new_events if e["important"] and not stocks_by_id.get(e["stockId"], {}).get("muted")
-             and e.get("noAlert") not in ("old", "move")]
+             and e.get("noAlert") not in ("old", "move", "talk") and e["id"] not in (looks or {})]
     asked.sort(key=lambda x: (-x.get("weight", 1), x["stockId"] == "macro", -x.get("quality", 0)))
     if asked and not first_run:
         look_later.append({"at": iso(now), "items": [dict({k: e.get(k) for k in ("id", "stockId", "title", "source", "weight")}, live=e.get("noAlert") or "")
                                                      for e in asked[:JUDGE_ITEMS]]})
     while look_later:
         batch = look_later[0]
-        looks = safe(second_look, batch["items"], [t for t in told_log if t["at"] < batch["at"]], {s["id"]: s.get("nameEn") or s["name"] for s in watch["stocks"]}, now)
-        if looks is None:
+        late = safe(second_look, batch["items"], [t for t in told_log if t["at"] < batch["at"]], en_names, now)
+        if late is None:
             break
         look_later.pop(0)
-        for e in batch["items"]:
-            v = looks.get(e["id"])
-            judged.append({"at": batch["at"], "id": e["id"], "s": e["stockId"], "t": clip(e["title"], 120), "w": e.get("weight"), "live": e["live"],
-                           **({k: clip(x, 100) if isinstance(x, str) else x for k, x in v.items()} if v else {"none": 1})})
+        judged += [look_row(batch["at"], e, e["live"], late.get(e["id"])) for e in batch["items"]]
+    exam = safe(exam_step, state.get("exam"), now, en_names) or state.get("exam")
     judged = judged[-JUDGED_KEEP:]
 
     if watch_changed:
@@ -5057,7 +5143,7 @@ def run(now=None):
     private = {"unexplained": unexplained[-60:], "learnedQueries": learned, "alerted": alerted,
                "lastDigest": state.get("lastDigest"), "seen": seen, "tgOffset": state.get("tgOffset", 0),
                "tgChat": TG["chat"],
-               "modelUse": {k: v for k, v in sorted(dict(use_days, **{today_il: USE}).items())[-14:]}, "modelLimits": dict(LIMITS), "judged": judged, "lookLater": look_later,
+               "modelUse": {k: v for k, v in sorted(dict(use_days, **{today_il: USE}).items())[-14:]}, "modelLimits": dict(LIMITS), "judged": judged, "lookLater": look_later, "exam": exam,
                "modelCalls": {today_il: BUDGET["used"]}, "calls": dict(CALLS, day=today_il), "llm": dict(LLM, day=today_il),
                "reactions": REACT, "scanN": scan_n, "bench": bench, "fund": fund,
                "newsPauseUntil": state.get("newsPauseUntil"), "sources": sources_state, "cik": state.get("cik"),
