@@ -1809,6 +1809,7 @@ For every item give three answers:
 Examples. Told "Acme's credit rating cut by S&P over controls": "S&P downgrades Acme to A" is the same; "Acme sinks 4% as rating is cut" is the same; "Moody's also cuts Acme" is another event. Told "Acme in talks for a $2 billion loan": "Acme seeks $2B" is the same; "Acme secures $2 billion loan" is another event.
 Return only JSON: {"items":[{"i":0,"same":0,"of":-1,"news":1}]}, one entry for every item."""
 JUDGE_TOLD, JUDGE_ITEMS, JUDGED_KEEP = 40, 12, 250
+LOOK_WAIT_HOURS = 12      # how long headlines may wait for a scan that has time for a second look at them
 
 
 def second_look(items, told_log, names, now):
@@ -4787,7 +4788,6 @@ def run(now=None):
         alerts.append(block)
     # one alert per story: when several outlets report the same thing, the best report speaks for all of them
     told = state.get("toldStories") or []
-    log_before = list(told_log)
     late_why = {e["id"]: (e, mv) for e, mv in found_why}
     by_story = {}
     for e in new_events:
@@ -4910,15 +4910,26 @@ def run(now=None):
 
     # A second look at what could have rung, by the model, with every alert before it. For now it only keeps a record
     # beside what was done ("judged"), after the messages have gone out: it decides nothing until that record is good.
+    # A scan that read headlines has no time left for it (on its first afternoon that skipped nine of twelve), so they
+    # wait for the next one that has, and are then judged by what had been told before their own scan.
     judged = list(state.get("judged") or [])
+    look_later = [b for b in state.get("lookLater") or [] if now - parse_iso(b["at"]) < timedelta(hours=LOOK_WAIT_HOURS)]
     asked = [e for e in new_events if e["important"] and not stocks_by_id.get(e["stockId"], {}).get("muted")
              and e.get("noAlert") not in ("old", "move")]
     asked.sort(key=lambda x: (-x.get("weight", 1), x["stockId"] == "macro", -x.get("quality", 0)))
-    looks = safe(second_look, asked, log_before, {s["id"]: s.get("nameEn") or s["name"] for s in watch["stocks"]}, now) if asked and not first_run else None
-    for e in asked if looks is not None else []:
-        v = looks.get(e["id"])
-        judged.append({"at": iso(now), "id": e["id"], "s": e["stockId"], "t": clip(e["title"], 120), "w": e.get("weight"), "live": e.get("noAlert") or "",
-                       **({k: clip(x, 100) if isinstance(x, str) else x for k, x in v.items()} if v else {"none": 1})})
+    if asked and not first_run:
+        look_later.append({"at": iso(now), "items": [dict({k: e.get(k) for k in ("id", "stockId", "title", "source", "weight")}, live=e.get("noAlert") or "")
+                                                     for e in asked[:JUDGE_ITEMS]]})
+    while look_later:
+        batch = look_later[0]
+        looks = safe(second_look, batch["items"], [t for t in told_log if t["at"] < batch["at"]], {s["id"]: s.get("nameEn") or s["name"] for s in watch["stocks"]}, now)
+        if looks is None:
+            break
+        look_later.pop(0)
+        for e in batch["items"]:
+            v = looks.get(e["id"])
+            judged.append({"at": batch["at"], "id": e["id"], "s": e["stockId"], "t": clip(e["title"], 120), "w": e.get("weight"), "live": e["live"],
+                           **({k: clip(x, 100) if isinstance(x, str) else x for k, x in v.items()} if v else {"none": 1})})
     judged = judged[-JUDGED_KEEP:]
 
     if watch_changed:
@@ -4964,7 +4975,7 @@ def run(now=None):
     private = {"unexplained": unexplained[-60:], "learnedQueries": learned, "alerted": alerted,
                "lastDigest": state.get("lastDigest"), "seen": seen, "tgOffset": state.get("tgOffset", 0),
                "tgChat": TG["chat"],
-               "modelUse": {k: v for k, v in sorted(dict(use_days, **{today_il: USE}).items())[-14:]}, "judged": judged,
+               "modelUse": {k: v for k, v in sorted(dict(use_days, **{today_il: USE}).items())[-14:]}, "judged": judged, "lookLater": look_later,
                "modelCalls": {today_il: BUDGET["used"]}, "calls": dict(CALLS, day=today_il), "llm": dict(LLM, day=today_il),
                "reactions": REACT, "scanN": scan_n, "bench": bench, "fund": fund,
                "newsPauseUntil": state.get("newsPauseUntil"), "sources": sources_state, "cik": state.get("cik"),

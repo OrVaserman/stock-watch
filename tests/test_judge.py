@@ -216,11 +216,26 @@ clear()
 answer(None)
 NEWS[:] = [story("nvda", "NVIDIA to acquire chip designer in $9 billion deal", AT + timedelta(minutes=8))]
 scan.run(AT + timedelta(minutes=10))
-assert len(sent) == 1 and len(state()["judged"]) == 2, "no answer, no record, and the alert went out"
+later = "NVIDIA to acquire chip designer in $9 billion deal"
+assert len(sent) == 1 and len(state()["judged"]) == 2 and [b["at"] for b in state()["lookLater"]] == [iso(AT + timedelta(minutes=10))], "no answer: the alert went out, and the headline waits"
+clear()
+NEWS[:] = [story("ktos", "Kratos wins contract worth $7 billion with US Navy", AT + timedelta(minutes=12))]
+answer({"items": [{"i": 0, "same": 2, "of": -1, "news": 1}]})
+scan.run(AT + timedelta(minutes=15))                                   # two scans' headlines, two questions, each with what was told before its own scan
+assert [o[1] for o in order[-2:]] == [[later], ["Kratos wins contract worth $7 billion with US Navy"]], order[-2:]
+assert later not in order[-2][2] and order[-1][2][-1] == later and len(order[-1][2]) == len(order[-2][2]) + 1, order[-2:]
+rows = state()["judged"]
+assert len(rows) == 4 and rows[2]["at"] == iso(AT + timedelta(minutes=10)) and rows[2]["same"] == first and state()["lookLater"] == [], rows
+assert "Kratos" in sent[0] and len(sent) == 1
 NEWS[:] = []
 n = len(order)
-scan.run(AT + timedelta(minutes=15))
+scan.run(AT + timedelta(minutes=20))
 assert len(order) == n, "nothing new that matters: nobody is asked"
+s = state()
+s["lookLater"] = [{"at": iso(AT - timedelta(hours=13)), "items": [{"id": "z", "stockId": "nvda", "title": "Old", "source": "", "weight": 4, "live": ""}]}]
+scan.STATE.write_text(json.dumps(s, ensure_ascii=False), encoding="utf-8")
+scan.run(AT + timedelta(minutes=25))
+assert len(order) == n and state()["lookLater"] == [] and len(state()["judged"]) == 4, "half a day later it is not worth asking any more"
 scan.second_look = real_look
 print("3 ok: a record beside the alerts")
 
