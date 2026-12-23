@@ -28,6 +28,7 @@ scan.fetch_sentiment = lambda sym: None
 scan.ask_model = lambda *a, **k: None
 scan.research.BARS, scan.research.ARCHIVE, scan.research.MODEL = tmp / "bars.json", tmp / "archive.json", tmp / "model.json"
 scan.research.HOURS, scan.research.fetch_hours = tmp / "hours.json", lambda ticker, first: []
+scan.fetch_outside = lambda ticker: []
 scan.research.fetch_daily = lambda ticker: None
 scan.YOUNG_MIN = scan.BASE_MIN
 P = scan.parse_iso
@@ -109,6 +110,33 @@ assert not scan.explains(ev(1, 3, 5), mv)            # good news does not explai
 assert not scan.explains(ev(-1, 2, 5), mv)           # a light item does not
 assert not scan.explains(ev(-1, 5, 40), mv)          # nor one from two days before
 assert not scan.explains(ev(-1, 5, -30), mv)         # nor a new story published more than a day after the move
+# the move told again is not its reason, unless the headline says why; and real news speaks before such a report
+told = lambda title, **k: dict(ev(-1, 3, 5), kind="move", title=title, stockId="amd", **k)
+assert not scan.explains(told("AMD Stock (AMD) Falls 4.2% Premarket to $484, a $35B Drop"), mv)
+assert not scan.explains(told("Why Anthropic shares are down 3% in premarket trading on Tuesday?"), mv)
+assert scan.explains(told("AMD Stock Falls 2.4% on China Chip Curbs"), mv) and scan.explains(told("מניית AMD יורדת על רקע מגבלות הייצוא"), mv)
+law = dict(ev(-1, 4, 20), kind="fact", title="House passes the chip export bill", stockId="nvda")
+view = dict(ev(-1, 3, 5), kind="opinion", title="Analyst cuts AMD to hold", stockId="amd")
+why = lambda pool, peers=(), seen="": scan.best_reason(pool, "amd", mv, peers, seen)
+assert why([told("AMD falls after the vote"), view]) is view and why([view, law], ["nvda"], "sector") is law
+assert why([view, law], ["nvda"], "alone") is view and why([law], ["nvda"], "market") is None
+# general news counts only for the sectors it is marked for, and only the way it pulls them
+bill = dict(law, stockId="macro", dir=0, effects={"chips": -1, "ai": -1, "banks": 0})
+tax = dict(law, stockId="macro", dir=0, effects={"banks": -1}, title="Bank of Israel proposes higher taxes", at=ev(-1, 4, 1)["at"])
+rule = {k: v for k, v in dict(bill, label="מגבלות יצוא שבבים").items() if k != "effects"}
+gen = lambda pool, cat, move=mv: scan.best_reason(pool, "amd", move, [], "market", cat)
+assert gen([bill, tax], "chips") is bill and gen([tax], "chips") is None and gen([bill], "banks") is None and gen([rule], "chips") is rule
+assert gen([bill, tax], "chips", dict(mv, changePct=5.0)) is None, "a rise is not explained by what pulls the sector down"
+assert gen([dict(bill, weight=3)], "chips") is None and why([dict(law, dir=0)], ["nvda"], "sector") is None
+own = dict(law, stockId="amd", at=ev(-1, 4, 25)["at"])
+assert why([law, own], ["nvda"], "sector") is own, "of two equals, the company's own news"
+assert scan.reason_from(law, "amd", {"nvda": "NVIDIA"}) == "ידיעה על NVIDIA" and scan.reason_from(own, "amd", {}) == ""
+assert scan.reason_from(dict(law, stockId="macro"), "amd", {"nvda": "NVIDIA"}) == "חדשות כלליות"
+# what was published well before the close the move is measured from was in that price already; a weekend is not too long
+monday = {"at": "2026-12-14T15:00:00Z", "changePct": -5.0, "from": "2026-12-11T21:00:00Z"}
+item = lambda at: dict(ev(-1, 4, 0), at=at, kind="fact")
+assert scan.explains(item("2026-12-11T22:30:00Z"), monday) and scan.explains(item("2026-12-11T19:30:00Z"), monday)
+assert not scan.explains(item("2026-12-11T15:00:00Z"), monday)
 print("3 ok: a reason has to fit the move")
 
 # 4. A move that had its reason when first seen keeps it: no "no reason found" once the reason has aged.
@@ -180,6 +208,7 @@ assert sum(x["id"].startswith("l-late-") for x in shown) <= scan.LATE_SHOWN
 assert all(x in shown for x in other) and len(shown) <= 80
 keys = [(x["stockId"], x["at"][:10]) for x in shown if x["id"].startswith("l-late-")]
 assert len(keys) == len(set(keys)), keys
+assert '""' not in scan.trim_lessons([{"id": "l-k", "at": "2026-12-17T10:00:00Z", "title": "t", "fix": 'החיפוש "" נוסף לסריקה הקבועה של המניה.'}])[0]["fix"]
 print("6 ok: at most a few late-find lessons shown, one a stock a day")
 
 # 7. The weekly summary names as fallers only stocks that fell, and the search table drops silent sources.

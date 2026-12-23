@@ -30,6 +30,7 @@ import sources
 # is pinned in requirements.txt, so the day fast_info goes away is a day we choose.
 warnings.filterwarnings("ignore", message=".*fast_info.*")
 import notify
+import outside
 import webpush
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -112,7 +113,11 @@ def classify_allowance(now=None):
     cap = read_cap()
     return min(cap, PACE_START + int(max(0, cap - PACE_START) * done / total))
 MIN_SAMPLES = 8           # forecasts of one signal type needed before its weight is adjusted
-RULE_BASES = ("base", "filing", "memory", "newyork")     # calls made by a measured rule, not by reading the news
+RULE_BASES = ("base", "filing", "memory", "newyork", "outside")     # calls made by a measured rule, not by reading the news
+# The daily call from New York's trading outside regular hours (model.outside_study). Off until its live inputs have
+# been compared for a morning with the history it was graded on; the prices, the alerts and the reasons do not wait.
+OUT_LIVE = False
+PRICE_BASES = ("newyork", "outside")     # ... of these, from a price outside this market's hours: what the bot would have said without it is kept beside the call
 
 # Language model for reading headlines and writing the daily analysis. Any provider with an
 # OpenAI-compatible endpoint works; the first one whose key is set as a repository secret is used.
@@ -369,6 +374,14 @@ def fetch_prices(ticker):
     except Exception:
         pass
     return closes, currency, intraday, volumes
+
+
+def fetch_outside(ticker):
+    """Quarter-hour prices of the last days with the trading outside regular hours in them: [(time, price)].
+    Only outside.py reads these: they must not reach the daily bars, the paper account or the price alerts."""
+    import yfinance as yf
+    bars = yf.Ticker(ticker).history(period="5d", interval="15m", prepost=True, auto_adjust=False)
+    return [(aware(t.to_pydatetime()), float(c)) for t, c in bars["Close"].dropna().items()]
 
 
 def fetch_fundamentals(ticker):
@@ -1586,14 +1599,52 @@ def mend_move_keys(alerted, unexplained, sid, bar_day):
             u.setdefault("explainedBy", "repeat of the bar before")
 
 
+# Words that say why, inside a headline that reports a price move ("falls 2.4% on China chip curbs").
+CAUSE_RE = re.compile(r"\b(?:after|as|amid|following|because|due to|thanks to|over|behind|spark(?:s|ed)?|sends?|sent|lifts?|boosts?|"
+                      r"drags?|weighs?)\b|\bon (?!(?:mon|tues|wednes|thurs|fri|satur|sun)day|first day|heavy|volume|wall street)"
+                      r"|על רקע|בעקבות|לאחר|אחרי ש|בשל|עקב|בגלל|בזכות|בצל", re.I)
+
+
 def explains(e, mv):
     """Can this item be the reason for a sharp move? It has to be weighty, not point the other way, and be
-    published between a day and a half before the move was seen and a day after it (the search for a reason
-    goes on for two days, and a new story of the second day is not the reason for the first). Until Dec 22 any
-    weighty item counted: a fall of 3.2% was "explained" by an article about a new market for the company's drone."""
+    published between the close the move is measured from (two hours earlier at most: before that it was in that
+    price already) and a day after the move was seen (the search for a reason goes on for two days, and a new story
+    of the second day is not the reason for the first). Until Dec 22 any weighty item counted: a fall of 3.2% was
+    "explained" by an article about a new market for the company's drone."""
     seen = parse_iso(mv["at"])
+    start = parse_iso(mv["from"]) - timedelta(hours=2) if mv.get("from") else seen - timedelta(hours=36)
+    if e.get("kind") == "move" and not CAUSE_RE.search(e.get("title") or ""):
+        return False                     # "AMD falls 4.2% premarket" is the move told again, not its reason
     return (e.get("weight", 1) >= 3 and (e.get("dir") or 0) * mv["changePct"] >= 0
-            and seen - timedelta(hours=36) <= parse_iso(e["at"]) <= seen + timedelta(hours=24))
+            and start <= parse_iso(e["at"]) <= seen + timedelta(hours=24))
+
+
+REASON_RANK = {"opinion": 1, "recap": 1, "move": 2}     # something that happened speaks first
+
+
+def best_reason(events, sid, mv, peer_ids=(), view="", category=None):
+    """The item that explains the move best: an event before an opinion, an opinion before a report of the move
+    itself, then by weight, the company's own news before others', the newest of equals. When a whole sector or the
+    whole market moved, news about another company of the sector or about the economy counts too: on Dec 22 AMD fell
+    before the open on a chip export law, and its own news held only an analyst's opinion. News that is not the
+    company's own has to be weightier, and to lean the way the stock moved: for its sector, when it is general."""
+    ids = {sid} | ({"macro"} if view in ("sector", "market") else set()) | (set(peer_ids) if view == "sector" else set())
+
+    def fits(e):
+        if e["stockId"] == sid:
+            return explains(e, mv)
+        lean = macro_lean(e, category) if e["stockId"] == "macro" else e.get("dir") or 0
+        return e.get("weight", 1) >= 4 and lean * mv["changePct"] > 0 and explains(dict(e, dir=lean), mv)
+    fit = [e for e in events if e["stockId"] in ids and fits(e)]
+    return min(fit, key=lambda e: (REASON_RANK.get(e.get("kind"), 0), -e.get("weight", 1), e["stockId"] != sid,
+                                   -parse_iso(e["at"]).timestamp()), default=None)
+
+
+def reason_from(why, sid, names):
+    """Whose news the reason is, when it is not the company's own."""
+    if not why or why["stockId"] == sid:
+        return ""
+    return f"ידיעה על {names[why['stockId']]}" if why["stockId"] in names else "חדשות כלליות"
 
 
 def mark_repeats(candidates, known, stocks_by_id):
@@ -2075,6 +2126,14 @@ CAPS = {}                                                   # stock id -> (marke
 SIZE_MULT = {0: 0.3, 1: 0.7, 2: 1.0, 3: 1.4}                # the model's estimate of how big the effect is
 
 
+def macro_lean(e, category):
+    """Which way a general news item pulls one category of stocks: -1, 0 or 1. As the reader marked it, or by its rule."""
+    if "effects" in e:
+        return e["effects"].get(category, 0)
+    rule = next((r for r in MACRO_RULES if r["label"] == e.get("label")), None)
+    return rule["effect"].get(category, 0) if rule else 0
+
+
 def score_stock(stock, events, change_pct, momentum_pct, sentiment, now, weights=None, params=None, market_pct=None,
                 thesis=None):
     """Weighted, time-decayed sum of signals. Returns (score, reasons, dominant signal type)."""
@@ -2084,11 +2143,7 @@ def score_stock(stock, events, change_pct, momentum_pct, sentiment, now, weights
         if e["stockId"] == stock["id"]:
             d = e.get("dir", 0)
         elif e["stockId"] == "macro":
-            if "effects" in e:      # set by the model
-                d = e["effects"].get(stock.get("category"), 0)
-            else:
-                rule = next((r for r in MACRO_RULES if r["label"] == e.get("label")), None)
-                d = rule["effect"].get(stock.get("category"), 0) if rule else 0
+            d = macro_lean(e, stock.get("category"))
         else:
             continue
         if not d:
@@ -2493,6 +2548,8 @@ def reaction_lessons(lessons, now):
 DIGEST_SYSTEM = """You write a short market digest in Hebrew for a private investor's personal stock tracker.
 Use only the facts given. A stock carries change_today_pct when its market has traded today, and
 change_last_session_pct when it has not opened yet today: then the change is the last session's, never "today's".
+before_open_pct and after_close_pct are how far an American stock has moved from that last close in the thin trading
+outside regular hours: say so when it matters ("לפני הפתיחה בניו יורק"), and never add it to the session's change.
 "top": 1-2 short sentences on the development that matters most today and what it means for
 the price. "lines": one item per stock that moved or had news, most important first, at most 7: the stock's name as
 given, and one short plain sentence (what happened, and the bot's forecast where relevant). Natural Hebrew as in an
@@ -2539,6 +2596,7 @@ def digest(stocks_out, events, now):
     is_today = lambda s: s.get("barDate", today) == today
     facts = [{"stock": s["name"], "id": s["id"],
               ("change_today_pct" if is_today(s) else "change_last_session_pct"): s.get("changePct"),
+              **({("before_open_pct" if s["outside"]["k"] == "pre" else "after_close_pct"): s["outside"]["pc"]} if s.get("outside") else {}),
               "forecast": DIR_HE[s["forecast"]["dir"]] if s.get("forecast") else None,
               "confidence": (s.get("forecast") or {}).get("confidence")} for s in stocks_out]
     got = ask_model(THESIS_MODELS, DIGEST_SYSTEM, json.dumps({"stocks": facts, "news": news[:15]}, ensure_ascii=False),
@@ -2569,10 +2627,13 @@ def digest(stocks_out, events, now):
         fc = s["forecast"]
         out.append(f"{DIR_ICON.get(fc['dir'], '⚪')} <b>{esc(s['name'])}</b>"
                    + (f" {pct(s['changePct'])}{when(s)}" if "changePct" in s else "")
+                   + (f" · {'לפני הפתיחה' if s['outside']['k'] == 'pre' else 'אחרי הנעילה'} {pct(s['outside']['pc'])}"
+                      if abs((s.get("outside") or {}).get("pc") or 0) >= 1 else "")
                    + f" · {DIR_HE[fc['dir']]} ({fc['confidence']}%)"
                    + ((" · לפי הרגל המניה, החדשות נבדקות ברקע" if fc.get("newsDir") else " · לפי הרגל המניה, בלי חדשות")
                       if fc.get("basis") == "base" else " · לפי סוג הדיווח הרשמי" if fc.get("basis") == "filing"
-                      else " · לפי המחיר בניו יורק" if fc.get("basis") == "newyork" else ""))
+                      else " · לפי המחיר בניו יורק" if fc.get("basis") == "newyork"
+                      else " · לפי המסחר מחוץ לשעות" if fc.get("basis") == "outside" else ""))
     out.append(f"\n<i>{len(since)} כותרות חדשות ב-{hours} השעות האחרונות</i>")
     return "\n".join(out + again_line(since, stocks_out))
 
@@ -2874,7 +2935,7 @@ def news_proven(k, n, earned):
 
 
 def make_forecast(score, reasons, accuracy, now, cap=None, earnings_in=None, base=None, trust=None, record=None,
-                  event=None, filing=None, newyork=None):
+                  event=None, filing=None, newyork=None, early=None):
     thr = PARAMS["threshold"]
     direction = "up" if score > thr else "down" if score < -thr else "flat"
     said = direction if direction != "flat" else None          # what the news score says, kept for grading
@@ -2944,6 +3005,10 @@ def make_forecast(score, reasons, accuracy, now, cap=None, earnings_in=None, bas
         direction, basis = newyork["call"], "newyork"
         conf = max(40, min(newyork["rate"], round(newyork.get("usedHit") or 60)))
         base_text, reasons = newyork_words(newyork, direction), []
+    elif early:
+        # What the stock and the index futures did in New York since the last close, before the coming session opens
+        direction, basis, conf = early["call"], "outside", max(40, min(85, early["rate"]))
+        base_text, reasons = early_words(early), []
     measured = CALIB.get(score_bin(score))
     if direction != "flat" and basis == "news" and trust is not None:
         # confidence is what the record supports, nudged a little by how strong the signal is
@@ -2981,6 +3046,37 @@ def newyork_words(ny, direction):
         text += (f"במבחן על {ny['used']} ימים שבהם היה פער כזה, התחזית לפיו צדקה ב-{round(ny['usedHit'])}% מהם, מול "
                  f"{round(ny['usedHabit'])}% להרגל של המניה באותם ימים.")
     return text
+
+
+def early_words(o):
+    """Why the trading outside regular hours makes the call, for the forecast's explanation."""
+    when = "לפני הפתיחה בניו יורק" if o.get("k") == "pre" else "אחרי הנעילה בניו יורק"
+    text = (f"{when} המניה זזה {pct(o['own'])} מול הסגירה" + (f" (${o['price']:,.2f})" if o.get("price") else "") if abs(o["own"]) >= 0.05
+            else "מאז הסגירה בניו יורק המניה כמעט לא נסחרה")
+    text += f", והחוזים העתידיים על הנאסד״ק {pct(o['future'])}. " if o.get("future") is not None else ". "
+    text += "המחיר בפתיחה בדרך כלל הולך אחרי זה. "
+    b = o.get("bin") or {"n": o["used"], "hit": o["usedHit"], "habit": o["usedHabit"]}
+    return text + (f"במבחן על {b['n']:,} ימים עם תנועה {'בסדר גודל כזה' if o.get('bin') else 'כזאת'} במניות האמריקאיות שברשימה, תחזית לפיה "
+                   f"צדקה ב-{round(b['hit'])}% מהם, מול {round(b['habit'])}% להרגל של המניות באותם ימים.")
+
+
+def early_rules(study):
+    """The moments outside regular hours whose rule is still ahead of the habit in last night's grading (model.outside_study)."""
+    return {m: v for m, v in ((study or {}).get("outside") or {}).items() if v.get("on") and v.get("fit")}
+
+
+def early_call(rules, now, closes, mine, future):
+    """The call for a New York stock's coming session from its price outside regular hours and the index futures, or
+    None. Both are needed: the rule was graded on days that had both. closes: its daily closes; mine: its price since
+    the last one, if any; future: percent since that close."""
+    rec = rules.get(outside.moment(now)) or rules.get("night")
+    if not rec or future is None or not (mine or {}).get("p"):
+        return None
+    own = mine["pc"]
+    r = fmodel._ret(fmodel.np.array([c for _, c in closes], dtype=float))
+    got = fmodel.outside_call(own, future, fmodel.ewma_vol(fmodel.np.append(r, 0.0))[-1], rec)
+    return got and dict(got, own=own, future=future, price=(mine or {}).get("p"), k=(mine or {}).get("k"),
+                        **{k: rec[k] for k in ("used", "usedHit", "usedHabit")})
 
 
 def daily_book(closes):
@@ -3052,6 +3148,8 @@ def trim_lessons(lessons):
     LATE_SHOWN in all: on Dec 21 they were 59 of the 80 shown, 33 of them about one company."""
     out, seen = [], set()
     for x in lessons:
+        if 'החיפוש ""' in (x.get("fix") or ""):          # four written before Dec 22, when there was no search to name
+            x["fix"] = "הידיעה הגיעה ממקור שנקרא במלואו ולא מחיפוש, ולכן לא השתנה דבר בחיפוש."
         if x["id"].startswith("l-late-"):
             if (x.get("fix") or "").startswith("המקור הזה נסרק עכשיו"):        # written before Dec 22: nothing had changed
                 x["fix"] = "לא נמצא חיפוש חדש להוסיף. האיחור נרשם בלוח \"מנוע החיפוש\"."
@@ -3435,6 +3533,10 @@ def kpi_snapshot(forecasts, search, paper_sum, lessons, model, now):
         if ny:                                 # the New York rule live, against what would have been said without it
             snap["nyN"], snap["nyHit"] = len(ny), sum(f["outcome"] == "correct" for f, _ in ny)
             snap["nyWithout"] = sum(bool(_correct(f["without"], c)) for f, c in ny)
+        out = [(f, c) for f, c in zip(done, chg) if f.get("basis") == "outside" and f.get("without")]
+        if out:                                # the same for the calls from New York's trading outside regular hours
+            snap["outN"], snap["outHit"] = len(out), sum(f["outcome"] == "correct" for f, _ in out)
+            snap["outWithout"] = sum(bool(_correct(f["without"], c)) for f, c in out)
         d = [f for f in done if f["dir"] != "flat"]
         snap["dirN"] = len(d)
         if d:
@@ -3511,6 +3613,17 @@ def dual_lines(study, snap=None):
     return out
 
 
+def early_lines(study, snap=None):
+    """What New York's trading outside regular hours is worth at the time the daily calls are made."""
+    v = ((study or {}).get("outside") or {}).get("night")
+    if not v:
+        return []
+    live = (f". בתחזיות אמיתיות עד עכשיו: {snap['outHit']} מתוך {snap['outN']} פגעו, בלי הכלל היו {snap['outWithout']}"
+            if (snap or {}).get("outN") else "")
+    return [f"• מניות אמריקאיות: המסחר אחרי הנעילה והחוזים העתידיים. ב-{v['used']:,} ימים שבהם היה בהם מידע, תחזית לפיהם צדקה "
+            f"ב-{v['usedHit']}% מול {v['usedHabit']}% להרגל" + (". בשימוש בתחזית" if v.get("on") else ". לא בשימוש: היתרון לא נשמר") + live]
+
+
 def filing_lines(study):
     f = (study or {}).get("filings") or {}
     e, o = (f.get("kinds") or {}).get("earnings"), f.get("ordinary")
@@ -3569,7 +3682,7 @@ def improvement_report(kpis, lessons, paper_sum, now, study=None, research_info=
                        f"ב-{today['trdN']} תחזיות חדשות, {today['trdPos']}% מהן ברווח")
     else:
         out.append("• עוד אין תחזיות שנבדקו")
-    out += study_lines(study) + dual_lines(study, today) + filing_lines(study) + news_lines(research_info)
+    out += study_lines(study) + dual_lines(study, today) + early_lines(study, today) + filing_lines(study) + news_lines(research_info)
     if today.get("lag") is not None:
         out.append(f"• זמן גילוי חדשות (חציון): {today['lag']} שעות{delta('lag')}")
     if paper_sum:
@@ -3796,7 +3909,7 @@ def study_step(prev, res_info, stocks, today, hour):
     if not res_info or res_info.get("tickers", 0) < 0.9 * max(1, res_info.get("wanted", 1)):
         return None                                   # the bars are still being collected
     if (prev and (prev.get("trainedOn") == today or hour < STUDY_HOUR) and prev.get("tickers") == res_info.get("tickers")
-            and "filings" in prev and "dual" in prev):
+            and "filings" in prev and "dual" in prev and (prev.get("outside") is not None or not OUT_LIVE)):
         return None
     bars = research.load(research.BARS, None)
     if not bars:
@@ -3806,7 +3919,8 @@ def study_step(prev, res_info, stocks, today, hour):
         return None
     research.save(research.MODEL, m)
     filings = safe(fmodel.filing_study, bars, (research.load(research.ARCHIVE, {}) or {}).get("sec"))
-    return {"filings": filings, "dual": safe(fmodel.dual_study, bars), "trainedOn": today, "tickers": res_info.get("tickers"), "stockDays": m["stockDays"], "stocks": m["stocks"],
+    early = safe(fmodel.outside_study, bars, research.load(research.HOURS, None)) if OUT_LIVE else None
+    return {"filings": filings, "dual": safe(fmodel.dual_study, bars), "outside": early, "trainedOn": today, "tickers": res_info.get("tickers"), "stockDays": m["stockDays"], "stocks": m["stocks"],
             "firstBar": res_info.get("firstBar"), "grades": m["grades"],
             "promoted": sorted(k for k, f in m["fits"].items() if f["promote"])}
 
@@ -3855,7 +3969,7 @@ def run(now=None):
     conf_cap = model.get("confCap")
     earn_rule = earnings_rule(state.get("study"))
     file_rules = filing_rules(state.get("study"))
-    ny_rules = dual_rules(state.get("study"))
+    ny_rules, out_rules = dual_rules(state.get("study")), early_rules(state.get("study")) if OUT_LIVE else {}
     trust_record = news_record(state.get("forecasts", []))
     trust = news_trust(state.get("forecasts", []))
     hist = []
@@ -3946,6 +4060,14 @@ def run(now=None):
                 if away and away[0]:
                     old = dual.get(t) or {}
                     dual[t] = {"away": kept_book(away, old.get("away")), "fx": kept_book(got, old.get("fx"), intraday=False), "got": iso(now)}
+    outs, out_log = dict(state.get("outside") or {}), dict(state.get("outsideLog") or {})
+    ny_now, early_moves = outside.phase(now), []  # New York outside regular hours: prices, and sharp moves of this scan
+    future = state.get("future") or {}            # the index future since New York closed: {"after": that day, "pc", "t"}
+    if full and ny_now != "day":
+        got_f, day_f = safe(fetch_outside, fmodel.OUT_FUTURE), outside.last_session(now)
+        moved = safe(outside.since_close, got_f, day_f, now) if got_f else None
+        if moved is not None:
+            future = {"after": day_f, "pc": moved, "t": iso(now)}
     alerts, new_events, stocks_out, prices = [], [], [], {}
     heavy = {}                                   # how weighty each alert is, for the order of the morning message
     sharp, found_why = [], []                    # sharp moves of this scan; reasons found now for earlier ones
@@ -4137,7 +4259,7 @@ def run(now=None):
                                "auto": True})
 
     for st in watch["stocks"]:
-        ny = since = None
+        ny = since = ahead = None
         out = {k: st[k] for k in ("id", "name", "category", "status", "focus") if k in st}
         out.update(nameEn=st.get("nameEn", ""), ticker=st.get("display", ""), exchange=st.get("exchange", ""),
                    currency=st.get("currency", ""), statusNote=st.get("statusNote", ""), updatedAt=iso(now))
@@ -4178,6 +4300,35 @@ def run(now=None):
                     if ny:
                         ny.update({k: rule[k] for k in ("used", "usedHit", "usedHabit") if k in rule})
                         out["newYork"] = ny
+                if "." not in st["ticker"]:
+                    bar = closes[-1][0].date().isoformat()
+                    mine = outs.pop(st["id"], None) or {}
+                    if mine.get("after") != bar or ny_now == "day":
+                        mine = {}                     # the regular price knows better
+                    # in the wide scans while it trades there, and once more when the evening is over
+                    if full and (ny_now in ("pre", "post") or (not ny_now and not mine.get("end"))):
+                        got_o = safe(fetch_outside, st["ticker"])
+                        now_o = safe(outside.latest, got_o, bar, price, now) if got_o else None
+                        if now_o:
+                            mine = dict(now_o, t=iso(now_o["t"]))
+                        if got_o and not ny_now:
+                            mine = dict(mine, after=bar, end=True)
+                    if mine:
+                        outs[st["id"]] = mine
+                    # a call from it for the coming session; the one made before the open stands until that session's close
+                    since = _close_time(closes[-2][0], "") if now < _settled_time(closes[-1][0], "") else None
+                    if not since and ny_now != "day" and out_rules:
+                        fresh_f = future.get("after") == bar and now - parse_iso(future["t"]) < timedelta(hours=3)
+                        ahead = safe(early_call, out_rules, now, closes, mine, future["pc"] if fresh_f else None)
+                    if mine.get("p"):
+                        out["outside"] = {k: mine[k] for k in ("k", "p", "t", "pc")}
+                        swing_o = notify.usual_swing(closes + [(now, price)])
+                        rec_o = out_log.get(st["id"]) or {}
+                        rec_o = rec_o if rec_o.get("after") == bar else {}
+                        how_o = notify.outside_word(rec_o.get("c"), mine["held"], swing_o)
+                        if how_o and not st.get("muted") and rec_o.get("n", 0) < notify.OUTSIDE_WORDS_MAX:
+                            out_log[st["id"]] = {"after": bar, "c": mine["pc"], "n": rec_o.get("n", 0) + 1}    # the figure sent
+                            early_moves.append({"st": st, "o": mine, "swing": swing_o, "how": how_o, "last": rec_o.get("c")})
                 last_t, last_p = (intraday[-1][0], intraday[-1][1] / div) if intraday else closes[-1]
                 quotes[st["id"]] = {"p": round(last_p, 4), "t": iso(last_t),
                                     "cur": "ILS" if st["ticker"].endswith(".TA") else "USD"}
@@ -4267,12 +4418,14 @@ def run(now=None):
             without = None
             if ny and ny.get("call"):      # what the call would have been is kept too, so the rule is graded live
                 without, fc = fc["dir"], make_forecast(*made_from, newyork=ny)
+            elif ahead:
+                without, fc = fc["dir"], make_forecast(*made_from, early=ahead)
             mem = memory_for(events, st["id"], now, state.get("memory")) if state.get("memory") else None
             if mem:
                 out["memory"] = mem
                 fc = memory_call(fc, mem, (state.get("memory") or {}).get("test"))
             old_fc = prev.get(st["id"], {}).get("forecast") or {}
-            stands = bool(since and old_fc.get("basis") == "newyork" and parse_iso(old_fc["at"]) >= since)
+            stands = bool(since and old_fc.get("basis") in PRICE_BASES and parse_iso(old_fc["at"]) >= since)
             out["forecast"] = old_fc if stands else fc      # fc is about the next session, and is the one recorded
             old_dir = old_fc.get("dir")
             if (old_dir in ("up", "down") and fc["dir"] in ("up", "down") and old_dir != fc["dir"] and not st.get("muted")
@@ -4290,7 +4443,7 @@ def run(now=None):
                                       "signal": dominant, "barDate": prices[st["id"]][1].date().isoformat(),
                                       "chg": round(change, 2) if change is not None else None,
                                       "basis": fc["basis"], "newsDir": fc.get("newsDir"),
-                                      **({"without": without} if fc["basis"] == "newyork" else {})})
+                                      **({"without": without} if fc["basis"] in PRICE_BASES else {})})
             # The move is the last daily bar's, so the alert and the record are kept per bar. Until Dec 22 they
             # were kept per Israeli date: at every midnight the same bar alerted again, and the repeat took the
             # coming day's key, so that session's own alert was held back until the next midnight.
@@ -4300,15 +4453,23 @@ def run(now=None):
             swing = notify.usual_swing(hist_by_id[st["id"]][1]) if st["id"] in hist_by_id else None
             rec = sharp_log.get(st["id"]) or {}
             rec = rec if rec.get("bar") == bar_day else {}
+            early = out_log.get(st["id"]) or {}
+            before = hist_by_id[st["id"]][1][-2][0].date().isoformat() if st["id"] in hist_by_id else None
+            told_early = bool(not rec and early and early.get("after") == before and before != bar_day)
+            if told_early:       # reported before the open or the evening before: speak again only if it grew or turned
+                rec = sharp_log[st["id"]] = {"bar": bar_day, "c": early["c"], "n": early["n"], "early": True}
             if change is not None and not rec and alerted.get(st["id"]) == bar_day:
                 rec = sharp_log[st["id"]] = {"bar": bar_day, "c": round(change, 2), "n": 1}    # alerted before sizes were kept
-            how = "" if change is None else notify.grew(rec["c"], change, swing) if rec else \
+            how = "" if change is None else notify.grew(rec["c"], change, swing, notify.outside_step(swing) if rec.get("early") else None) if rec else \
                 "new" if notify.is_sharp(change, swing) else ""
             mv = {"id": f"{st['id']}-{bar_day}", "stockId": st["id"], "at": iso(now), "changePct": round(change or 0, 2),
                   "bar": bar_day}
-            why = next((e for e in events if e["stockId"] == st["id"] and explains(e, mv)), None) if how else None
+            open_case = how or (rec and change is not None and notify.is_sharp(change, swing))
+            if st["id"] in hist_by_id:
+                mv["from"] = iso(_close_time(hist_by_id[st["id"]][1][-2][0], ".TA" if st["ticker"].endswith(".TA") else ""))
+            why = best_reason(events, st["id"], mv) if open_case else None
             # a sharp move nobody explained: the alert says so, and the next scans keep digging
-            if how and not any(u["id"] == mv["id"] for u in unexplained):
+            if open_case and not any(u["id"] == mv["id"] for u in unexplained):
                 if why:      # kept with its reason: once the reason aged, the same bar used to be reported as unexplained
                     mv["explainedBy"] = why["title"]
                 unexplained.append(mv)
@@ -4316,7 +4477,7 @@ def run(now=None):
                 alerted[st["id"]] = bar_day
                 sharp_log[st["id"]] = {"bar": bar_day, "c": round(change, 2), "n": rec.get("n", 0) + 1}
                 sharp.append({"st": st, "change": change, "swing": swing, "bar": bar_day, "how": how, "last": rec.get("c"),
-                              "why": why})
+                              "mv": mv})
         stocks_out.append(out)
 
     update_reactions(events, hist_by_id, bench, REACT, now)
@@ -4504,14 +4665,36 @@ def run(now=None):
     for m in sharp:
         st = m["st"]
         side = ".TA" if st["ticker"].endswith(".TA") else ""
-        peers = [(o["name"], o["changePct"]) for o in stocks_out
+        peers = [(o["name"], o["changePct"], o["id"]) for o in stocks_out
                  if o["id"] != st["id"] and "changePct" in o and o.get("barDate") == m["bar"]
                  and SECTOR_OF.get(o.get("category"), o.get("category")) == SECTOR_OF.get(st.get("category"), st.get("category"))
                  and st.get("category") not in (None, "other")
                  and (stocks_by_id[o["id"]].get("ticker") or "").endswith(".TA") == bool(side)]
-        block = notify.sharp_block(st["name"], m["change"], m["swing"], m["bar"] == today_il, m["how"], m["last"], peers,
-                                   index_move(bench.get(BENCH[side]), m["bar"]), side, st.get("category"),
-                                   m["why"] and clip(m["why"].get("titleHe") or m["why"]["title"], 200))
+        index = index_move(bench.get(BENCH[side]), m["bar"])
+        why = best_reason(events, st["id"], m["mv"], [p[2] for p in peers],
+                          notify.sector_view(m["change"], [p[1] for p in peers], index), st.get("category"))
+        block = notify.sharp_block(st["name"], m["change"], m["swing"], m["bar"] == today_il, m["how"], m["last"],
+                                   [p[:2] for p in peers], index, side, st.get("category"),
+                                   why and clip(why.get("titleHe") or why["title"], 200),
+                                   about=reason_from(why, st["id"], names))
+        heavy[block] = 5
+        alerts.append(block)
+    spy = safe(fetch_outside, "SPY") if early_moves else None
+    for m in early_moves:            # the same, for New York outside regular hours
+        st, o = m["st"], m["o"]
+        sector = SECTOR_OF.get(st.get("category"), st.get("category"))
+        peers = [(p["name"], outs[p["id"]]["pc"], p["id"]) for p in watch["stocks"]
+                 if p["id"] != st["id"] and outs.get(p["id"], {}).get("p") and outs[p["id"]]["after"] == o["after"]
+                 and outs[p["id"]]["k"] == o["k"] and sector not in (None, "other")
+                 and SECTOR_OF.get(p.get("category"), p.get("category")) == sector]
+        market = safe(outside.latest, spy, o["after"], outside.last_regular(spy, o["after"]), now) if spy else None
+        index = (market or {}).get("pc")
+        mv = {"at": iso(now), "changePct": o["held"], "from": iso(_close_time(datetime.fromisoformat(o["after"]), ""))}
+        why = best_reason(events, st["id"], mv, [p[2] for p in peers],
+                          notify.sector_view(o["pc"], [p[1] for p in peers], index), st.get("category"))
+        block = notify.sharp_block(st["name"], o["pc"], m["swing"], False, m["how"], m["last"], [p[:2] for p in peers],
+                                   index, "", st.get("category"), why and clip(why.get("titleHe") or why["title"], 200), o["k"],
+                                   reason_from(why, st["id"], names))
         heavy[block] = 5
         alerts.append(block)
     # one alert per story: when several outlets report the same thing, the best report speaks for all of them
@@ -4684,6 +4867,9 @@ def run(now=None):
                "bars": seen_bars, "judgeV": state.get("judgeV"), "memV": state.get("memV"), "alertV": 2,
                "waiting": state.get("waiting") or [],
                "quiet": state.get("quiet"), "held": held, "toldLog": told_log, "sharp": sharp_log, "unsent": unsent,
+               "future": future,
+               "outside": {k: v for k, v in outs.items() if k in stocks_by_id},
+               "outsideLog": {k: v for k, v in out_log.items() if k in stocks_by_id},
                "kpi": kpis, "research": state.get("research"), "study": state.get("study"), "dual": dual,
                "backfill": state.get("backfill"), "more": state.get("more")}
     # a refused key can only be fixed in GitHub's secrets, which a running job does not see: ask the loop
