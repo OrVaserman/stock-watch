@@ -270,4 +270,16 @@ assert scan.early_call({"night": REC}, nine, calm, {}, -1.0) is None and scan.ea
 line = scan.early_lines({"outside": {"night": REC}}, {"outN": 4, "outHit": 3, "outWithout": 1})[0]
 assert "53.6% מול 44.3%" in line and "3 מתוך 4 פגעו, בלי הכלל היו 1" in line and "לא בשימוש" in scan.early_lines({"outside": {"night": dict(REC, on=False)}})[0]
 print("7 ok: the daily call, the update before the open, and the session")
+
+# 8. On a holiday in New York no call is recorded for its stocks: the next day's is about the same session.
+at_nine = lambda d: datetime(2026, 12, d, 7, 1, tzinfo=timezone.utc)
+assert outside.closed_today(at_nine(25)) and not any(outside.closed_today(at_nine(d)) for d in (23, 24, 26, 27, 28))
+scan.OUT_LIVE = False
+LAST.update(d=date(2026, 12, 24), today=0.0)
+calls = lambda day: {c["stockId"] for c in public()["forecasts"] if c["horizonDays"] == 1 and c["at"].startswith(f"2026-12-{day}")}
+for day in (24, 25, 28):
+    fresh()
+    scan.run(at_nine(day))
+    assert "poli" in calls(day) and ("nvda" in calls(day)) == (day != 25), (day, calls(day))
+print("8 ok: a holiday in New York")
 print("ALL OK")

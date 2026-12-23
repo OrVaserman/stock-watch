@@ -57,6 +57,12 @@ def phase(t):
     return "pre" if PRE <= m < OPEN else "day" if OPEN <= m < CLOSE - early else "post" if CLOSE - early <= m < END - early else ""
 
 
+def closed_today(now):
+    """Is it a holiday in New York: a weekday without a session?"""
+    d = now.astimezone(NY).date()
+    return d.weekday() < 5 and d in calendar(d.year)[0]
+
+
 def last_session(now):
     """The date of the last regular session in New York that has closed by now."""
     z = now.astimezone(NY)

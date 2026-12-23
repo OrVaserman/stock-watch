@@ -1491,7 +1491,7 @@ Rules:
 - "effects" is required only for company "macro": the likely direction for each sector. Example: an interest-rate cut is -1 for banks (narrower margins) and 1 for ai, tech and chips; a security escalation in Israel is 1 for defense and -1 for aviation and banks.
 - "why" and "effect" must be specific to this company and this news, in plain Hebrew a non-expert understands. Name company names in their usual form.
 - An item may carry "snippet" (the article's opening lines) and "marketCap" (the company's market value). Use both. Judge weight and size against marketCap: a $50 million contract is 4 for a $1 billion company and 1 for a $200 billion one.
-- kind matters as much as dir. "X shares jump after...", "Why X stock is falling today", "X hits record high": the price already moved, so kind is "move" (dir is the direction of the cause). A price target, a rating, a "should you buy" piece, a prediction: "opinion". A weekly summary or a story from days ago told again: "recap". Only something that newly happened or was newly disclosed is "fact".
+- kind matters as much as dir. "X shares jump after...", "Why X stock is falling today", "X hits record high": the price already moved, so kind is "move" (dir is the direction of the cause). The same for a whole sector or market ("chip stocks slide after the vote", "Wall Street ends lower as ..."), also when the cause is named. A price target, a rating, a "should you buy" piece, a prediction: "opinion". A weekly summary or a story from days ago told again: "recap". Only something that newly happened or was newly disclosed is "fact".
 - subject: 2 only when the headline is about this company itself; 1 when it shares the headline with others (a sector story, a list); 0 when it is merely mentioned.
 - An item may carry "already_told": the headlines about this company the reader was already alerted to in the last three days. The list holds for every item of that company here. again is 1 when the headline brings no new event beyond that list: the same deal, contract, ruling or decision reported again or in other words, the same people repeating the same position, or reactions and commentary on it. again is 0 when something new happened: a decision after a call for one, an approval after a proposal, another contract, a new number, a different subject. When unsure, 0.
 - A law firm advertising for clients ("investor alert", "class action deadline", "investigation on behalf of shareholders") is not news about the company: relevant false.
@@ -1801,7 +1801,7 @@ def refine_with_model(candidates, stocks_by_id, granted=None):
 
 
 JUDGE_SYSTEM = """You are the last check before a news alert rings on a private investor's phone. "told" are the alerts he already got in the last three days, newest first. "items" are new headlines that may ring now.
-For every item answer two questions:
+For every item give three answers:
 - "same": did he already get this event? The number n of the alert in "told" that already told it, or 0. It is the same event when it is the same decision, deal, vote, ruling, figure or statement, also when the wording, the outlet, the currency or the angle differs, and when the item recaps, explains or reacts to it, or reports how prices moved because of it. The next step of an affair is another event: talks and then a signed deal, one chamber's vote and then the other's, a law and then the answer of another country, another contract, a new figure. When it is another event, 0.
 - "of": when an earlier item of this list already tells the same event, that item's i. Otherwise -1.
 - "news": 1 when the headline reports something that happened, was decided, was published or was said. 0 when it is a market wrap or a price move without a new event behind it, a list, a question, an explainer, a prediction or an opinion.
@@ -1827,7 +1827,7 @@ def second_look(items, told_log, names, now):
     got = ask_model(CLASSIFY_MODELS, JUDGE_SYSTEM, json.dumps(
         {"told": [{"n": i + 1, "when": parse_iso(t["at"]).astimezone(IL).strftime("%d.%m %H:%M"), "about": who(t["s"]), "headline": t["t"]} for i, t in enumerate(told)],
          "items": [{"i": i, "about": who(e["stockId"]), "headline": bare_title(e["title"], e.get("source", ""))} for i, e in enumerate(items)]},
-        ensure_ascii=False), max_tokens=1200)
+        ensure_ascii=False), max_tokens=4000)      # room for a model that thinks before it answers
     if not got:
         return None
     CALLS["judge"] = CALLS.get("judge", 0) + 1
@@ -4499,7 +4499,9 @@ def run(now=None):
                 alerts.append(f"🔄 <b>{esc(st['name'])}</b>: התחזית התהפכה\n{DIR_ICON[fc['dir']]} עכשיו {DIR_HE[fc['dir']]}"
                               f" (ביטחון {fc['confidence']}%)\n{esc(clip(fc['reason'], 300))}")
             fid = f"{st['id']}-{today_il}"
-            weekday = now.astimezone(IL).weekday() < 5
+            # on a holiday in New York nothing is recorded: the call of the day after is about the same session, and
+            # one session would be graded twice
+            weekday = now.astimezone(IL).weekday() < 5 and not ("." not in (st.get("ticker") or ".") and outside.closed_today(now))
             if (st["id"] in prices and weekday and hour_il >= FORECAST_HOUR
                     and not any(f["id"] == fid for f in forecasts)):
                 for h in (1, 5):     # tomorrow, and a week ahead: does the signal last or fade?
