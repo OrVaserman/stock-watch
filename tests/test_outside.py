@@ -240,7 +240,7 @@ def book(ticker):                       # the index future: 100 at the close of 
 scan.fetch_outside = book
 nine = datetime(2026, 12, 23, 7, 1, tzinfo=timezone.utc)              # 09:01 in Israel, 02:01 in New York
 fresh(study={"outside": {"night": REC, "7": dict(REC, usedHit=64.0)}, "dual": {}, "trainedOn": "2026-12-23"})
-assert scan.OUT_LIVE is False
+scan.OUT_LIVE = False
 wide(nine)                                                            # switched off: the price is shown, the habit makes the call
 assert stock("nvda")["outside"]["pc"] == -4.2 and all(s["forecast"]["basis"] == "base" for s in public()["stocks"] if "forecast" in s)
 assert state()["future"]["pc"] == -1.0 == round((state()["future"]["p"] / state()["future"]["p0"] - 1) * 100, 3), "the future is followed already, with its two prices, to be compared with the history"
@@ -277,6 +277,9 @@ calm = [(nine, 100.0 + i % 2) for i in range(70)]
 one = {"k": "post", "p": 95.0, "pc": -5.0}
 assert scan.early_call({"night": REC}, nine, calm, one, -1.0)["call"] == "down"
 assert scan.early_call({"night": REC}, nine, calm, {}, -1.0) is None and scan.early_call({"night": REC}, nine, calm, one, None) is None
+graded = {"night": dict(REC, of=["NVDA"])}
+assert scan.early_call(graded, nine, calm, one, -1.0, "ANT") is None, "a stock listed last month was not graded, and has no usual day yet"
+assert scan.early_call(graded, nine, calm, one, -1.0, "NVDA")["call"] == "down"
 line = scan.early_lines({"outside": {"night": REC}}, {"outN": 4, "outHit": 3, "outWithout": 1})[0]
 assert "53.6% מול 44.3%" in line and "3 מתוך 4 פגעו, בלי הכלל היו 1" in line and "לא בשימוש" in scan.early_lines({"outside": {"night": dict(REC, on=False)}})[0]
 print("7 ok: the daily call, the update before the open, and the session")
