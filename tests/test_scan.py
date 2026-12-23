@@ -1130,10 +1130,11 @@ scan.BUDGET["used"] = 0
 assert scan.read_cap() == scan.READ_CAP == cap
 scan.BUDGET["used"] = scan.MODEL_RESERVE - scan.CALLS_KEPT          # the others used exactly their share
 assert scan.read_cap() == scan.READ_CAP
-scan.BUDGET["used"] = 30                                             # ... and ten more than it
+over = scan.MODEL_RESERVE - scan.CALLS_KEPT + 10                     # ... and ten more than it
+scan.BUDGET["used"] = over
 assert scan.read_cap() == scan.READ_CAP - 10 and al(il(23, 59)) in (scan.READ_CAP - 11, scan.READ_CAP - 10)
 scan.CALLS.update(read=40, backfill=5)
-scan.BUDGET["used"] = 45 + 30
+scan.BUDGET["used"] = 45 + over
 assert scan.read_cap() == scan.READ_CAP - 10, "its own calls and the old headlines' are not the others'"
 scan.CALLS.clear()
 scan.BUDGET["used"] = 500

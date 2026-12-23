@@ -125,6 +125,38 @@ kept, left, _ = scan.read_with_queue([dict(e) for e in feed], [], STOCKS, AT, {"
 assert kept == [] and ids(left) == ["f1"], (ids(kept), ids(left))
 print("3 ok: feeds")
 
+# 3b. What a call is made for, and what goes into it: new stories, once there are enough of them, with a few repeats.
+def call(new=(), repeats=0, free=9, minutes=0, silent=10):
+    """The headlines of each call made for these, found so many minutes ago."""
+    start(silent)
+    PACE["n"] = free
+    news_ = [dict(e, foundAt=iso(AT - timedelta(minutes=minutes))) for e in new]
+    old_ = [head(f"r{i}", "nvda", f"Nvidia chips found inside Iranian drones that attacked American forces, report {i}") for i in range(repeats)]
+    known_ = [dict(head("k", "nvda", drones, found=AT - timedelta(hours=2)), classifiedBy="model")] + OTHERS
+    out = scan.read_with_queue(news_ + old_, [], STOCKS, AT, known=known_)
+    return [len(a) for a in asked], len(out[1])
+
+
+plain = [head(f"p{i}", "nvda", f"Nvidia zeta{i} kappa{i} sigma{i}") for i in range(40)]
+assert call(plain[:3]) == ([], 3), "three small ones of this minute wait for company"
+assert call(plain[:8]) == ([8], 0) and call(plain[:3], minutes=10) == ([3], 0)
+assert call(plain[:2] + [WIRE]) == ([3], 0) and call(plain[:1] + [KEYWORD]) == ([2], 0), "the leading press and a keyword do not wait"
+assert call(plain[:8], repeats=9) == ([12], 5), "four repeats a call"
+assert call(plain[:14], repeats=9) == ([16], 7) and call(plain[:20], repeats=9, minutes=10) == ([16, 8], 5)
+assert call(plain[:20]) == ([16], 4), "the four left over are too few for a call of their own"
+assert call(repeats=9) == ([], 9) and call(repeats=9, silent=50) == ([4], 5), "repeats alone are no reason for a call, unless it has been quiet"
+assert call(plain[:8], free=0) == ([], 8) and call(plain[:40], minutes=10) == ([16, 16, 8], 0)
+print("3b ok: what a call is made for")
+
+# 3c. A refusal for the day names the limit: that is kept, and nothing else of the answer.
+BODY = json.dumps([{"error": {"code": 429, "message": "You exceeded your current quota. * Quota exceeded for metric: x/generate_content_free_tier_requests, limit: 20, model: m1\nPlease retry in 7s.",
+                              "status": "RESOURCE_EXHAUSTED", "details": [{"@type": "type.googleapis.com/google.rpc.QuotaFailure", "violations": [
+                                  {"quotaId": "GenerateRequestsPerMinutePerProjectPerModel-FreeTier", "quotaValue": "5"},
+                                  {"quotaMetric": "x", "quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier", "quotaDimensions": {"model": "m1"}, "quotaValue": "20"}]}]}}])
+assert scan.quota_named(BODY) == (20, "GenerateRequestsPerDayPerProjectPerModel-FreeTier")
+assert scan.quota_named("quota exceeded per day, limit: 500, model: m2") == (500, "") and scan.quota_named("per day") is None and scan.quota_named("[]") is None
+print("3c ok: the limit a refusal names")
+
 # ---- through whole scans -----------------------------------------------------------------------------------
 tmp = Path(tempfile.mkdtemp())
 shutil.copy(scan.WATCH, tmp / "watchlist.json")
@@ -210,6 +242,29 @@ scan.run(AT + timedelta(minutes=20))
 assert len(sent) == 1 and updates()[second]["noAlert"] == "again", (sent, updates()[second])
 print("4 ok: it rings when it is read")
 
+# 4b. What stays stored on its keyword: a copy is not read again; a headline that rang on its keyword is, an hour later.
+fresh()
+PACE["n"] = 0
+lead, copy_, strong = ("NVIDIA chips found in Iranian drones used to attack US forces", "NVIDIA lawsuit: chips found in Iranian drones used to attack US forces",
+                       "NVIDIA wins contract worth $2 billion with US agency")
+s0 = state()
+scan.STATE.write_text(json.dumps(dict(s0, scanN=2)))
+NEWS[:] = [story("nvda", strong, AT - timedelta(minutes=3), "Small Blog")]
+scan.run(AT)
+row = updates()[strong]
+assert row["classifiedBy"] == "rules" and row["important"] and len(sent) == 1 and strong in sent[0].replace("תרגום: ", ""), (row, sent)
+PACE["n"] = 9
+for k in range(1, 12):
+    scan.run(AT + timedelta(minutes=5 * k))
+assert not asked, "one headline is no reason for a call within the hour"
+for k in range(12, 16):
+    scan.run(AT + timedelta(minutes=5 * k))
+assert asked == [[strong]] and updates()[strong]["classifiedBy"] == "model", (asked, updates()[strong])
+assert len(sent) == 2 and "סיכום" in sent[1], "it rang once; the other message is the summary of 22:00"
+kept = scan.refine_with_model([dict(head("c", "nvda", copy_, rule="legal", weight=3), rep=2)], STOCKS, 0)
+assert kept[0]["copy"] == 1 and "rep" not in kept[0], kept
+print("4b ok: what stays on its keyword")
+
 # 5. A feed's headline that waits here is not taken from the feed a second time.
 fresh()
 NEWS[:] = []
@@ -223,4 +278,13 @@ scan.run(AT + timedelta(minutes=20))
 scan.run(AT + timedelta(minutes=25))
 assert found and [(e["id"], e["foundAt"]) for e in state()["waiting"]] == found and "f1" in state()["seen"], (found, state()["waiting"])
 print("5 ok: a feed's headline waits once")
+
+# 6. Search suggestions come a few a day, not for every stock on one day.
+real_terms, due = scan.ai_search_terms, []
+scan.ai_search_terms = lambda st, recent: due.append(st["id"]) or {"queries": [], "aliases": []}
+fresh()
+for k in range(15):
+    scan.run(AT + timedelta(minutes=5 * k))
+assert len(due) == len(set(due)) == scan.SUGGEST_DAILY, due
+print("6 ok: search suggestions")
 print("all queue checks passed")

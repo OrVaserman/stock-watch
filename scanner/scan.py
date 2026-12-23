@@ -69,12 +69,15 @@ SEEN_KEEP = 8000          # headline ids remembered, so a headline is not taken 
 MAX_FORECASTS = 600
 DIGEST_HOURS = (9, 13, 17, 22)   # Israel time
 FORECAST_HOUR = 9         # Israel time: the day's recorded forecast is made at the first run after this hour
-MODEL_DAILY_CAP = 135     # answered calls a day, over all models. Each has a free allowance of its own, which is not
-                          # published here: "modelUse" in the state counts what each one answered and refused
+MODEL_DAILY_CAP = 170     # answered calls a day, over all models. Each has a free allowance of its own, which is not
+                          # published here: "modelUse" in the state counts what each one answered and refused, and
+                          # "modelLimits" keeps the limit a refusal named
 JUDGE_DAILY = 25          # of them, for the second look at the headlines that would ring (second_look) ...
 JUDGE_START = 4           # ... and what of these may be used straight after midnight
-MODEL_RESERVE = 25        # kept for the digests, post-mortems and the nightly review: headline reading stops short
-                          # of it, and it is paced through the day so evening news is read by the model too
+MODEL_RESERVE = 40        # kept for the analyses, digests, post-mortems and the nightly review (37 on Dec 22, their
+                          # busiest day): headline reading stops short of it, and it is paced through the day so
+                          # evening news is read by the model too
+SUGGEST_DAILY = 6         # of them, search suggestions: every stock's turn comes in three days, and until Dec 23 all came at once
 
 
 # How the day's headline-reading calls are spread over the hours in Israel: (from, to, weight). News comes
@@ -149,6 +152,9 @@ TRANSLATE_PER_RUN = 40       # headlines translated per scan by the free transla
 CLASSIFY_MODELS, THESIS_MODELS = "fast", "strong"
 CLASSIFY_BATCH = 16          # headlines per model call (each now carries a translation and an explanation)
 CLASSIFY_MAX_CALLS = 3       # per run
+REPEATS_A_CALL = 4           # of them, headlines that repeat a story already read, at most: a second opinion on it. More calls
+                             # are for new stories; repeats bring repeated alerts
+READ_FEW, READ_SOON_MIN = 8, 10      # a call is worth making for so many new stories, or for one that has waited so long
 THESIS_MAX_PER_RUN = 3
 MODEL_SECONDS = 150          # model time allowed per scan, so a slow or busy model never delays prices and alerts
 CLOCK = {"start": 0.0}
@@ -1355,6 +1361,24 @@ THINK_ROOM = 3000
 USE = {}                  # today, per model: [answered, overloaded or silent, "day's allowance used up", "too fast"]
 
 
+LIMITS = {}          # per model: the daily limit it named when it refused, and which quota that was ("modelLimits" in the state)
+
+
+def quota_named(text):
+    """The daily limit named in a refusal: (how many a day, the quota's name), or None. Only these two are kept: the
+    rest of the answer may say whose key it is, and the state is public."""
+    try:
+        data = json.loads(text)
+        for d in (data[0] if isinstance(data, list) else data)["error"].get("details", []):
+            for v in d.get("violations") or []:
+                if "perday" in str(v.get("quotaId", "")).lower() and str(v.get("quotaValue", "")).isdigit():
+                    return int(v["quotaValue"]), str(v["quotaId"])[:80]
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+        pass
+    m = re.search(r"\blimit: (\d+)", text)
+    return (int(m.group(1)), "") if m else None
+
+
 def count_use(model, what):
     USE.setdefault(model, [0, 0, 0, 0])[what] += 1
 
@@ -1412,7 +1436,10 @@ def ask_model(kind, system, user, max_tokens=3000, models=6):
                 if r.status_code == 429 and ("per day" in r.text.lower() or "perday" in r.text.lower()):
                     LLM[kind] = [m for m in LLM[kind] if m != model]   # this model's free day is used up
                     count_use(model, 2)
-                    print(f"[info] model {model}: the day's free allowance is used up")     # until Dec 23 this left no trace
+                    named = quota_named(r.text)
+                    if named:
+                        LIMITS[model] = {"n": named[0], "id": named[1], "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%MZ")}
+                    print(f"[info] model {model}: the day's free allowance is used up ({named})")     # until Dec 23 this left no trace
                     LLM["error"] = f"{model}: המכסה היומית החינמית נגמרה, עוברים למודל הבא."
                     if not LLM[kind]:
                         LLM["exhausted"] = True
@@ -1554,7 +1581,9 @@ def read_with_queue(new_events, waiting, stocks_by_id, now, feed_ids=(), known=N
     age = lambda e: (now - parse_iso(e.get("foundAt") or iso(now))).total_seconds() / 60
     waits = lambda e: can_wait and not e.get("rep") and not e.get("important") and (
         age(e) < KEYWORD_AFTER_MIN or not reader_idle(minutes=KEYWORD_AFTER_MIN))
-    kept = refine_with_model(cands, stocks_by_id, waits=waits)
+    # the leading press and a keyword are read at once; a few others wait for company, so that the calls last the day
+    ripe = lambda new: len(new) >= READ_FEW or any(e.get("quality", 0) >= 0.9 or not e.get("norule") or age(e) >= READ_SOON_MIN for e in new)
+    kept = refine_with_model(cands, stocks_by_id, waits=waits, ripe=ripe)
     kept_ids = {e["id"] for e in kept}
     for e in kept:                       # minutes from finding to reading, for the record
         if e["id"] in READ_IDS and age(e) >= 1:
@@ -1748,25 +1777,30 @@ def reading_order(candidates, stocks_by_id):
     return [e for _, _, _, e in ranked]
 
 
-def refine_with_model(candidates, stocks_by_id, granted=None, waits=None):
+def refine_with_model(candidates, stocks_by_id, granted=None, waits=None, ripe=None):
     """Let the language model re-read the new headlines. Returns the events to keep. granted: None for live news,
     which is paced through the day on the reader's own count; a number for old headlines (the backfill), which
-    may make that many calls now. waits: says of an unread headline whether it still waits for the reader, and is
-    then not kept on its keyword (see read_with_queue)."""
+    may make that many calls now. From the queue (read_with_queue) come waits, which says of an unread headline
+    whether it still waits for the reader and is then not kept on its keyword, and ripe, which says of the new
+    stories waiting whether they are worth a call now."""
     calls, who = 0, "read" if granted is None else "backfill"
     candidates = reading_order(candidates, stocks_by_id)
-    for start in range(0, len(candidates), CLASSIFY_BATCH):
+    fresh, again = [e for e in candidates if not e.get("rep")], [e for e in candidates if e.get("rep")]
+    while fresh or again:
         if calls >= CLASSIFY_MAX_CALLS or BUDGET["used"] >= MODEL_DAILY_CAP - CALLS_KEPT:
             break
         if granted is not None:
             if calls >= granted:
                 break
-        elif CALLS.get("read", 0) >= classify_allowance():
-            # past the pace for this hour. Live news still gets one call when the reader has been silent for
-            # READ_IDLE_MIN minutes, so new headlines never wait much longer than that while the day's calls last
-            if not (calls == 0 and CALLS.get("read", 0) < read_cap() and reader_idle()):
-                break
-        chunk = candidates[start:start + CLASSIFY_BATCH]
+        # live news keeps to the pace for this hour. It still gets one call when the reader has been silent for
+        # READ_IDLE_MIN minutes, so new headlines never wait much longer than that while the day's calls last
+        elif not (calls == 0 and CALLS.get("read", 0) < read_cap() and reader_idle()) \
+                and (CALLS.get("read", 0) >= classify_allowance() or (ripe and not ripe(fresh))):
+            break
+        chunk = fresh[:CLASSIFY_BATCH]
+        chunk += again[:min(REPEATS_A_CALL, CLASSIFY_BATCH - len(chunk))]
+        taken = {id(e) for e in chunk}
+        fresh, again = [e for e in fresh if id(e) not in taken], [e for e in again if id(e) not in taken]
         payload, told_given = [], set()
         for i, e in enumerate(chunk):
             st = stocks_by_id.get(e["stockId"], {})
@@ -1836,7 +1870,8 @@ def refine_with_model(candidates, stocks_by_id, granted=None, waits=None):
                        # worth keeping. A feed read whole matches on a name alone ("רפאל" is also a first name)
         e.pop("norule", None)
         e.pop("relevant", None)
-        e.pop("rep", None)
+        if e.pop("rep", None) and e["id"] not in READ_IDS:
+            e["copy"] = 1          # stored unread, as one more report of a story already read
         keep.append(e)
     return keep
 
@@ -4110,6 +4145,8 @@ def run(now=None):
     use_days = dict(state.get("modelUse") or {})
     USE.clear()
     USE.update({m: list(v) for m, v in (use_days.get(today_il) or {}).items()})
+    LIMITS.clear()
+    LIMITS.update(state.get("modelLimits") or {})
     OUTAGE["on"] = False
     BUSY.clear()
     LLM.clear()
@@ -4239,6 +4276,8 @@ def run(now=None):
     if full and llm_ready():           # every 3 days, the model suggests search phrases and names for a few stocks
         due = [st for st in watch["stocks"] if (ai_terms.get(st["id"]) or {}).get("day", "") <
                (now - timedelta(days=3)).astimezone(IL).date().isoformat()][:2]
+        if sum((t or {}).get("day") == today_il for t in ai_terms.values()) >= SUGGEST_DAILY:
+            due = []
         for st in due:
             recent = [e.get("titleHe") or e["title"] for e in events if e["stockId"] == st["id"]][:8]
             got = ai_search_terms(st, recent)
@@ -4258,12 +4297,12 @@ def run(now=None):
     unread = {i for i in unread if i not in READ_IDS}
     if unread:
         seen = [i for i in seen if i not in unread]
-    # headlines stored before the model was available are re-read by it, a batch per scan,
-    # so their translation and explanation come from the model too
+    # headlines stored on a keyword (the model was away, or they rang on it) are re-read by it, a batch per scan,
+    # so their translation and explanation come from the model too. Copies of a story already read are not
     if llm_ready() and full and not LLM.get("exhausted") and not LLM.get("badKey"):
-        old = [e for e in events if e.get("classifiedBy") == "rules" and (now - parse_iso(e["at"])) < timedelta(days=3)]
+        old = [e for e in events if e.get("classifiedBy") == "rules" and not e.get("copy") and (now - parse_iso(e["at"])) < timedelta(days=3)]
         batch = sorted(old, key=lambda e: e["at"], reverse=True)[:CLASSIFY_BATCH]
-        if batch:
+        if batch and (len(batch) >= 4 or any(now - parse_iso(e.get("foundAt") or e["at"]) >= timedelta(hours=1) for e in batch)):
             keep = {e["id"] for e in refine_with_model(batch, stocks_by_id)}
             done = {e["id"] for e in batch if e.get("classifiedBy") == "model"}
             events = [e for e in events if e["id"] not in done or e["id"] in keep]
@@ -5015,7 +5054,7 @@ def run(now=None):
     private = {"unexplained": unexplained[-60:], "learnedQueries": learned, "alerted": alerted,
                "lastDigest": state.get("lastDigest"), "seen": seen, "tgOffset": state.get("tgOffset", 0),
                "tgChat": TG["chat"],
-               "modelUse": {k: v for k, v in sorted(dict(use_days, **{today_il: USE}).items())[-14:]}, "judged": judged, "lookLater": look_later,
+               "modelUse": {k: v for k, v in sorted(dict(use_days, **{today_il: USE}).items())[-14:]}, "modelLimits": dict(LIMITS), "judged": judged, "lookLater": look_later,
                "modelCalls": {today_il: BUDGET["used"]}, "calls": dict(CALLS, day=today_il), "llm": dict(LLM, day=today_il),
                "reactions": REACT, "scanN": scan_n, "bench": bench, "fund": fund,
                "newsPauseUntil": state.get("newsPauseUntil"), "sources": sources_state, "cik": state.get("cik"),

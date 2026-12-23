@@ -119,8 +119,8 @@ assert not notify.only_a_move(dict(move, kind="fact"), True)
 real_refine = scan.refine_with_model
 
 
-def reading(cands, stocks, granted=None, waits=None):
-    kept = real_refine(cands, stocks, granted, waits)
+def reading(cands, stocks, granted=None, **k):
+    kept = real_refine(cands, stocks, granted, **k)
     for e in kept:
         e["kind"] = "move" if "soars" in e["title"] else "fact"
     return kept
@@ -243,9 +243,11 @@ print("3 ok: a record beside the alerts")
 scan.BUDGET["used"] = 60
 scan.CALLS.clear()
 scan.CALLS.update(read=20, backfill=5, judge=25)
-assert scan.READ_CAP == 80 and scan.read_cap() == 80, (scan.READ_CAP, scan.read_cap())      # ten for the others, 25 for the second look
-scan.BUDGET["used"] = 60 + 25
-assert scan.read_cap() == 65, scan.read_cap()          # 35 for the others: as before the second look came, when the day had 110
+assert scan.READ_CAP == 100 and scan.read_cap() == 100, (scan.READ_CAP, scan.read_cap())      # ten for the others, 25 for the second look
+scan.BUDGET["used"] = 60 + 27
+assert scan.read_cap() == 98, scan.read_cap()          # 37 for the others, their busiest day so far (Dec 22)
+scan.BUDGET["used"] = 60 + 40
+assert scan.read_cap() == 85, scan.read_cap()
 scan.CALLS.clear()
 scan.BUDGET["used"] = 0
 print("4 ok: the budget")
