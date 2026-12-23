@@ -180,4 +180,23 @@ HOME_LAST["d"] = AWAY_LAST["d"] = date(2026, 12, 14)
 ask = public()["meta"]["newYork"]["ESLT.TA"]
 assert ask["day"] == "2026-12-15" and ask["got"], ask              # the site can say whether New York's price arrives
 print("6 ok: the morning's call stands until the close")
+
+# 7. The feed had New York's last session at night and lost it by the morning: the call is made from it all the same.
+fresh(RULE)
+JUMP["pct"] = 4.0
+scan.run(nine - timedelta(hours=8))                                # 01:01 in Israel
+assert public()["meta"]["newYork"]["ESLT.TA"]["day"] == "2026-12-14"
+LOST = {"on": True}
+scan.fetch_prices = lambda ticker: (lambda got: (got[0][:-1],) + got[1:] if LOST["on"] and ticker == "ESLT" else got)(prices(ticker))
+for i in range(3):                                                 # a wide scan among them
+    scan.run(nine + timedelta(minutes=5 * i))
+f = elbit()["forecast"]
+assert f["basis"] == "newyork" and f["dir"] == "up" and elbit()["newYork"]["gap"] == 4.0, (f, elbit().get("newYork"))
+assert public()["meta"]["newYork"]["ESLT.TA"] == {"got": public()["meta"]["newYork"]["ESLT.TA"]["got"], "day": "2026-12-14"}
+fresh(RULE)                                                        # never seen: no call from an older price
+scan.run(nine)
+assert elbit()["forecast"]["basis"] == "base" and "newYork" not in elbit()
+book = scan.kept_book(([(datetime(2026, 12, 11, tzinfo=NY), 800.0)], "USD", [(datetime(2026, 12, 14, 15, 45, tzinfo=NY), 812.0)]), {"d": ["2026-12-11"], "c": [790.0]})
+assert book == {"d": ["2026-12-11", "2026-12-14"], "c": [800.0, 812.0]}, book      # the feed's own bar wins; the 15-minute series fills
+print("7 ok: a session the feed lost overnight is kept")
 print("ALL OK")

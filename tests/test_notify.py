@@ -438,4 +438,18 @@ with contextlib.redirect_stdout(out):
 assert "SECRET" not in out.getvalue() and "ConnectionError" in out.getvalue(), out.getvalue()
 requests.post, scan.TG_WAITS = real_post, real_waits
 print("15 ok: tried again, and the address stays out of the log")
+# 16. A headline that did not ring because its story had is marked as a repeat, so that nothing is dropped without a trace.
+MOVES.clear()
+fresh()
+NEWS[:] = [story("nvda", "NVIDIA wins contract worth $2 billion with US agency", DAY["at"])]
+scan.run(DAY["at"])
+assert len(sent) == 1, sent
+clear()
+real_retold, notify.retold = notify.retold, lambda *a, **k: False    # by its story alone, not by its words
+NEWS[:] = [story("nvda", "NVIDIA awarded $2 billion contract by US agency", DAY["at"] + timedelta(minutes=5))]
+scan.run(DAY["at"] + timedelta(minutes=5))
+notify.retold = real_retold
+rows = sorted((e for e in public()["updates"] if e["stockId"] == "nvda"), key=lambda e: e["at"])
+assert not sent and rows[0]["story"] == rows[-1]["story"] and [e.get("noAlert") for e in rows] == [None, "again"], (sent, rows)
+print("16 ok: nothing is dropped without a mark")
 print("ALL OK")

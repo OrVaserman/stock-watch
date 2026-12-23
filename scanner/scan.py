@@ -2989,6 +2989,15 @@ def daily_book(closes):
     return {"d": sorted(by), "c": [round(by[d], 4) for d in sorted(by)]}
 
 
+def kept_book(got, before, intraday=True):
+    """A fetch's closes as a book, with the finished sessions it lost and an earlier fetch had. On Dec 23 the feed
+    had Elbit's New York close of Dec 22 at 01:15 in Israel and no longer at 09:00, when the day's call is made."""
+    closes = [(aware(t), c) for t, c in got[0]]
+    late = [(aware(t), c) for t, c in got[2]] if intraday and len(got) > 2 else []
+    seen = dict(list(zip(before["d"], before["c"]))[-15:]) if before else {}
+    return daily_book(safe(merge_bars, closes, late, seen, default=closes))
+
+
 def dual_rules(study):
     """The New York rule per ticker, where last night's grading still has it ahead of the habit (model.dual_study)."""
     return {t: v for t, v in ((study or {}).get("dual") or {}).items() if v.get("on") and v.get("fit")}
@@ -3935,7 +3944,8 @@ def run(now=None):
             for t, u in fmodel.DUAL.items():     # the same company's closes in New York, for a stock listed in both
                 away = safe(fetch_prices, u) if any(s.get("ticker") == t for s in watch["stocks"]) else None
                 if away and away[0]:
-                    dual[t] = {"away": daily_book(away[0]), "fx": daily_book(got[0]), "got": iso(now)}
+                    old = dual.get(t) or {}
+                    dual[t] = {"away": kept_book(away, old.get("away")), "fx": kept_book(got, old.get("fx"), intraday=False), "got": iso(now)}
     alerts, new_events, stocks_out, prices = [], [], [], {}
     heavy = {}                                   # how weighty each alert is, for the order of the morning message
     sharp, found_why = [], []                    # sharp moves of this scan; reasons found now for earlier ones
@@ -4509,8 +4519,11 @@ def run(now=None):
     late_why = {e["id"]: (e, mv) for e, mv in found_why}
     by_story = {}
     for e in new_events:
-        if e["important"] and not stocks_by_id.get(e["stockId"], {}).get("muted") and e.get("story") not in told:
-            by_story.setdefault(e.get("story") or e["id"], []).append(e)
+        if e["important"] and not stocks_by_id.get(e["stockId"], {}).get("muted"):
+            if e.get("story") in told:       # until Dec 23 it was left without a mark, so nobody could see it was dropped
+                e["noAlert"] = "again"
+            else:
+                by_story.setdefault(e.get("story") or e["id"], []).append(e)
     weigh = notify.term_weights(x["title"] for x in events) if by_story else None
     for story, group in by_story.items():
         group.sort(key=lambda x: (-x.get("weight", 1), -x.get("quality", 0)))
