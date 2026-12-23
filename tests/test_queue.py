@@ -98,6 +98,25 @@ assert ids(kept) == ["copy", "keyword", "strong", "wire"] and left == [], "witho
 scan.llm_ready = real_ready
 print("2 ok: until the reader is gone for an hour")
 
+# What repeats a story: rare words in common, not any two; other sums are another story; the leading press is never marked.
+rep = lambda title, *stored, **k: (scan.mark_repeats([dict(head("x", k.pop("sid", "nvda"), title), **k)],
+                                                     [dict(head(f"s{i}", "nvda", t, found=AT - timedelta(hours=2)), classifiedBy="model") for i, t in enumerate(stored)] + OTHERS, STOCKS)[0]["rep"])
+OTHERS = [dict(head(f"o{i}", "ant", t), classifiedBy="model") for i, t in enumerate(
+    ["CEO says AI chips will be the next big thing", "AI chip makers slide", "Big Tech buys more AI chips next year", "AI chips and the year ahead", "Next year in AI", "Why AI chips matter"])]
+drones = "Nvidia chips found in Iranian drones used to attack US forces"
+assert rep("Nvidia chips found inside Iranian drones that attacked American forces, report says", drones) == 2
+assert rep("Officials trace smuggled AI chips to a middleman in Dubai", drones) == 0
+assert scan.same_story(scan.story_words({"stockId": "nvda", "title": "Nvidia CEO sees AI chips sales up next year"}, STOCKS),
+                       scan.story_words({"stockId": "nvda", "title": "SpaceX to buy AI chips next year"}, STOCKS)), "the old rule took these two for one story"
+assert rep("Nvidia CEO sees AI chips sales up next year", "SpaceX to buy AI chips next year") == 0
+assert rep("SpaceX to buy Nvidia chips worth $250 billion in 2027", "SpaceX on track to buy $250B of Nvidia chips in 2027") == 2
+assert rep("SpaceX to buy Nvidia chips worth $250 billion in 2027", "SpaceX on track to buy $40B of Nvidia chips in 2027") == 0, "another sum"
+assert rep("Nvidia chips found inside Iranian drones that attacked American forces, report says", drones, quality=0.95) == 0
+assert rep("שבבי אנבידיה נמצאו בכטבמים איראניים", "כטבמים איראניים עם שבבי אנבידיה נמצאו") == 2, "Hebrew, by its words as before"
+two = [dict(head("a", "nvda", drones, quality=0.8)), dict(head("b", "nvda", "Iranian drones used Nvidia chips to attack US forces"))]
+assert [e["rep"] for e in scan.mark_repeats(two, OTHERS, STOCKS)] == [0, 1], "of two unread, the lesser one repeats the better"
+print("  repeats ok")
+
 # 3. A feed read whole: what matches a keyword waits here, the rest is offered again by the feed itself.
 start()
 feed = [head("f1", "nvda", "Nvidia signs supply agreement with ministry", "Globes", rule="contract", weight=3, via="globes"),

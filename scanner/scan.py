@@ -1682,30 +1682,53 @@ def reason_from(why, sid, names):
     return f"ידיעה על {names[why['stockId']]}" if why["stockId"] in names else "חדשות כלליות"
 
 
+REPEAT_SHARE = 0.22       # what two headlines must share of the weight of all their words, to be one story in the queue
+
+
 def mark_repeats(candidates, known, stocks_by_id):
     """Mark the unread headlines that tell a story again: e["rep"] is 2 when the model has already read that
     story for the stock (a stored item within 48 hours of it), 1 when a better unread headline in the list tells
     it, 0 otherwise. Of the 298 headlines waiting on the night of Dec 21, 123 repeated a story already read.
     A repeat is not dropped or given the first one's reading (the match is loose: two different stories can
-    share words); it goes to the back of the reading order. The leading press (quality 0.9 and up) is never marked."""
-    toks = lambda e: story_words(e, stocks_by_id)
-    read = {}
+    share words); it goes to the back of the reading order. The leading press (quality 0.9 and up) is never marked.
+
+    Words are weighed by how rare they are (notify.term_weights), and two headlines that name different sums tell
+    two stories. Until Dec 23 two words in common were enough when they were a fifth of all. On the 234 important
+    headlines of Dec 10 to 23 marked by hand by the event each reports, that sent 47 of 98 first reports to the back
+    along with 110 of 136 repeats; this sends 32 and 103. At 0.20, where it catches as many repeats as the old rule,
+    it holds back 16 and 19 first reports in the two weeks, against 21 and 26. Hebrew headlines are matched as before."""
+    weigh = notify.term_weights(e["title"] for e in [*(known or []), *candidates])
+    total = lambda ws: sum(max(0.1, weigh(w)) for w in ws)
+    names = {}
+
+    def tells(e):
+        sid = e["stockId"]
+        if sid not in names:
+            names[sid] = own_words(stocks_by_id.get(sid))
+        ws = notify.gist(e["title"], names[sid])
+        return {"at": parse_iso(e["at"]), "he": bool(HEB_RE.search(e["title"])), "ws": ws, "w": total(ws), "stems": story_words(e, stocks_by_id)}
+
+    def one_story(a, b):
+        if abs((a["at"] - b["at"]).total_seconds()) > 48 * 3600:
+            return False
+        if a["he"] or b["he"]:
+            return bool(a["stems"]) and same_story(a["stems"], b["stems"])
+        both = a["ws"] & b["ws"]
+        if len(both) < 3 or notify.other_sums(a["ws"], b["ws"]):
+            return False
+        w = total(both)
+        return w >= REPEAT_SHARE * (a["w"] + b["w"] - w)
+
+    wanted = {e["stockId"] for e in candidates}
+    read, told = {}, {}
     for e in known or []:
-        if e.get("classifiedBy") == "model" and e.get("at"):
-            read.setdefault(e["stockId"], []).append((parse_iso(e["at"]), toks(e)))
-    told = {}
+        if e.get("classifiedBy") == "model" and e.get("at") and e["stockId"] in wanted:
+            read.setdefault(e["stockId"], []).append(tells(e))
     for e in sorted(candidates, key=worth, reverse=True):
-        w, at = toks(e), parse_iso(e["at"])
-        near = lambda pool: any(abs((at - t).total_seconds()) <= 48 * 3600 and same_story(w, w2) for t, w2 in pool)
-        if e.get("quality", 0) >= 0.9 or not w:
-            e["rep"] = 0
-        elif near(read.get(e["stockId"], [])):
-            e["rep"] = 2
-        elif near(told.get(e["stockId"], [])):
-            e["rep"] = 1
-        else:
-            e["rep"] = 0
-        told.setdefault(e["stockId"], []).append((at, w))
+        me = tells(e)
+        near = lambda pool: any(one_story(me, x) for x in pool.get(e["stockId"], []))
+        e["rep"] = 0 if e.get("quality", 0) >= 0.9 else 2 if near(read) else 1 if near(told) else 0
+        told.setdefault(e["stockId"], []).append(me)
     return candidates
 
 

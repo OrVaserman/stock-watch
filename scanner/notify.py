@@ -175,6 +175,12 @@ def _sums(ws):
     return [float(w[:-1]) * {"m": 1, "b": 1e3, "t": 1e6}[w[-1]] for w in ws if re.fullmatch(r"\d+(\.\d+)?[mbt]", w)]
 
 
+def other_sums(a, b):
+    """Do two headlines' words name sums of money, and none in common (give or take 15%)?"""
+    sa, sb = _sums(a), _sums(b)
+    return bool(sa and sb) and not any(abs(x - y) <= 0.15 * max(x, y) for x in sa for y in sb)
+
+
 def retold(title, other, names, weigh, general=False):
     """Do two headlines about one company tell the same event? At least three words in common, which carry most of
     what both say together, or of what the shorter one says. For general news only the first holds: a long headline
@@ -182,8 +188,8 @@ def retold(title, other, names, weigh, general=False):
     headlines of Dec 18 to 22 this found 16 repeats, all of them real (seven for one Karman contract), and took no
     new event for an old one."""
     a, b = gist(title, names), gist(other, names)
-    both, sa, sb = a & b, _sums(gist(title, names)), _sums(gist(other, names))
-    if len(both) < 3 or (sa and sb and not any(abs(x - y) <= 0.15 * max(x, y) for x in sa for y in sb)):
+    both = a & b
+    if len(both) < 3 or other_sums(a, b):
         return False
     total = lambda ws: sum(max(0.1, weigh(w)) for w in ws)
     return total(both) / total(a | b) >= RETOLD_ALL or (not general and total(both) / min(total(a), total(b)) >= RETOLD_PART)
