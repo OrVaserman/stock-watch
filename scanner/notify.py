@@ -346,7 +346,7 @@ def sharp_block(name, change, swing, today, how="", last=None, peers=(), index=N
     if top:
         seen.append(f"{SECTOR_HE.get(sector, 'מניות דומות')} אחרות: " + ", ".join(f"{_esc(n)} {_pct(c)}" for n, c in top))
     if index is not None:
-        seen.append(f"{INDEX_HE.get(market, 'המדד')}: {_pct(index)}")
+        seen.append(f"{_esc(INDEX_HE.get(market, 'המדד'))}: {_pct(index)}")
     view = sector_view(change, [c for _, c in peers], index)
     words = {"sector": "נראה כמו תנועה של כל הענף.", "market": "השוק כולו זז לאותו כיוון.",
              "alone": "הענף והשוק לא זזו איתה, אז כנראה מדובר בחברה עצמה."}.get(view, "")

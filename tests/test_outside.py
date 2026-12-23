@@ -129,7 +129,7 @@ fresh()
 wide(early)
 assert len(bolts()) == 1, sent
 b = bolts()[0]
-assert "AMD" in b and "לפני הפתיחה בניו יורק" in b and "-5.6%" in b and "NVIDIA" in b and "S&P 500" in b and "דליל" in b and "עוד לא נמצאה סיבה" in b, b
+assert "AMD" in b and "לפני הפתיחה בניו יורק" in b and "-5.6%" in b and "NVIDIA" in b and "S&amp;P 500" in b and "דליל" in b and "עוד לא נמצאה סיבה" in b, b
 assert "חריגה" not in b and "יום מסחר רגיל שלם" in b, b
 a = stock("amd")
 assert a["outside"]["k"] == "pre" and a["outside"]["pc"] == -5.6 and a["price"] == 100.0 and a["changePct"] == 0.0 and "intraday" not in a, a
@@ -282,4 +282,16 @@ for day in (24, 25, 28):
     scan.run(at_nine(day))
     assert "poli" in calls(day) and ("nvda" in calls(day)) == (day != 25), (day, calls(day))
 print("8 ok: a holiday in New York")
+
+# 9. The markets in one line of every summary.
+BENCH = {"^TA125.TA": {"2026-12-22": 100.0, "2026-12-23": 100.4}, "^GSPC": {"2026-12-21": 100.0, "2026-12-22": 99.7}}
+FUT = {"after": "2026-12-22", "pc": 0.12, "t": "2026-12-23T10:50:00Z"}
+one = scan.market_line(BENCH, FUT, datetime(2026, 12, 23, 11, 0, tzinfo=timezone.utc))[0].replace("\u200e", "")          # 13:00 in Israel
+assert one == "📊 ת״א-125 +0.4% היום | S&amp;P 500 -0.3% ביום המסחר האחרון | החוזים העתידיים על הנאסד״ק +0.1% מאז הנעילה בניו יורק", one
+nine_ = scan.market_line({k: {d: v for d, v in s.items() if d < "2026-12-23"} | {"2026-12-20": 100.0} for k, s in BENCH.items()}, FUT, datetime(2026, 12, 23, 7, 0, tzinfo=timezone.utc))[0]
+assert nine_.count("ביום המסחר האחרון") == 1 and "היום |" not in nine_ and "ת״א-125" in nine_ and "S&amp;P 500" in nine_, nine_       # said once for both
+assert "נאסד״ק" not in scan.market_line(BENCH, FUT, datetime(2026, 12, 23, 15, 0, tzinfo=timezone.utc))[0], "New York is open: the index speaks for itself"
+assert "נאסד״ק" not in scan.market_line(BENCH, dict(FUT, t="2026-12-23T04:00:00Z"), datetime(2026, 12, 23, 11, 0, tzinfo=timezone.utc))[0]    # hours old
+assert scan.market_line({}, {}, nine) == [] and scan.digest([], [], nine, ["📊 x"]).split("\n")[1] == "📊 x"
+print("9 ok: the markets in one line")
 print("ALL OK")

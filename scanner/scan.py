@@ -2636,8 +2636,26 @@ def day_change(series):
     return round((vals[-1] / vals[-2] - 1) * 100, 2) if len(vals) >= 2 else None
 
 
-def digest(stocks_out, events, now):
-    """The 9:00 / 13:00 / 17:00 / 22:00 summary: written by the model when it can, plain lines otherwise."""
+def market_line(bench, future, now):
+    """The markets in one line, for the summaries: each index on its latest session, and while New York is closed how
+    far the Nasdaq future has moved since."""
+    today, parts = now.astimezone(IL).date().isoformat(), []
+    for name, sym in (("ת״א-125", BENCH[".TA"]), ("S&P 500", BENCH[""])):
+        series = (bench or {}).get(sym) or {}
+        if day_change(series) is not None:
+            parts.append((max(series) == today, f"{esc(name)} {pct(day_change(series))}"))
+    fresh, last = [t for on, t in parts if on], [t for on, t in parts if not on]
+    out = ([" · ".join(fresh) + " היום"] if fresh else []) + ([" · ".join(last) + " ביום המסחר האחרון"] if last else [])
+    f = future or {}
+    if (outside.phase(now) != "day" and f.get("pc") is not None and f.get("after") == outside.last_session(now)
+            and now - parse_iso(f["t"]) < timedelta(hours=3)):
+        out.append(f"החוזים העתידיים על הנאסד״ק {pct(f['pc'])} מאז הנעילה בניו יורק")
+    return ["📊 " + " | ".join(out)] if out else []
+
+
+def digest(stocks_out, events, now, markets=()):
+    """The 9:00 / 13:00 / 17:00 / 22:00 summary: written by the model when it can, plain lines otherwise.
+    markets: market_line's."""
     # Everything found since the summary before this one. Until Dec 22 it was always the last five hours by the
     # time of publication, so the 09:00 summary knew nothing of what came between 22:00 and 04:00.
     hour = now.astimezone(IL).hour
@@ -2664,7 +2682,7 @@ def digest(stocks_out, events, now):
               "confidence": (s.get("forecast") or {}).get("confidence")} for s in stocks_out]
     got = ask_model(THESIS_MODELS, DIGEST_SYSTEM, json.dumps({"stocks": facts, "news": news[:15]}, ensure_ascii=False),
                     max_tokens=900) if llm_ready() else None
-    head = f"🗞 <b>סיכום מעקב מניות · {now.astimezone(IL):%H:%M}</b>"
+    head = "\n".join([f"🗞 <b>סיכום מעקב מניות · {now.astimezone(IL):%H:%M}</b>", *markets])
     if got and (got.get("lines") or got.get("top") or got.get("text")):
         out = [head]
         if got.get("top"):
@@ -4849,7 +4867,7 @@ def run(now=None):
         if len(alerts) > 10:     # the rest used to be dropped without a word, though each was marked as sent
             parts_msg.append(f"ועוד {len(alerts) - 10} התראות בסריקה הזאת, כולן באתר: {SITE_URL}")
         if hour_il in DIGEST_HOURS and state.get("lastDigest") != digest_key:
-            summary.append(digest(stocks_out, events, now))
+            summary.append(digest(stocks_out, events, now, market_line(bench, future, now)))
             if hour_il == DIGEST_HOURS[-1] and kpis:   # the evening digest carries the day's improvement report
                 report = safe(improvement_report, kpis, lessons, paper_sum, now, state.get("study"), state.get("research"))
                 if report:
