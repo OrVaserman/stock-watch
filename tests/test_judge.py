@@ -40,6 +40,7 @@ scan.extra_sources = lambda *a, **k: ([], [], {}, {})
 scan.reddit_posts = lambda terms: None
 scan.fetch_sentiment = lambda sym: None
 scan.ask_model = lambda *a, **k: None
+scan.RECORD_DAILY = 10          # the record has a share here, whatever it has at the moment
 scan.research.BARS, scan.research.ARCHIVE, scan.research.MODEL = tmp / "bars.json", tmp / "archive.json", tmp / "model.json"
 scan.research.HOURS, scan.research.fetch_hours = tmp / "hours.json", lambda ticker, first: []
 scan.fetch_outside = lambda ticker: []
@@ -151,7 +152,6 @@ told = [{"s": "nvda", "t": "Nvidia credit rating cut by S&P over controls", "d":
         {"s": "amd", "t": "AMD opens a plant", "d": 1, "w": 4, "at": iso(AT - timedelta(hours=80))}]
 items = [head(id="a", title="S&P Downgrades Nvidia to AA- - Reuters", source="Reuters"), head(id="b", title="Nvidia rating lowered by S&P"),
          head(id="c", title="China threatens countermeasures", stockId="macro"), head(id="d", title="Are chip stocks a buy?"), head(id="e", title="No answer for this one")]
-scan.EXAM = Path("/nonexistent/exam.json")
 asked = []
 
 
@@ -176,7 +176,7 @@ assert got["b"] == {"same": "", "of": items[0]["title"], "ofId": "a", "news": 1}
 assert got["d"] == {"same": "", "of": "", "ofId": "", "news": 0} and "e" not in got and scan.CALLS["judge"] == 1
 il = lambda h, m=0: datetime(2026, 12, 15, h, m, tzinfo=scan.IL)
 allowed = lambda t: next(n for n in range(99) if scan.CALLS.update(judge=n) or scan.second_look(items, told, {}, t) is None)
-assert allowed(il(0)) == scan.JUDGE_START == 8 and allowed(il(12)) == 18 and allowed(il(16, 30)) == 25 and allowed(il(23, 59)) == 39, [allowed(il(*h)) for h in ((0,), (12,), (16, 30), (23, 59))]
+assert allowed(il(0)) == scan.JUDGE_START == 8 and allowed(il(12)) == 13 and allowed(il(16, 30)) == 17 and allowed(il(23, 59)) == 24, [allowed(il(*h)) for h in ((0,), (12,), (16, 30), (23, 59))]
 scan.CALLS.clear()
 n = len(asked)
 scan.BUSY.add("m1")
@@ -312,50 +312,6 @@ scan.run(AT + timedelta(minutes=15))
 assert len(sent) == 1 and [[x["title"] for x in b["items"]] for b in state()["lookLater"]] == [[late]], (sent, state()["lookLater"])
 scan.LOOK_LIVE = False
 print("3b ok: it decides when it is switched on")
-
-# 3c. The exam: past headlines in their order, a few sheets a scan, outside the day's calls, and what it lets ring is what it is told next.
-fresh()
-sheets = [[{"id": f"e{n}{i}", "at": iso(AT - timedelta(days=5) + timedelta(hours=4 * n, minutes=5 * i)), "stockId": "nvda", "title": f"Story {n}{i} - Reuters", "source": "Reuters"} for i in range(3)] for n in range(8)]
-scan.EXAM = tmp / "exam.json"
-scan.EXAM.write_text(json.dumps(sheets), encoding="utf-8")
-asked.clear()
-tells.clear()
-tells.update({"Story 01": {"of": 0}, "Story 02": {"news": 0}, "Story 10": {"same": 1}})
-scan.ask_model = judge
-scan.CLOCK["start"] = None
-scan.BUDGET["used"] = 50
-scan.LLM.clear()
-scan.LLM.update(ok="2026-12-15T06:00:00+00:00", error="busy")
-
-
-def alive(*a, **k):                                    # an answer leaves its time and clears the error, as in ask_model
-    scan.LLM["ok"], scan.LLM["model"] = "2026-12-15T09:00:00+00:00", "m1"
-    scan.LLM.pop("error", None)
-    scan.BUDGET["used"] += 1
-    return judge(*a, **k)
-
-
-scan.ask_model = alive
-ex = scan.exam_step(None, AT, {"nvda": "Nvidia"})
-assert scan.LLM["ok"] == "2026-12-15T06:00:00+00:00" and scan.LLM["error"] == "busy" and "model" not in scan.LLM, (scan.LLM, "the exam is no sign of life from the reader")
-assert ex["i"] == scan.EXAM_A_SCAN == 3 and scan.BUDGET["used"] == 50 and scan.CALLS["exam"] == 3, (ex["i"], scan.BUDGET, scan.CALLS)
-assert ex["out"]["e00"] == ["", "", 1] and ex["out"]["e01"] == ["", "e00", 1] and ex["out"]["e02"] == ["", "", 0] and ex["out"]["e10"] == ["Story 00", "", 1], ex["out"]
-assert [t["t"] for t in ex["told"]] == ["Story 00", "Story 11", "Story 12", "Story 20", "Story 21", "Story 22"] and asked[1][2] == ["Story 00"], (ex["told"], asked[1])
-scan.ask_model = lambda *a, **k: None
-assert scan.exam_step(ex, AT, {})["i"] == 3, "no answer: the same sheet next time"
-scan.ask_model = judge
-scan.CLOCK["start"] = scan.time.monotonic() - scan.MODEL_SECONDS
-assert scan.exam_step(ex, AT, {})["i"] == 3, "no time left in this scan"
-scan.CLOCK["start"] = None
-NEWS[:] = []
-for k in range(4):
-    scan.run(AT + timedelta(minutes=5 * k))
-assert state()["exam"]["i"] == 8 and len(state()["exam"]["out"]) == 24 and state()["calls"]["exam"] == 8, (state()["exam"]["i"], state()["calls"])
-n = len(asked)
-scan.run(AT + timedelta(minutes=20))
-assert len(asked) == n, "one sitting"
-scan.EXAM = tmp / "none.json"
-print("3c ok: the exam")
 
 # 4. The day's budget: the second look has its own share, which the reader does not pay for.
 scan.BUDGET["used"] = 60

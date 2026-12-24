@@ -69,12 +69,14 @@ SEEN_KEEP = 8000          # headline ids remembered, so a headline is not taken 
 MAX_FORECASTS = 600
 DIGEST_HOURS = (9, 13, 17, 22)   # Israel time
 FORECAST_HOUR = 9         # Israel time: the day's recorded forecast is made at the first run after this hour
-MODEL_DAILY_CAP = 185     # answered calls a day, over all models. Each has a free allowance of its own, which is not
+MODEL_DAILY_CAP = 170     # answered calls a day, over all models. Each has a free allowance of its own, which is not
                           # published here: "modelUse" in the state counts what each one answered and refused, and
                           # "modelLimits" keeps the limit a refusal named
-JUDGE_DAILY = 40          # of them, for the second look at the headlines about to ring (second_look) ...
+JUDGE_DAILY = 25          # of them, for the second look at the headlines about to ring (second_look) ...
 JUDGE_START = 8           # ... what of these may be used straight after midnight ...
-RECORD_DAILY = 10         # ... and what of them may go to the same look at what the rules held back, for the record
+RECORD_DAILY = 0          # ... and what of them may go to the same look at what the rules held back, for the record. Of the 46
+                          # scans with an alert from Dec 22 to 23, 38 had their second look with these numbers; 43 would have
+                          # with 185, 40, 12 and 6, once it is known that the free allowance bears them
 MODEL_RESERVE = 40        # kept for the analyses, digests, post-mortems and the nightly review (37 on Dec 22, their
                           # busiest day): headline reading stops short of it, and it is paced through the day so
                           # evening news is read by the model too
@@ -1565,10 +1567,10 @@ def read_with_queue(new_events, waiting, stocks_by_id, now, feed_ids=(), known=N
     so a headline repeating a story already read waits behind the ones that tell something new.
     Until Dec 23 only headlines without a keyword from the lesser press waited. The leading press (quality 0.9 and up)
     and every keyword match that the reader did not get to in their own scan were stored on the keyword at once, and
-    since alerts are made of a scan's new headlines, nothing the reader found in them later could ring: Reuters had
-    the report on Anthropic's agents at 21:20 on Dec 22, and the owner heard of it at 11:15 the next day from a
-    smaller site. Now they wait as well, unless they repeat a story already read or ring on the keyword as it is,
-    for as long as there is a reader to wait for.
+    since alerts are made of a scan's new headlines, nothing the reader found in them later could ring: Reuters'
+    exclusive on China's rare earths was found at 11:20 on Dec 23, and the owner heard of it at 13:05, from another
+    outlet. Now they wait as well, unless they repeat a story already read or ring on the keyword as it is, for as
+    long as there is a reader to wait for.
     Returns (events to keep, headlines still waiting, counts): counts has read (read now), kept (of them, found
     relevant), lost (given up unread, a new story) and lostRep (given up unread, a repeat of a story)."""
     can_wait = llm_ready() and not LLM.get("exhausted") and not LLM.get("badKey")
@@ -1952,50 +1954,6 @@ def verdict(looks, eid, rang):
     if not v:
         return ""
     return "again" if v["same"] or v.get("ofId") in rang else "talk" if LOOK_TALK and not v["news"] else ""
-
-
-EXAM = Path(__file__).resolve().parent / "exam.json"
-EXAM_A_SCAN = 3
-
-
-def exam_step(exam, now, names):
-    """One sitting of the second look on 292 past headlines, those of Dec 10 to 23 that could have rung, which were
-    marked by hand by the event each reports. The marks are not here: its answers stay in the state ("exam") and are
-    compared with them by hand, to know what it would have silenced before it silences anything. The headlines come in
-    their order, a few scans' worth at a time, and what it lets ring is what it is told of next. A few calls a scan, at
-    its end, when there is time. They are not taken from the day's calls, and do not count as a sign of life from the
-    reader (reader_idle). Returns the exam's state."""
-    exam = dict(exam or {"i": 0, "told": [], "out": {}})
-    if not EXAM.exists():
-        return exam
-    sheets = json.loads(EXAM.read_text(encoding="utf-8"))
-    used, done = BUDGET["used"], 0
-    mine = {k: LLM.get(k) for k in ("ok", "model", "error")}
-    while exam["i"] < len(sheets) and done < EXAM_A_SCAN:
-        if OUTAGE["on"] or (CLOCK["start"] and time.monotonic() - CLOCK["start"] > MODEL_SECONDS / 2):
-            break
-        sheet = sheets[exam["i"]]
-        looks = look_at(sheet, exam["told"], names, parse_iso(sheet[0]["at"]))
-        if looks is None:
-            break
-        done, rang = done + 1, set()
-        for e in sheet:
-            v = looks.get(e["id"])
-            exam["out"][e["id"]] = [clip(v["same"], 60), v["ofId"], v["news"]] if v else []
-            if not verdict(looks, e["id"], rang):
-                rang.add(e["id"])
-                exam["told"] = (exam["told"] + [{"at": e["at"], "s": e["stockId"], "t": clip(bare_title(e["title"], e.get("source", "")), 140)}])[-60:]
-        exam["i"] += 1
-    BUDGET["used"] = used
-    for k, v in mine.items():
-        if v is None:
-            LLM.pop(k, None)
-        else:
-            LLM[k] = v
-    if done:
-        CALLS["exam"] = CALLS.get("exam", 0) + done
-        print(f"[info] exam of the second look: {exam['i']} of {len(sheets)}")
-    return exam
 
 
 SEARCH_TERMS_SYSTEM = """You help a news scanner not miss material news about one listed company.
@@ -4249,7 +4207,7 @@ def run(now=None):
     BUDGET["used"] = (state.get("modelCalls") or {}).get(today_il, 0)
     CALLS.clear()
     if (state.get("calls") or {}).get("day") == today_il:
-        CALLS.update({k: int(v) for k, v in state["calls"].items() if k in ("read", "backfill", "judge", "record", "exam")})
+        CALLS.update({k: int(v) for k, v in state["calls"].items() if k in ("read", "backfill", "judge", "record")})
     use_days = dict(state.get("modelUse") or {})
     USE.clear()
     USE.update({m: list(v) for m, v in (use_days.get(today_il) or {}).items()})
@@ -5134,7 +5092,6 @@ def run(now=None):
             break
         look_later.pop(0)
         judged += [look_row(batch["at"], e, e["live"], late.get(e["id"])) for e in batch["items"]]
-    exam = safe(exam_step, state.get("exam"), now, en_names) or state.get("exam")
     judged = judged[-JUDGED_KEEP:]
 
     if watch_changed:
@@ -5180,7 +5137,7 @@ def run(now=None):
     private = {"unexplained": unexplained[-60:], "learnedQueries": learned, "alerted": alerted,
                "lastDigest": state.get("lastDigest"), "seen": seen, "tgOffset": state.get("tgOffset", 0),
                "tgChat": TG["chat"],
-               "modelUse": {k: v for k, v in sorted(dict(use_days, **{today_il: USE}).items())[-14:]}, "modelLimits": dict(LIMITS), "judged": judged, "lookLater": look_later, "exam": exam,
+               "modelUse": {k: v for k, v in sorted(dict(use_days, **{today_il: USE}).items())[-14:]}, "modelLimits": dict(LIMITS), "judged": judged, "lookLater": look_later,
                "modelCalls": {today_il: BUDGET["used"]}, "calls": dict(CALLS, day=today_il), "llm": dict(LLM, day=today_il),
                "reactions": REACT, "scanN": scan_n, "bench": bench, "fund": fund,
                "newsPauseUntil": state.get("newsPauseUntil"), "sources": sources_state, "cik": state.get("cik"),
