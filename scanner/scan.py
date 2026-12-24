@@ -74,8 +74,10 @@ FORECAST_HOUR = 9         # Israel time: the day's recorded forecast is made at 
 MODEL_DAILY_CAP = 170     # answered calls a day, over all models. Each has a free allowance of its own, which is not
                           # published here: "modelUse" in the state counts what each one answered and refused, and
                           # "modelLimits" keeps the limit a refusal named
-JUDGE_DAILY = 25          # of them, for the second look at the headlines that would ring (second_look) ...
-JUDGE_START = 4           # ... and what of these may be used straight after midnight
+JUDGE_DAILY = 25          # of them, for the second look at the headlines about to ring (second_look) ...
+JUDGE_START = 8           # ... and what of these may be used straight after midnight. Of the 46 scans with an alert from Dec 22 to 23,
+                          # 38 had their second look with these numbers; 43 would have with 185, 40 and 12, once it is known that
+                          # the free allowance bears them
 MEND_DAILY = 3            # of the next line's calls, for correcting broken Hebrew words (mend)
 MODEL_RESERVE = 40        # kept for the analyses, digests, post-mortems and the nightly review (37 on Dec 22, their
                           # busiest day): headline reading stops short of it, and it is paced through the day so
@@ -108,7 +110,7 @@ READ_CAP = MODEL_DAILY_CAP - JUDGE_DAILY - MODEL_RESERVE - BACKFILL_DAILY      #
 def read_cap():
     """The reader's calls for today: its full share, less whatever the other callers have taken beyond theirs,
     so that the pace still ends at midnight under the day's ceiling instead of running into it in the evening."""
-    others = max(0, BUDGET["used"] - CALLS.get("read", 0) - CALLS.get("backfill", 0) - CALLS.get("judge", 0))
+    others = max(0, BUDGET["used"] - CALLS.get("read", 0) - CALLS.get("backfill", 0) - CALLS.get("judge", 0))     # "record" is part of "judge"
     return max(0, min(READ_CAP, MODEL_DAILY_CAP - JUDGE_DAILY - CALLS_KEPT - BACKFILL_DAILY - others))
 
 
@@ -1616,7 +1618,7 @@ def read_with_queue(new_events, waiting, stocks_by_id, now, feed_ids=(), known=N
 def reader_idle(now=None, minutes=READ_IDLE_MIN):
     """Has the model answered nothing for so many minutes?"""
     try:
-        last = datetime.fromisoformat(LLM["ok"])
+        last = datetime.fromisoformat(LLM.get("readAt") or LLM["ok"])       # the reader's own last answer, not a summary's or the second look's
     except (KeyError, TypeError, ValueError):
         return True
     return (now or datetime.now(timezone.utc)) - last >= timedelta(minutes=minutes)
@@ -1831,6 +1833,8 @@ def refine_with_model(candidates, stocks_by_id, granted=None, waits=None, ripe=N
         got = ask_model(CLASSIFY_MODELS, CLASSIFY_SYSTEM, json.dumps(payload, ensure_ascii=False), max_tokens=8000)
         if not got:
             break   # model unavailable: the remaining headlines keep their keyword classification
+        if granted is None and LLM.get("ok"):
+            LLM["readAt"] = LLM["ok"]
         CALLS[who] = CALLS.get(who, 0) + 1
         for item in got.get("items", []):
             try:
@@ -1897,31 +1901,37 @@ For every item give three answers:
 Examples. Told "Acme's credit rating cut by S&P over controls": "S&P downgrades Acme to A" is the same; "Acme sinks 4% as rating is cut" is the same; "Moody's also cuts Acme" is another event. Told "Acme in talks for a $2 billion loan": "Acme seeks $2B" is the same; "Acme secures $2 billion loan" is another event.
 Return only JSON: {"items":[{"i":0,"same":0,"of":-1,"news":1}]}, one entry for every item."""
 JUDGE_TOLD, JUDGE_ITEMS, JUDGED_KEEP = 40, 12, 250
-LOOK_LIVE = False         # does its answer decide what rings? Not before the exam (exam_step) shows what it would silence
+LOOK_LIVE = False         # does its answer decide what rings? Not before a second sitting of the exam (exam_step)
+RECORD_DAILY = 0 if LOOK_LIVE else JUDGE_DAILY       # calls for the same look at what did not wait for the answer, for the record
 LOOK_WAIT_HOURS = 12      # how long headlines may wait for a scan that has time for a second look at them
 
 
 def look_row(at, e, live, v):
     """A line of the record: a headline, what was done with it, and what the second look said."""
     return {"at": at, "id": e["id"], "s": e["stockId"], "t": clip(e["title"], 120), "w": e.get("weight"), "live": live,
-            **({k: clip(v[k], 100) if isinstance(v[k], str) else v[k] for k in ("same", "of", "news")} if v else {"none": 1})}
+            **({k: clip(v[k], 100) if isinstance(v[k], str) else v[k] for k in ("same", "of", "news", "sure") if k in v} if v else {"none": 1})}
 
 
-def second_look(items, told_log, names, now):
+def second_look(items, told_log, names, now, record=False):
     """What the model makes of the headlines that may ring, given every alert of the last three days, on any company:
     {id: {"same": the alert it repeats, "of": the headline of this scan it repeats, "news": 0 or 1}}, or None without
     an answer. The reader marks repeats too ("again"), as one of twelve questions on sixteen headlines, and only against
     the same company's alerts: on Dec 22 it let "S&P Downgrades Nvidia" ring a quarter of an hour after "Nvidia
     credit rating cut by S&P". Words alone do no better: on the 292 headlines of Dec 10 to 23 marked by hand, whatever
-    quieted half of the repeats also quieted China's answer to the chip law."""
+    quieted half of the repeats also quieted China's answer to the chip law.
+    record: these did not wait for the answer, or the rules held them back; it changes nothing about them."""
     if not items or CALLS.get("judge", 0) >= JUDGE_START + int((JUDGE_DAILY - JUDGE_START) * day_share(now)):
         return None                     # paced like the reader's, so that the evening in New York still has some
-    if OUTAGE["on"] or (CLOCK["start"] and time.monotonic() - CLOCK["start"] > MODEL_SECONDS / 2):
-        return None                     # a slow hour: the prices and the state do not wait for a record. One model that
-                                        # is busy does not count: on its first day that skipped the first headline to look at
+    if record and CALLS.get("record", 0) >= RECORD_DAILY:
+        return None
+    if OUTAGE["on"] or (CLOCK["start"] and time.monotonic() - CLOCK["start"] > MODEL_SECONDS * (0.5 if record else 0.75)):
+        return None                     # a slow hour: the message does not wait for it, and the state not for a record. One model
+                                        # that is busy does not count: on its first day that skipped the first headline to look at
     out = look_at(items, told_log, names, now)
     if out is not None:
         CALLS["judge"] = CALLS.get("judge", 0) + 1
+        if record:
+            CALLS["record"] = CALLS.get("record", 0) + 1
     return out
 
 
@@ -1949,28 +1959,44 @@ def look_at(items, told_log, names, now):
     return out
 
 
+def borne(looks, items, stocks_by_id, weigh, told_log):
+    """Mark on each answer of the second look whether it is borne out ("sure"): by the headlines' own words, and by the
+    reader, who found the alert it names at least as weighty. Only then it silences. The House's vote on the chip law was
+    called a repeat of "bills up for House vote", in nearly the same words; the reader gave the one 4 and the other 1."""
+    weight = {t["t"]: t.get("w", 1) for t in told_log or []}
+    of = {e["id"]: e.get("weight", 1) for e in items}
+    for e in items:
+        v = (looks or {}).get(e["id"])
+        if v:
+            told = v["same"] or v["of"]
+            v["sure"] = int(bool(told) and (weight.get(told, 1) if v["same"] else of.get(v["ofId"], 1)) >= e.get("weight", 1)
+                            and notify.borne_out(bare_title(e["title"], e.get("source", "")), told, own_words(stocks_by_id.get(e["stockId"])), weigh))
+    return looks
+
+
 def verdict(looks, eid, rang):
-    """Whether a headline rings after the second look: "" when it does, "again" when the event was told already or by
-    a headline of this scan that rings, "talk" when nothing happened in it. Without an answer about it, it rings."""
+    """Whether a headline rings after the second look: "" when it does, "again" when the event was told already or by a
+    headline of this scan that rings, and the words bear it out. That nothing happened in a headline ("news": 0) does not
+    silence it: in the exam that was said of the consumer price index and of Lutnick's hearing in the Senate too."""
     v = (looks or {}).get(eid)
-    if not v:
-        return ""
-    return "again" if v["same"] or v.get("ofId") in rang else "" if v["news"] else "talk"
+    return "again" if v and v.get("sure") and (v["same"] or v.get("ofId") in rang) else ""
 
 
 EXAM = Path(__file__).resolve().parent / "exam.json"
-EXAM_A_SCAN = 3
+EXAM_A_SCAN, EXAM_V = 3, 2
+EXAM_FROM = "2026-12-25T08:05:00Z"      # New York is closed that day, and the free allowances are new since 10:00 in Israel
 
 
-def exam_step(exam, now, names):
-    """One sitting of the second look on 292 past headlines, those of Dec 10 to 23 that could have rung, which were
-    marked by hand by the event each reports. The marks are not here: its answers stay in the state ("exam") and are
-    compared with them by hand, to know what it would have silenced before it silences anything. The headlines come in
-    their order, a few scans' worth at a time, and what it lets ring is what it is told of next. A few calls a scan, at
-    its end, when there is time. They are not taken from the day's calls, and do not count as a sign of life from the
-    reader (reader_idle). Returns the exam's state."""
-    exam = dict(exam or {"i": 0, "told": [], "out": {}})
-    if not EXAM.exists():
+def exam_step(exam, now, names, stocks_by_id=None, weigh=None):
+    """A sitting of the second look on 292 past headlines, those of Dec 10 to 23 that could have rung, which were marked
+    by hand by the event each reports. The marks are not here: its answers stay in the state ("exam") and are compared
+    with them by hand, to know what it would have silenced before it silences anything. The headlines come in their
+    order, a few scans' worth at a time, and what rings is what it is told of next: in the first sitting (Dec 24) what
+    the model alone let ring, in this second one what the rule that failed it was replaced by does (borne, verdict).
+    A few calls a scan, at its end, when there is time. They are not taken from the day's calls, and do not count as a
+    sign of life from the reader (reader_idle). Returns the exam's state."""
+    exam = dict(exam) if (exam or {}).get("v") == EXAM_V else {"v": EXAM_V, "i": 0, "told": [], "out": {}}
+    if not EXAM.exists() or iso(now) < EXAM_FROM:
         return exam
     sheets = json.loads(EXAM.read_text(encoding="utf-8"))
     used, done = BUDGET["used"], 0
@@ -1983,12 +2009,13 @@ def exam_step(exam, now, names):
         if looks is None:
             break
         done, rang = done + 1, set()
+        borne(looks, sheet, stocks_by_id or {}, weigh or notify.term_weights(x["title"] for sh in sheets for x in sh), exam["told"])
         for e in sheet:
             v = looks.get(e["id"])
-            exam["out"][e["id"]] = [clip(v["same"], 60), v["ofId"], v["news"]] if v else []
+            exam["out"][e["id"]] = [clip(v["same"], 60), v["ofId"], v["news"], v["sure"]] if v else []
             if not verdict(looks, e["id"], rang):
                 rang.add(e["id"])
-                exam["told"] = (exam["told"] + [{"at": e["at"], "s": e["stockId"], "t": clip(bare_title(e["title"], e.get("source", "")), 140)}])[-60:]
+                exam["told"] = (exam["told"] + [{"at": e["at"], "s": e["stockId"], "w": e.get("weight", 1), "t": clip(bare_title(e["title"], e.get("source", "")), 140)}])[-60:]
         exam["i"] += 1
     BUDGET["used"] = used
     for k, v in mine.items():
@@ -2934,7 +2961,7 @@ def digest(stocks_out, events, now, markets=()):
             out += [f"• <b>{esc(r.get('stock', ''))}</b>: {esc(clip(clean_he(r['text']), 240))}" for r in rows]
         elif got.get("text"):
             out.append(esc(clip(clean_he(got["text"]), 2500)))
-        return "\n".join(out + again_line(since, stocks_out))
+        return "\n".join(out + held_lines(since, stocks_out) + again_line(since, stocks_out))
     out = [head]
     any_today = any(is_today(s) for s in stocks_out if "changePct" in s)
     if not any_today and now.astimezone(IL).weekday() < 5:       # said once, instead of on every line
@@ -2957,14 +2984,27 @@ def digest(stocks_out, events, now, markets=()):
                       else " · לפי המחיר בניו יורק" if fc.get("basis") == "newyork"
                       else " · לפי המסחר מחוץ לשעות" if fc.get("basis") == "outside" else ""))
     out.append(f"\n<i>{len(since)} כותרות חדשות ב-{hours} השעות האחרונות</i>")
-    return "\n".join(out + again_line(since, stocks_out))
+    return "\n".join(out + held_lines(since, stocks_out) + again_line(since, stocks_out))
+
+
+def held_lines(since, stocks_out):
+    """The headlines the second look kept from ringing, by name: should it ever hold back something that mattered,
+    the owner sees it in the next summary."""
+    names, stories, out = dict({s["id"]: s["name"] for s in stocks_out}, macro="מאקרו"), set(), []
+    for e in sorted((e for e in since if e.get("look")), key=lambda e: (-e.get("weight", 1), -e.get("quality", 0))):
+        if (e["stockId"], e.get("story")) in stories:
+            continue
+        stories.add((e["stockId"], e.get("story")))
+        out.append(f"• {esc(names.get(e['stockId'], e['stockId']))}: {esc(clip(e.get('titleHe') or e['title'], 110))}")
+    more = [f"• ועוד {len(out) - 5}, באתר"] if len(out) > 5 else []
+    return ["", "🔕 <b>נמצאו ולא נשלחו כהתראה</b>, כי הן חוזרות על מה שכבר נשלח:", *out[:5], *more] if out else []
 
 
 def again_line(since, stocks_out):
     """The important headlines that got no alert because they repeat one already sent: counted, not hidden."""
     names = dict({s["id"]: s["name"] for s in stocks_out}, macro="מאקרו")
     n = {}
-    for story in {(e["stockId"], e.get("story") or e["id"]) for e in since if e.get("noAlert") == "again"}:
+    for story in {(e["stockId"], e.get("story") or e["id"]) for e in since if e.get("noAlert") == "again" and not e.get("look")}:
         n[story[0]] = n.get(story[0], 0) + 1
     if not n:
         return []
@@ -4309,7 +4349,7 @@ def run(now=None):
     CALLS.clear()
     MENDED.clear()
     if (state.get("calls") or {}).get("day") == today_il:
-        CALLS.update({k: int(v) for k, v in state["calls"].items() if k in ("read", "backfill", "judge", "exam", "mend")})
+        CALLS.update({k: int(v) for k, v in state["calls"].items() if k in ("read", "backfill", "judge", "record", "exam", "mend")})
     use_days = dict(state.get("modelUse") or {})
     USE.clear()
     USE.update({m: list(v) for m, v in (use_days.get(today_il) or {}).items()})
@@ -5068,23 +5108,28 @@ def run(now=None):
         notify.remember(spoken, e, iso(now))
         ready.append((story, group))
     # The second look: the model, given every alert of the last three days on any company, says which of these tell
-    # something the owner has already got, or nothing that happened. Without its answer they ring.
+    # something the owner has already got. Without its answer, or when the words do not bear it out, they ring.
     judged, before = list(state.get("judged") or []), list(told_log)
     ready.sort(key=lambda g: (-g[1][0].get("weight", 1), g[1][0]["stockId"] == "macro", -g[1][0].get("quality", 0)))
     en_names = {s["id"]: s.get("nameEn") or s["name"] for s in watch["stocks"]}
-    looks = safe(second_look, [g[0] for _, g in ready], before, en_names, now) if LOOK_LIVE and ready and not first_run else None
+    # every report is looked at, the best of each story first: the stories are put together loosely, and what is said of one
+    # report must not silence another that tells something else
+    reports = [x for _, _, x in sorted(((n, k, x) for k, (_, g) in enumerate(ready) for n, x in enumerate(g)), key=lambda r: r[:2])][:JUDGE_ITEMS]
+    looks = safe(second_look, reports, before, en_names, now) if LOOK_LIVE and ready and not first_run else None
+    borne(looks, reports, stocks_by_id, weigh, before)
     rang = set()
     for story, group in ready:
-        e = group[0]
-        silent = verdict(looks, e["id"], rang)
-        if looks is not None:
-            judged.append(look_row(iso(now), e, silent or "rang", looks.get(e["id"])))
-        if silent:
-            for x in group:
-                x["noAlert"] = silent
-            if silent == "again":        # talk does not close its story: a report of something that happened may still ring
-                told.append(story)
+        for x in group:
+            silent = verdict(looks, x["id"], rang)
+            if silent:                   # its story stays open: a later report in it is looked at on its own, and may be the next step
+                x["noAlert"], x["look"] = silent, 1
+                judged.append(look_row(iso(now), x, silent, looks.get(x["id"])))
+        group = [x for x in group if not x.get("look")]
+        if not group:
             continue
+        e = group[0]
+        if looks is not None:
+            judged.append(look_row(iso(now), e, "rang", looks.get(e["id"])))
         rang.add(e["id"])
         others = {x["source"] for x in events if x.get("story") == story and x["source"] != e["source"]}
         told.append(story)
@@ -5193,12 +5238,13 @@ def run(now=None):
                                                      for e in asked[:JUDGE_ITEMS]]})
     while look_later:
         batch = look_later[0]
-        late = safe(second_look, batch["items"], [t for t in told_log if t["at"] < batch["at"]], en_names, now)
+        late = safe(lambda: second_look(batch["items"], [t for t in told_log if t["at"] < batch["at"]], en_names, now, record=True))
         if late is None:
             break
         look_later.pop(0)
+        borne(late, batch["items"], stocks_by_id, weigh or notify.term_weights(x["title"] for x in events), told_log)
         judged += [look_row(batch["at"], e, e["live"], late.get(e["id"])) for e in batch["items"]]
-    exam = safe(exam_step, state.get("exam"), now, en_names) or state.get("exam")
+    exam = safe(exam_step, state.get("exam"), now, en_names, stocks_by_id, weigh or notify.term_weights(x["title"] for x in events)) or state.get("exam")
     judged = judged[-JUDGED_KEEP:]
     if not MEND_LIVE:                      # the messages are out: what would it correct, and how?
         safe(mend, events, analysis, set(), state, now)
