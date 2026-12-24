@@ -46,6 +46,11 @@ def calendar(y):
     return frozenset(closed), frozenset(short)
 
 
+def close_hour(d):
+    """The hour, on New York's own clock, at which its regular session ends on a date: 16, and 13 on a short day."""
+    return 13 if d in calendar(d.year)[1] else 16
+
+
 def phase(t):
     """Which part of New York's day it is: "pre", "day", "post", or "" when nothing trades."""
     z = t.astimezone(NY)
