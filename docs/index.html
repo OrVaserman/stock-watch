@@ -1166,8 +1166,9 @@ function renderHead(){var act=active();$("sStocks").textContent=S.loaded?act.len
   var kL=(S.kpi||[]).length?S.kpi[S.kpi.length-1]:null,r=kL&&kL.n?{n:kL.n,p:kL.hit}:rate(resolved());/* the same figure as the learning tab: every checked forecast, not only the news-based ones */$("sAcc").textContent=r.n?r.p+"%":"–";$("sAccLbl").textContent=r.n?"דיוק ב-"+r.n+" תחזיות שנבדקו":"דיוק התחזיות, עוד לא נבדקו";
   var lim=Date.now()-864e5;$("sImp").textContent=S.loaded?S.updates.filter(function(u){var d=dt(u.at);return u.important&&d&&d>lim&&liveUpdate(u)}).length:"–";
   var mv=clear($("movers")),T=act.filter(function(s){return isNum(px(s).chg)});mv.hidden=T.length<2;
+  var on=T.filter(function(s){return sess(s)==="היום"});if(on.length>1)T=on;/* from the opening in Tel Aviv until New York opens, "today" is only the stocks here */
   if(T.length>=2){T.sort(function(a,b){return px(b).chg-px(a).chg});var up=T.filter(function(s){return px(s).chg>0}).length,dn=T.filter(function(s){return px(s).chg<0}).length;
-    mv.appendChild(el("span","mute",(T.some(function(s){return sess(s)==="היום"})?"היום":"ביום המסחר האחרון")+": "+up+" עולות, "+dn+" יורדות"));
+    mv.appendChild(el("span","mute",(on.length>1?"היום":"ביום המסחר האחרון")+": "+(up===1?"אחת עולה":up+" עולות")+", "+(dn===1?"אחת יורדת":dn+" יורדות")));
     [T[0],T[T.length-1]].forEach(function(s,i){var c=px(s).chg;if((i===0&&c<=0)||(i===1&&c>=0))return;var b=el("button",c>0?"up":"down");b.type="button";add(b,el("span",null,s.name),el("span","num",fmtPct(c)));
       b.addEventListener("click",function(){openStock(s.id)});mv.appendChild(b)})}
   if(!S.loaded)return;var lr=S.meta&&S.meta.lastRun,d=lr&&dt(lr);
