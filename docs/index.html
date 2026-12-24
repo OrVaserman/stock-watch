@@ -659,7 +659,12 @@ function paintPrice(s,r){clear(r);var v=px(s);
     var mv=moves(s,false);if(mv)r.appendChild(mv)}
   else r.appendChild(el("span","pill warn",STATUS[s.status]||"אין מחיר עדיין"))}
 function renderToday(){var p=clear($("todayPanel")),lim=Date.now()-864e5;
-  var L=stories(S.updates.filter(function(u){var d=dt(u.at);return liveUpdate(u)&&d&&d>lim&&(u.important||(u.weight||1)>=3)})).slice(0,4);
+  /* what rang first, then by weight, by how many outlets tell it, and only then by time; a company gets a second line only when others have none */
+  var L=stories(S.updates.filter(function(u){var d=dt(u.at);return liveUpdate(u)&&d&&d>lim&&(u.important||(u.weight||1)>=3)}));
+  L.forEach(function(g){g.rang=g.all.some(function(u){return u.important&&!u.noAlert})?1:0;g.w=Math.max.apply(null,g.all.map(function(u){return u.weight||1}))});
+  L.sort(function(a,b){return b.rang-a.rang||b.w-a.w||b.all.length-a.all.length||dt(b.main.at)-dt(a.main.at)});
+  var had={},first=[],rest=[];L.forEach(function(g){var k=g.main.stockId;(had[k]?rest:first).push(g);had[k]=1});
+  L=first.concat(rest).slice(0,4);
   p.hidden=!L.length||!!S.q||S.cat!=="all";if(p.hidden)return;
   var h=el("h3",null,"מה חשוב היום");p.appendChild(h);
   L.forEach(function(g){var u=g.main,d=dirOf(u.impact),b=el("button","trow");b.type="button";
