@@ -176,7 +176,7 @@ assert got["b"] == {"same": "", "of": items[0]["title"], "ofId": "a", "news": 1}
 assert got["d"] == {"same": "", "of": "", "ofId": "", "news": 0} and "e" not in got and scan.CALLS["judge"] == 1
 il = lambda h, m=0: datetime(2026, 12, 15, h, m, tzinfo=scan.IL)
 allowed = lambda t: next(n for n in range(99) if scan.CALLS.update(judge=n) or scan.second_look(items, told, {}, t) is None)
-assert allowed(il(0)) == scan.JUDGE_START == 4 and allowed(il(12)) == 10 and allowed(il(16, 30)) == 15 and allowed(il(23, 59)) == 24, [allowed(il(h)) for h in (0, 12, 16, 23)]
+assert allowed(il(0)) == scan.JUDGE_START == 8 and allowed(il(12)) == 18 and allowed(il(16, 30)) == 25 and allowed(il(23, 59)) == 39, [allowed(il(*h)) for h in ((0,), (12,), (16, 30), (23, 59))]
 scan.CALLS.clear()
 n = len(asked)
 scan.BUSY.add("m1")
@@ -187,8 +187,18 @@ scan.OUTAGE["on"] = True
 assert scan.second_look(items, told, {}, AT) is None
 scan.OUTAGE["on"] = False
 scan.CLOCK["start"] = scan.time.monotonic() - scan.MODEL_SECONDS * 0.6
-assert scan.second_look(items, told, {}, AT) is None and len(asked) == n + 1, "a slow hour: nobody waits for a record"
+assert scan.second_look(items, told, {}, AT, record=True) is None and len(asked) == n + 1, "a slow hour: nobody waits for a record"
+answer({"items": [{"i": 0, "same": 0, "of": -1, "news": 1}]})
+assert scan.second_look(items, told, {}, AT) and len(asked) == n + 2, "what is about to ring is still asked about ..."
+scan.CLOCK["start"] = scan.time.monotonic() - scan.MODEL_SECONDS * 0.8
+assert scan.second_look(items, told, {}, AT) is None and len(asked) == n + 2, "... until the scan has no time left"
 scan.CLOCK["start"] = 0
+scan.CALLS.clear()
+scan.CALLS["record"] = scan.CALLS["judge"] = scan.RECORD_DAILY
+late_day = datetime(2026, 12, 15, 21, 0, tzinfo=scan.IL)
+assert scan.second_look(items, told, {}, late_day, record=True) is None and scan.second_look(items, told, {}, late_day), "the record has a small share of its own"
+assert scan.CALLS["judge"] == scan.RECORD_DAILY + 1 and scan.CALLS["record"] == scan.RECORD_DAILY
+scan.CALLS.clear()
 answer(None)
 assert scan.second_look(items, told, {}, AT) is None and "judge" not in scan.CALLS and scan.second_look([], told, {}, AT) is None
 v = lambda same="", of="", news=1: {"same": same, "of": "", "ofId": of, "news": news}
@@ -196,13 +206,17 @@ assert scan.verdict(None, "a", set()) == "" and scan.verdict({}, "a", set()) == 
 assert scan.verdict({"a": v()}, "a", set()) == "" and scan.verdict({"a": v(news=0)}, "a", set()) == "talk"
 assert scan.verdict({"a": v("House passes bill")}, "a", set()) == "again" and scan.verdict({"a": v("House passes bill", news=0)}, "a", set()) == "again"
 assert scan.verdict({"b": v(of="a")}, "b", {"a"}) == "again" and scan.verdict({"b": v(of="a")}, "b", set()) == "", "the one it repeats did not ring"
+scan.LOOK_TALK = False
+assert scan.verdict({"a": v(news=0)}, "a", set()) == "" and scan.verdict({"a": v("House passes bill", news=0)}, "a", set()) == "again"
+scan.LOOK_TALK = True
 print("2 ok: the question and the answer")
 
 # 3. Through a scan: the answer is written down beside what was done, after the message went out, and changes nothing.
 fresh()
 asked.clear()
 real_look, order = scan.second_look, []
-scan.second_look = lambda items, log, names, now: order.append((len(sent), [e["title"] for e in items], [t["t"] for t in log], names["nvda"])) or real_look(items, log, names, now)
+scan.second_look = lambda items, log, names, now, **k: order.append((len(sent), [e["title"] for e in items], [t["t"] for t in log], names["nvda"])) or real_look(items, log, names, now, **k)
+scan.LOOK_LIVE = False                                 # switched off it only keeps a record
 answer({"items": [{"i": 0, "same": 0, "of": -1, "news": 1}]})
 first = "NVIDIA wins contract worth $2 billion with US agency"
 NEWS[:] = [story("nvda", first, AT - timedelta(minutes=30))]
@@ -271,6 +285,10 @@ rows = {r["t"]: r for r in state()["judged"]}
 assert [rows[t]["live"] for t in (nvda2, amd9, ktos7)] == ["rang", "talk", "rang"] and state()["lookLater"] == [] and state()["calls"]["judge"] == 1, rows
 shown = {e["title"]: e.get("noAlert") for e in json.loads(scan.DATA.read_text(encoding="utf-8"))["updates"]}
 assert shown[amd9] == "talk" and shown[nvda2] is None, shown
+events_ = json.loads(scan.DATA.read_text(encoding="utf-8"))["updates"]
+said = "\n".join(scan.held_lines(events_, json.loads(scan.DATA.read_text(encoding="utf-8"))["stocks"]))
+assert "נמצאו ולא נשלחו" in said and amd9 in said and nvda2 not in said and said.count("•") == 1, said
+assert scan.again_line(events_, []) == [], "named, so not counted among the repeats as well"
 clear()
 other, again_ = "AMD wins contract worth $4 billion with cloud provider", "US agency picks NVIDIA in contract worth billions"
 tells.update({other: {"same": 1}, again_: {"same": 2, "news": 0}})
