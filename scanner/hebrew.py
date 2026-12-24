@@ -23,6 +23,7 @@ WORD = re.compile(r"[א-ת](?:[א-ת'\"״׳]*[א-ת])?")
 # a letter that is neither Hebrew nor Latin: Greek, Cyrillic, Armenian, Arabic, Indian, Thai, Georgian, Korean, Chinese
 ALIEN = re.compile(r"[\u0370-\u058f\u0600-\u1cff\u3040-\u9fff\uac00-\ud7af]")
 SAME = re.compile(r"\d+(?:[.,]\d+)*|[A-Za-z][A-Za-z0-9.&'-]*")
+GLUED = re.compile(r"(?<=[א-ת])[A-Za-z]{1,2}(?![A-Za-z0-9])")          # "טראמp": part of the slip, not an English word
 
 
 @lru_cache(maxsize=1)
@@ -62,7 +63,7 @@ def kept_to_it(old, new):
     than before, and no other word changed beyond its form ("המסחרי" may become "המסחרית" beside a corrected noun)?"""
     if not new or not WORD.search(new) or ALIEN.search(new):
         return False
-    if sorted(SAME.findall(ALIEN.sub(" ", old))) != sorted(SAME.findall(new)):
+    if sorted(SAME.findall(ALIEN.sub(" ", GLUED.sub("", old)))) != sorted(SAME.findall(new)):
         return False
     was, now = broken(old), broken(new)
     a, b = (t.replace("״", '"').replace("׳", "'").split() for t in (old, new))        # other quote marks are no change
@@ -70,7 +71,7 @@ def kept_to_it(old, new):
     for op, i1, i2, j1, j2 in SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
         if op != "equal":
             changed += max(i2 - i1, j2 - j1)
-            sound = [w for w in a[i1:i2] if w.strip(".,:;!?()\"'") not in bad and not any(x in w for x in was)]
+            sound = [w for w in a[i1:i2] if len(w) > 1 and w.strip(".,:;!?()\"'") not in bad and not any(x in w for x in was)]
             if any(not any(_alike(w, x) for x in b[j1:j2]) for w in sound):
                 return False
     return len(now) < len(was) and changed <= 2 * len(was) + 1
