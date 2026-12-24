@@ -17,6 +17,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+import outside
+
 ROOT = Path(__file__).resolve().parent.parent
 BARS = ROOT / "docs" / "bars.json"          # kept on the "research" branch, not in the site's data
 ARCHIVE = ROOT / "docs" / "archive.json"
@@ -119,8 +121,8 @@ def fetch_hours(ticker, first):
 
 
 def outside_rows(bars):
-    """Hourly bars of a New York stock as {date: [last regular price, [the evening's last price in each hour from
-    16:00 to 19:00], [the morning's in each hour from 04:00 to 09:00, the last one up to the open]]}. Where the feed
+    """Hourly bars of a New York stock as {date: [last regular price, [the evening's last price in each of the four
+    hours after the close], [the morning's in each hour from 04:00 to 09:00, the last one up to the open]]}. Where the feed
     has the overnight session too (NYSE Arca trades from 21:00 to 04:00), a fourth list holds that date's prices in
     the hours 0, 1, 2, 3, 20, 21, 22 and 23."""
     out, ny = {}, MARKET_CLOSE["us"][0]
@@ -136,11 +138,12 @@ def outside_rows(bars):
                 row.append([None] * 8)
             row[3][z.hour if z.hour < 4 else z.hour - 16] = round(p, 4)
             continue
-        if 570 <= m < 960:
+        early = 3 if z.date() in outside.calendar(z.year)[1] else 0      # hours: a short day ends at 13:00, its evening at 17:00
+        if 570 <= m < 960 - 60 * early:
             row[0] = round(p, 4)
-        elif m >= 960:
-            row[1][z.hour - 16] = round(p, 4)
-        else:
+        elif 960 - 60 * early <= m < 1200 - 60 * early:
+            row[1][z.hour - 16 + early] = round(p, 4)
+        elif m < 570:
             row[2][z.hour - 4] = round(p, 4)
     return out
 
