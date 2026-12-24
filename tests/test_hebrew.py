@@ -29,6 +29,10 @@ assert not hebrew.kept_to_it(was, was) and not hebrew.kept_to_it(was, "") and no
 assert not hebrew.kept_to_it("מניית AMD בסקטרו השבבים", "מניית Nvidia בסקטור השבבים"), "an English name changed"
 assert hebrew.kept_to_it("השפעה על סנטימנט המשקיעים בסקטอร์.", "השפעה על סנטימנט המשקיעים בסקטור.")
 assert hebrew.kept_to_it("מאריכות את הפפסת מלחמת הסחר בזמן", "מאריכות את ההפוגה במלחמת הסחר בזמן")
+# two the model corrected well on its first day and that were turned down
+assert hebrew.kept_to_it("רישוי השבבים של ממשל טראמp.", "רישוי השבבים של ממשל טראמפ.")
+assert hebrew.kept_to_it("מומנטום ע 인수 וצמיחה חזקה במוצרי הליבה כמו Claude Opus", "מומנטום חזק וצמיחה חזקה במוצרי הליבה כמו Claude Opus")
+assert not hebrew.kept_to_it("ב-AMD ובסקטרו", "ב-AMDX ובסקטור") and not hebrew.kept_to_it("ממשל טראמp ו-AMD", "ממשל טראמפ")
 assert not hebrew.kept_to_it("מניית השבקים עולה בחדות", "מניית השבבים יורדת בחדות"), "a sound word was exchanged for another"
 assert not hebrew.kept_to_it("עלייה בסקטרו השבבים", "ירידה בסקטור השבבים")
 assert hebrew.kept_to_it('מנכ"ל רפאל, ארה"ב, נאט"ו ודו"ח על השבקים', "מנכ״ל רפאל, ארה״ב, נאט״ו ודו״ח על השבבים"), "quote marks do not count"
