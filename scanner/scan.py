@@ -64,6 +64,7 @@ BIG_MOVE_PCT = 4.0        # a day's move this large, in the news's direction, ha
 MAX_EVENTS = 900          # ceiling on the news items kept in memory (see retain_events)
 KEEP_NEWEST = 40          # per stock: its newest items stay whatever they are
 KEEP_PER_STOCK = 90       # per stock in all: beyond the newest, the items that still weigh on its score
+KEEP_RANG = 5             # days that a headline stays after it rang, whatever else its company has: the owner may look for it
 KEEP_DAYS = 12            # an item with a days-long effect is forgotten by the score after ten days
 KEEP_DAYS_LONG = 30       # a weighty item whose effect lasts weeks or months
 SEEN_KEEP = 8000          # headline ids remembered, so a headline is not taken twice (headlines are read up to 3 days back)
@@ -490,13 +491,16 @@ def words(title, drop=()):
 NOT_NEWS_RE = re.compile(r"כל הכתבות והמידע|[-–|] עמוד \d+\s*$")
 
 
-def retain_events(events, now):
+def retain_events(events, now, told_log=None):
     """Which news items stay in memory, newest first. Until Dec 19 it was simply the newest 400 of all stocks
     together: two heavily covered stocks (Nvidia and Anthropic, 291 of the 400) pushed everything else out
     within 31 hours. A stock's score, built to weigh news for ten days, saw one day of it, and no item lived
     long enough for the price reaction after it to be measured. Now each stock keeps its own newest items and,
     beyond them, the ones that matter most (one story at most twice), for up to 12 days, or 30 for a weighty
-    item with a long effect."""
+    item with a long effect. What rang (told_log) comes first among those: on Dec 24, 27 of the 89 headlines the
+    owner had been sent since Dec 20 were no longer on the site, one of them ("one story at most twice") from that morning."""
+    rang = {(t["s"], t["t"]) for t in told_log or [] if now - parse_iso(t["at"]) <= timedelta(days=KEEP_RANG)}
+    sent = lambda e: (e["stockId"], (e.get("title") or "")[:140]) in rang
     by = {}
     for e in sorted(events, key=lambda e: e["at"], reverse=True):
         if NOT_NEWS_RE.search(e.get("title") or ""):
@@ -508,7 +512,7 @@ def retain_events(events, now):
     kept = []
     for evs in by.values():
         head, tail = evs[:KEEP_NEWEST], evs[KEEP_NEWEST:]
-        tail.sort(key=lambda e: (bool(e.get("important")), e.get("weight", 1) >= 3, bool(e.get("dir")),
+        tail.sort(key=lambda e: (sent(e), bool(e.get("important")), e.get("weight", 1) >= 3, bool(e.get("dir")),
                                  e.get("weight", 1), e["at"]), reverse=True)
         stories = {}
         for e in head:
@@ -517,7 +521,7 @@ def retain_events(events, now):
             if len(head) >= KEEP_PER_STOCK:
                 break
             k = e.get("story") or e["id"]
-            if stories.get(k, 0) < 2:
+            if sent(e) or stories.get(k, 0) < 2:
                 stories[k] = stories.get(k, 0) + 1
                 head.append(e)
         kept += head
@@ -4522,7 +4526,7 @@ def run(now=None):
             state["reddit"] = rd
         sources_state = dict(SOURCES, at=iso(now), more=more_status)
     reddit_now = {sid: dict(h.get("now") or {}, base=h.get("base")) for sid, h in (state.get("reddit") or {}).items()}
-    events = retain_events(events + new_events, now)
+    events = retain_events(events + new_events, now, state.get("toldLog"))
     names = {s["id"]: s["name"] for s in watch["stocks"]}
 
     # How late did the search find each headline? Until Dec 22 the gap ran to the moment the headline was kept,
