@@ -195,6 +195,38 @@ def retold(title, other, names, weigh, general=False):
     return total(both) / total(a | b) >= RETOLD_ALL or (not general and total(both) / min(total(a), total(b)) >= RETOLD_PART)
 
 
+# "Secures a $17 billion loan" after "in talks for a $17 billion loan" is the next step and not a repeat
+TALKED = frozenset("""talk talks weigh weighs weighing consider considers considering seek seeks seeking plan plans planning prepare
+    prepares preparing mull mulls eye eyes eyeing may could might expected set moves propose proposes proposed wants near nears close
+    likely ahead""".split())
+DONE = frozenset("""secure secures secured sign signs signed complete completes completed approve approves approved win wins won award
+    awards awarded pass passes passed launch launches launched buys bought acquires acquired clears cleared finalizes finalized halts
+    halted suspends suspended bars blocks blocked imposes imposed adopts adopted restricts restricted limits cuts lowers raises""".split())
+AGREE = 0.25
+
+
+def next_step(title, told):
+    """Does a headline say that something is done, which the alert told as being talked about?"""
+    new, old = (set(re.findall(r"[a-z]+", str(t or "").lower())) for t in (title, told))
+    return bool(new & DONE) and bool(old & TALKED) and not old & DONE
+
+
+def borne_out(title, told, names, weigh):
+    """Do their own words bear out that a headline repeats an alert, once the model has said so? Two words in common that
+    carry a quarter of what they say, no different sums, and not the next step. On the 292 headlines of Dec 10 to 23,
+    marked by hand by the event they report, the rules alone send 172 alerts on 103 of 110 events. The model's word
+    alone silences 50 of them and six events with them, and tells of Anthropic's slowdown 13 hours late; borne out by
+    the words and by the reader's weights (scan.borne) it silences 28, and with them one event, a headline on China's rare
+    earths that says nothing of what happened. All of this was set on those same two weeks: only headlines from after
+    Dec 23 can tell whether it holds."""
+    a, b = gist(title, names), gist(told, names)
+    both = a & b
+    if len(both) < 2 or other_sums(a, b) or next_step(title, told):
+        return False
+    total = lambda ws: sum(max(0.1, weigh(w)) for w in ws)
+    return max(total(both) / total(a | b), total(both) / min(total(a), total(b))) >= AGREE
+
+
 def only_a_move(e, priced):
     """Did the reader find that the headline only reports a price move, of a stock whose price is followed (priced)? A
     sharp move has an alert of its own, which names the reason. What a leader said is news also when the price moved.
