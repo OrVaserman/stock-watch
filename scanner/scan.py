@@ -21,6 +21,7 @@ from zoneinfo import ZoneInfo
 
 import requests
 
+import hebrew
 import model as fmodel
 import paper
 import research
@@ -77,6 +78,7 @@ JUDGE_START = 8           # ... what of these may be used straight after midnigh
 RECORD_DAILY = 0          # ... and what of them may go to the same look at what the rules held back, for the record. Of the 46
                           # scans with an alert from Dec 22 to 23, 38 had their second look with these numbers; 43 would have
                           # with 185, 40, 12 and 6, once it is known that the free allowance bears them
+MEND_DAILY = 3            # of the next line's calls, for correcting broken Hebrew words (mend)
 MODEL_RESERVE = 40        # kept for the analyses, digests, post-mortems and the nightly review (37 on Dec 22, their
                           # busiest day): headline reading stops short of it, and it is paced through the day so
                           # evening news is read by the model too
@@ -1978,6 +1980,70 @@ def ai_search_terms(stock, recent):
     return {"queries": qs, "aliases": al}
 
 
+MEND_SYSTEM = """You proofread short Hebrew texts about the stock market, written or translated by a machine. In each one "suspect" lists the words that a word list does not know, or that contain letters of another alphabet. Most are slips: a misspelled, cut or garbled word. Some are correct names or rare words.
+For every item return "he": the same text with the slips corrected. Change nothing else: keep the wording, the names, the figures and the English words exactly as they are. Leave a suspect that is fine. "en" is the English headline the text belongs to, when there is one: use it to tell which word was meant.
+Return only JSON: {"items":[{"i":0,"he":"..."}]}, one entry for every item."""
+MEND_LIVE = False         # are its corrections used? Not before the log of them ("mended" in the state) has been read: it sees more correct
+                          # names and rare words than slips, and a name must not come out as another word
+MEND_ITEMS = 14           # texts in one call
+MEND_WAIT = 8             # so many texts are worth a call of their own when none of them is about to be sent
+MENDED = []               # this run's corrections: [{"at", "was", "he"}], kept in the state so they can be read over
+
+
+def mend_texts(slots, now):
+    """Have the model correct the broken words of a few Hebrew texts, in place. slots: [(holder, key, English headline)].
+    A correction that also changed something else is dropped. Returns the slots it answered on, or None."""
+    slots = slots[:MEND_ITEMS]
+    if not slots or CALLS.get("mend", 0) >= MEND_DAILY or OUTAGE["on"] \
+            or (CLOCK["start"] and time.monotonic() - CLOCK["start"] > MODEL_SECONDS * (0.75 if MEND_LIVE else 0.5)):
+        return None                     # like the second look: in a slow hour the message does not wait for it
+    got = ask_model(CLASSIFY_MODELS, MEND_SYSTEM, json.dumps(
+        [dict({"i": i, "he": holder[k], "suspect": hebrew.broken(holder[k])}, **({"en": clip(en, 200)} if en else {}))
+         for i, (holder, k, en) in enumerate(slots)], ensure_ascii=False), max_tokens=4000, models=2)
+    if not got:
+        return None
+    CALLS["mend"] = CALLS.get("mend", 0) + 1
+    for item in got.get("items") or []:
+        try:
+            holder, k, _ = slots[int(item["i"])]
+            was, new = holder[k], clean_he(str(item["he"]))
+        except (KeyError, IndexError, TypeError, ValueError):
+            continue
+        fine = new != was and hebrew.kept_to_it(was, new)
+        if fine and MEND_LIVE:
+            holder[k] = new
+        if new != was:
+            MENDED.append({"at": iso(now), "was": clip(was, 300), "he": clip(new, 300), **({} if fine else {"dropped": 1})})
+    return slots
+
+
+def mend(events, analysis, urgent, state, now):
+    """Look for broken words in what the model wrote in Hebrew and have them corrected: at once for a headline that may
+    ring (urgent: their ids), otherwise when a few have gathered. Returns True when a company's analysis changed."""
+    mark = lambda t: hashlib.sha1(t.encode()).hexdigest()[:10]
+    book = "heOk" if MEND_LIVE else "heSeen"
+    seen = list(state.get(book) or [])            # looked at before and left as they were: names, or a slip it did not mend
+    skip, slots = set(seen), []
+    bad = lambda t: isinstance(t, str) and hebrew.broken(t) and mark(t) not in skip
+    for e in sorted((e for e in events if e.get("classifiedBy") == "model"), key=lambda e: e.get("foundAt") or e["at"], reverse=True):
+        for f in ("titleHe", "summary", "effect"):
+            if e.get(f) != e["title"] and not (f == "titleHe" and e.get("heBy")) and bad(e.get(f)):
+                slots.append((e, f, "" if HEB_RE.search(e["title"]) else e["title"]))
+    hurry = [s for s in slots if s[0]["id"] in urgent]
+    slots = hurry + [s for s in slots if s[0]["id"] not in urgent]
+    theses = [a for a in analysis.values() if isinstance(a, dict)]
+    about = [(a, "summary", "") for a in theses if bad(a.get("summary"))]
+    about += [(a[f], i, "") for a in theses for f in ("bull", "bear", "watch") for i, t in enumerate(a.get(f) or []) if bad(t)]
+    slots = hurry + about + slots[len(hurry):]
+    if not hurry and (len(slots) < MEND_WAIT or (MEND_LIVE and CALLS.get("mend", 0) >= MEND_DAILY - 2)):      # two calls are kept for alerts
+        return False
+    was = {id(h): json.dumps(h, ensure_ascii=False) for h, _, _ in about}
+    done = mend_texts(slots, now)
+    if done:
+        state[book] = (seen + [mark(h[k]) for h, k, _ in done if hebrew.broken(h[k])])[-600:]
+    return any(json.dumps(h, ensure_ascii=False) != was[id(h)] for h, _, _ in about)
+
+
 def daily_thesis(watch_stocks, stocks_out, events, forecasts, analysis, now):
     """Once a day, ask the model for a full written analysis of each company. Returns True if anything changed."""
     if not llm_ready() or now.astimezone(IL).hour < 7:
@@ -2812,6 +2878,9 @@ def digest(stocks_out, events, now, markets=()):
                     max_tokens=900) if llm_ready() else None
     head = "\n".join([f"🗞 <b>סיכום מעקב מניות · {now.astimezone(IL):%H:%M}</b>", *markets, *trading_note(now)])
     if got and (got.get("lines") or got.get("top") or got.get("text")):
+        parts = [(got, "top", ""), (got, "text", "")] + [(r, "text", "") for r in (got.get("lines") or []) if isinstance(r, dict)]
+        if MEND_LIVE:
+            safe(mend_texts, [s for s in parts if isinstance(s[0].get(s[1]), str) and hebrew.broken(s[0][s[1]])], now)
         out = [head]
         if got.get("top"):
             out.append(esc(clip(clean_he(got["top"]), 400)))
@@ -4206,8 +4275,9 @@ def run(now=None):
     hour_il = now.astimezone(IL).hour
     BUDGET["used"] = (state.get("modelCalls") or {}).get(today_il, 0)
     CALLS.clear()
+    MENDED.clear()
     if (state.get("calls") or {}).get("day") == today_il:
-        CALLS.update({k: int(v) for k, v in state["calls"].items() if k in ("read", "backfill", "judge", "record")})
+        CALLS.update({k: int(v) for k, v in state["calls"].items() if k in ("read", "backfill", "judge", "record", "mend")})
     use_days = dict(state.get("modelUse") or {})
     USE.clear()
     USE.update({m: list(v) for m, v in (use_days.get(today_il) or {}).items()})
@@ -4798,7 +4868,9 @@ def run(now=None):
         state["study"] = study
 
     # full written analysis per company, refreshed once a day (or supplied by Claude in analysis.json)
-    if daily_thesis(watch["stocks"], stocks_out, events, forecasts, analysis, now):
+    fresh_thesis = daily_thesis(watch["stocks"], stocks_out, events, forecasts, analysis, now)
+    may_ring = {e["id"] for e in new_events if e.get("important") and not (stocks_by_id.get(e["stockId"]) or {}).get("muted")}
+    if (MEND_LIVE and safe(mend, events, analysis, may_ring, state, now)) or fresh_thesis:
         ANALYSIS.write_text(json.dumps(analysis, ensure_ascii=False, indent=1), encoding="utf-8")
     for out in stocks_out:
         if out["id"] in analysis:
@@ -5093,6 +5165,8 @@ def run(now=None):
         look_later.pop(0)
         judged += [look_row(batch["at"], e, e["live"], late.get(e["id"])) for e in batch["items"]]
     judged = judged[-JUDGED_KEEP:]
+    if not MEND_LIVE:                      # the messages are out: what would it correct, and how?
+        safe(mend, events, analysis, set(), state, now)
 
     if watch_changed:
         WATCH.write_text(json.dumps(watch, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -5137,7 +5211,7 @@ def run(now=None):
     private = {"unexplained": unexplained[-60:], "learnedQueries": learned, "alerted": alerted,
                "lastDigest": state.get("lastDigest"), "seen": seen, "tgOffset": state.get("tgOffset", 0),
                "tgChat": TG["chat"],
-               "modelUse": {k: v for k, v in sorted(dict(use_days, **{today_il: USE}).items())[-14:]}, "modelLimits": dict(LIMITS), "judged": judged, "lookLater": look_later,
+               "modelUse": {k: v for k, v in sorted(dict(use_days, **{today_il: USE}).items())[-14:]}, "modelLimits": dict(LIMITS), "heOk": state.get("heOk") or [], "heSeen": state.get("heSeen") or [], "mended": ((state.get("mended") or []) + MENDED)[-60:], "judged": judged, "lookLater": look_later,
                "modelCalls": {today_il: BUDGET["used"]}, "calls": dict(CALLS, day=today_il), "llm": dict(LLM, day=today_il),
                "reactions": REACT, "scanN": scan_n, "bench": bench, "fund": fund,
                "newsPauseUntil": state.get("newsPauseUntil"), "sources": sources_state, "cik": state.get("cik"),
