@@ -2434,6 +2434,8 @@ def _close_time(t, suffix):
     tz, hh, mm = MARKET_CLOSE[suffix]
     if suffix == ".TA" and t.weekday() == 4:
         hh, mm = TA_FRIDAY_CLOSE
+    elif not suffix:
+        hh = outside.close_hour(t.date())       # the eves of holidays end at 13:00 in New York
     return datetime(t.year, t.month, t.day, hh, mm, tzinfo=tz)
 
 
@@ -2801,6 +2803,19 @@ def market_line(bench, future, now):
     return ["📊 " + " | ".join(out)] if out else []
 
 
+def trading_note(now):
+    """A line for the summaries on a day the markets do not trade as usual, or none."""
+    z = now.astimezone(outside.NY)
+    if now.astimezone(IL).weekday() > 4:
+        return ["<i>היום אין מסחר: השינויים הם של יום המסחר האחרון, והתחזיות ליום המסחר הבא.</i>"]
+    if outside.closed_today(now):
+        return ["<i>בניו יורק אין מסחר היום בגלל חג, והתחזיות למניות האמריקאיות הן ליום המסחר הבא.</i>"]
+    end = datetime(z.year, z.month, z.day, outside.close_hour(z.date()), tzinfo=outside.NY)
+    if end.hour < 16:
+        return [f"<i>המסחר בניו יורק {'נסגר היום מוקדם' if now >= end else 'ייסגר היום מוקדם'}, ב-{end.astimezone(IL):%H:%M}, בגלל החג.</i>"]
+    return []
+
+
 def digest(stocks_out, events, now, markets=()):
     """The 9:00 / 13:00 / 17:00 / 22:00 summary: written by the model when it can, plain lines otherwise.
     markets: market_line's."""
@@ -2830,7 +2845,7 @@ def digest(stocks_out, events, now, markets=()):
               "confidence": (s.get("forecast") or {}).get("confidence")} for s in stocks_out]
     got = ask_model(THESIS_MODELS, DIGEST_SYSTEM, json.dumps({"stocks": facts, "news": news[:15]}, ensure_ascii=False),
                     max_tokens=900) if llm_ready() else None
-    head = "\n".join([f"🗞 <b>סיכום מעקב מניות · {now.astimezone(IL):%H:%M}</b>", *markets])
+    head = "\n".join([f"🗞 <b>סיכום מעקב מניות · {now.astimezone(IL):%H:%M}</b>", *markets, *trading_note(now)])
     if got and (got.get("lines") or got.get("top") or got.get("text")):
         out = [head]
         if got.get("top"):
@@ -2844,7 +2859,7 @@ def digest(stocks_out, events, now, markets=()):
         return "\n".join(out + again_line(since, stocks_out))
     out = [head]
     any_today = any(is_today(s) for s in stocks_out if "changePct" in s)
-    if not any_today:                 # said once, instead of on every line
+    if not any_today and now.astimezone(IL).weekday() < 5:       # said once, instead of on every line
         out.append("<i>השינויים הם של יום המסחר האחרון: השווקים עוד לא נפתחו היום.</i>")
     when = lambda s: "" if not any_today else " היום" if is_today(s) else " ביום המסחר האחרון"
     top = [n["headline"] for n in news[:3]]

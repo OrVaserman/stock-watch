@@ -25,6 +25,16 @@ assert closed(2027) == ["01-01", "01-18", "02-15", "03-26", "05-31", "06-18", "0
 short = lambda y: sorted(d.isoformat()[5:] for d in outside.calendar(y)[1])
 assert short(2025) == ["07-03", "11-28", "12-24"] and short(2026) == ["11-27", "12-24"] and short(2027) == ["11-26"]
 assert [outside.phase(at(24, h)) for h in (8, 12, 13, 16, 17)] == ["pre", "day", "post", "post", ""] and not outside.phase(at(25, 12))
+# ... and what is measured by its close: when a call is judged, which session reacts to a filing, and what the summary says
+assert [outside.close_hour(at(d, 0).date()) for d in (23, 24, 28)] == [16, 13, 16]
+assert scan._close_time(at(24, 0), "") == at(24, 13) and scan._settled_time(at(24, 0), "") == at(24, 13, 35) and scan._close_time(at(23, 0), "") == at(23, 16)
+sessions = [at(d, 0).toordinal() for d in (23, 24, 28)]
+assert [scan.fmodel.reacting_session(sessions, at(d, h).isoformat()) for d, h in ((23, 15), (23, 16), (24, 12), (24, 14), (25, 9))] == [0, 1, 1, 2, 2]
+note = lambda d, h: "".join(scan.trading_note(datetime(2026, 12, d, h, tzinfo=scan.IL)))
+assert note(23, 9) == note(28, 22) == "" and "ייסגר היום מוקדם, ב-20:00" in note(24, 9) and "נסגר היום מוקדם, ב-20:00" in note(24, 22)
+assert "בניו יורק אין מסחר היום" in note(25, 9) and "היום אין מסחר" in note(26, 13) and "היום אין מסחר" in note(27, 22)
+sunday = scan.digest([{"id": "a", "name": "אלפא", "changePct": -4.2, "barDate": "2026-12-24"}], [], datetime(2026, 12, 27, 9, tzinfo=scan.IL))
+assert "היום אין מסחר" in sunday and "עוד לא נפתחו" not in sunday, sunday
 week = [(at(21, 15, 45), 100.0), (at(21, 16), 101.0), (at(21, 19, 45), 103.0), (at(22, 4), 104.0), (at(22, 8), 105.0), (at(22, 8, 15), 95.0)]
 got = outside.latest(week, "2026-12-21", 100.0, at(22, 8, 5))
 assert (got["k"], got["p"], got["pc"], got["held"], got["t"]) == ("pre", 105.0, 5.0, 4.0, at(22, 8, 5)), got

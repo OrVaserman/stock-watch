@@ -138,7 +138,7 @@ def outside_rows(bars):
                 row.append([None] * 8)
             row[3][z.hour if z.hour < 4 else z.hour - 16] = round(p, 4)
             continue
-        early = 3 if z.date() in outside.calendar(z.year)[1] else 0      # hours: a short day ends at 13:00, its evening at 17:00
+        early = 16 - outside.close_hour(z.date())       # hours: a short day ends at 13:00, its evening at 17:00
         if 570 <= m < 960 - 60 * early:
             row[0] = round(p, 4)
         elif 960 - 60 * early <= m < 1200 - 60 * early:
@@ -286,6 +286,8 @@ def news_study(events, book, ticker_of):
         at = datetime.fromisoformat(e["at"].replace("Z", "+00:00")).astimezone(tz)
         if m == "ta" and at.weekday() == 4:
             hh, mm = TA_FRIDAY_CLOSE              # Tel Aviv's short Friday (since January 2026)
+        elif m == "us":
+            hh = outside.close_hour(at.date())
         # the first session that closes after the news: today's if it came before the close, else the next
         i = bisect.bisect_left(days, at.date().toordinal() + (1 if (at.hour, at.minute) >= (hh, mm) else 0))
         if i < 1 or i >= len(days):

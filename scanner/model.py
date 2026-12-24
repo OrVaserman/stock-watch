@@ -27,6 +27,8 @@ from zoneinfo import ZoneInfo
 
 import numpy as np
 
+import outside
+
 UP, FLAT = 0.5, 1.5              # the bands the calls are judged with, in percent
 VOL_SPAN = 20                    # sessions in the moving estimate of a stock's daily swing
 VOL_FLOOR = 0.25
@@ -688,7 +690,7 @@ def reacting_session(days, at_iso):
     """Index of the session that reacts to a filing: the same day when it was filed before the New York
     close, otherwise the next session. days: ordinals of the stock's sessions."""
     at = datetime.fromisoformat(at_iso.replace("Z", "+00:00")).astimezone(NY)
-    return bisect.bisect_left(days, at.date().toordinal() + (1 if (at.hour, at.minute) >= (16, 0) else 0))
+    return bisect.bisect_left(days, at.date().toordinal() + (1 if at.hour >= outside.close_hour(at.date()) else 0))
 
 
 def filing_study(bars, sec, seed=11):
