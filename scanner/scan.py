@@ -64,7 +64,7 @@ BIG_MOVE_PCT = 4.0        # a day's move this large, in the news's direction, ha
 MAX_EVENTS = 900          # ceiling on the news items kept in memory (see retain_events)
 KEEP_NEWEST = 40          # per stock: its newest items stay whatever they are
 KEEP_PER_STOCK = 90       # per stock in all: beyond the newest, the items that still weigh on its score
-KEEP_RANG = 5             # days that a headline stays after it rang, whatever else its company has: the owner may look for it
+KEEP_RANG = 5             # days that a headline stays on the page after it rang, whatever else its company has (still_shown)
 KEEP_DAYS = 12            # an item with a days-long effect is forgotten by the score after ten days
 KEEP_DAYS_LONG = 30       # a weighty item whose effect lasts weeks or months
 SEEN_KEEP = 8000          # headline ids remembered, so a headline is not taken twice (headlines are read up to 3 days back)
@@ -491,16 +491,13 @@ def words(title, drop=()):
 NOT_NEWS_RE = re.compile(r"כל הכתבות והמידע|[-–|] עמוד \d+\s*$")
 
 
-def retain_events(events, now, told_log=None):
+def retain_events(events, now):
     """Which news items stay in memory, newest first. Until Dec 19 it was simply the newest 400 of all stocks
     together: two heavily covered stocks (Nvidia and Anthropic, 291 of the 400) pushed everything else out
     within 31 hours. A stock's score, built to weigh news for ten days, saw one day of it, and no item lived
     long enough for the price reaction after it to be measured. Now each stock keeps its own newest items and,
     beyond them, the ones that matter most (one story at most twice), for up to 12 days, or 30 for a weighty
-    item with a long effect. What rang (told_log) comes first among those: on Dec 24, 27 of the 89 headlines the
-    owner had been sent since Dec 20 were no longer on the site, one of them ("one story at most twice") from that morning."""
-    rang = {(t["s"], t["t"]) for t in told_log or [] if now - parse_iso(t["at"]) <= timedelta(days=KEEP_RANG)}
-    sent = lambda e: (e["stockId"], (e.get("title") or "")[:140]) in rang
+    item with a long effect."""
     by = {}
     for e in sorted(events, key=lambda e: e["at"], reverse=True):
         if NOT_NEWS_RE.search(e.get("title") or ""):
@@ -512,7 +509,7 @@ def retain_events(events, now, told_log=None):
     kept = []
     for evs in by.values():
         head, tail = evs[:KEEP_NEWEST], evs[KEEP_NEWEST:]
-        tail.sort(key=lambda e: (sent(e), bool(e.get("important")), e.get("weight", 1) >= 3, bool(e.get("dir")),
+        tail.sort(key=lambda e: (bool(e.get("important")), e.get("weight", 1) >= 3, bool(e.get("dir")),
                                  e.get("weight", 1), e["at"]), reverse=True)
         stories = {}
         for e in head:
@@ -521,11 +518,21 @@ def retain_events(events, now, told_log=None):
             if len(head) >= KEEP_PER_STOCK:
                 break
             k = e.get("story") or e["id"]
-            if sent(e) or stories.get(k, 0) < 2:
+            if stories.get(k, 0) < 2:
                 stories[k] = stories.get(k, 0) + 1
                 head.append(e)
         kept += head
     return sorted(kept, key=lambda e: e["at"], reverse=True)[:MAX_EVENTS]
+
+
+def still_shown(stored, kept, told_log, now):
+    """Headlines that rang in the last days and have left the memory: they stay on the page, marked ("shown"), and take no
+    part in anything else. On Dec 24, 27 of the 89 headlines the owner had been sent since Dec 20 were no longer there,
+    one of them from that morning. For half an hour that day they were kept in the memory itself, and stories that had
+    been told lived longer for it: on the 292 headlines marked by hand that would have silenced two events."""
+    rang = {(t["s"], t["t"]) for t in told_log or [] if now - parse_iso(t["at"]) <= timedelta(days=KEEP_RANG)}
+    have = {e["id"] for e in kept}
+    return [dict(e, shown=1) for e in stored if e["id"] not in have and (e["stockId"], (e.get("title") or "")[:140]) in rang]
 
 
 def group_stories(events, names=None, hours=48):
@@ -4253,7 +4260,8 @@ def run(now=None):
     TG["chat"], TG["claimed"] = state.get("tgChat"), False
     if handle_commands(watch, state):
         WATCH.write_text(json.dumps(watch, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    events = state.get("updates", [])
+    stored = state.get("updates", [])
+    events, shown = [e for e in stored if not e.get("shown")], [e for e in stored if e.get("shown")]      # see still_shown
     # stored headlines must still pass today's rules (the rules get stricter over time)
     events = [e for e in events if e.get("classifiedBy") != "rules"
               or (e["stockId"] == "macro" and match_rule(e["title"], MACRO_RULES))
@@ -4294,7 +4302,7 @@ def run(now=None):
     prev = {s["id"]: s for s in state.get("stocks", [])}
     alerted = state.get("alerted", {})
     seen = state.get("seen", [])
-    known = {e["id"] for e in events} | set(seen)
+    known = {e["id"] for e in stored} | set(seen)
     today_il = now.astimezone(IL).date().isoformat()
     hour_il = now.astimezone(IL).hour
     BUDGET["used"] = (state.get("modelCalls") or {}).get(today_il, 0)
@@ -4526,7 +4534,9 @@ def run(now=None):
             state["reddit"] = rd
         sources_state = dict(SOURCES, at=iso(now), more=more_status)
     reddit_now = {sid: dict(h.get("now") or {}, base=h.get("base")) for sid, h in (state.get("reddit") or {}).items()}
-    events = retain_events(events + new_events, now, state.get("toldLog"))
+    in_memory = events
+    events = retain_events(events + new_events, now)
+    shown = still_shown(in_memory + shown, events, state.get("toldLog"), now)
     names = {s["id"]: s["name"] for s in watch["stocks"]}
 
     # How late did the search find each headline? Until Dec 22 the gap ran to the moment the headline was kept,
@@ -5229,7 +5239,7 @@ def run(now=None):
                        "pushOn": len(state.get("push") or []), "lastPush": state.get("lastPush"),
                        "market": {"sp500_5d": market_mom.get(""), "ta125_5d": market_mom.get(".TA"),
                                   "sp500": day_change(bench.get("^GSPC")), "ta125": day_change(bench.get("^TA125.TA"))}},
-              "stocks": stocks_out, "updates": [{k: v for k, v in e.items() if k != "snippet"} for e in events], "forecasts": forecasts, "weights": weights, "model": model,
+              "stocks": stocks_out, "updates": [{k: v for k, v in e.items() if k != "snippet"} for e in sorted(events + shown, key=lambda e: e["at"], reverse=True)], "forecasts": forecasts, "weights": weights, "model": model,
               "reactions": reactions, "lessons": trim_lessons(lessons), "adjust": ADJ,
               "search": search_info, "paper": paper_sum, "kpi": kpis[-60:], "research": state.get("research"), "study": state.get("study"),
               "backfill": {k: v for k, v in (state.get("backfill") or {}).items() if k != "queue"}}

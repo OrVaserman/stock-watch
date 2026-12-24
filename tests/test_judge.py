@@ -145,6 +145,26 @@ NEWS[:] = []
 scan.refine_with_model = real_refine
 print("1 ok: price moves")
 
+# 1b. A headline that rang stays on the page after the memory has let it go, and takes no part in anything else
+fresh()
+room = scan.KEEP_NEWEST, scan.KEEP_PER_STOCK
+scan.KEEP_NEWEST, scan.KEEP_PER_STOCK = 1, 1
+NEWS[:] = [story("nvda", deal, AT - timedelta(minutes=30))]
+scan.run(AT)
+assert len(sent) == 1
+late_ = "NVIDIA opens a second campus near the river"
+NEWS[:] = [story("nvda", late_, AT + timedelta(minutes=3))]
+for k in (5, 10, 15):
+    scan.run(AT + timedelta(minutes=k))
+    rows = {e["title"]: e.get("shown") for e in public()["updates"] if e["stockId"] == "nvda"}
+    assert rows == {deal: 1, late_: None}, (k, rows)
+assert len(sent) == 1 and [e["at"] for e in public()["updates"]] == sorted((e["at"] for e in public()["updates"]), reverse=True)
+NEWS[:] = []
+scan.run(AT + timedelta(days=scan.KEEP_RANG, minutes=5))
+assert deal not in {e["title"] for e in public()["updates"]}, "after five days it goes"
+scan.KEEP_NEWEST, scan.KEEP_PER_STOCK = room
+print("1b ok: what rang stays on the page")
+
 # 2. What the model is asked, and what its answer is taken for.
 told = [{"s": "nvda", "t": "Nvidia credit rating cut by S&P over controls", "d": -1, "w": 4, "at": iso(AT - timedelta(hours=2))},
         {"s": "macro", "t": "House passes chip export bill 331-0", "d": 0, "w": 4, "at": iso(AT - timedelta(hours=1))},

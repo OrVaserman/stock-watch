@@ -1102,13 +1102,14 @@ assert sum(e["stockId"] == "poli" for e in kept) == 9, "a quiet stock keeps all 
 assert sum(e["stockId"] == "nvda" for e in kept) == scan.KEEP_PER_STOCK and {f"nvda{i}" for i in range(scan.KEEP_NEWEST)} <= ids
 assert "nvdabig" in ids and "nvdaold" not in ids and "esltdeal" in ids and "esltsmall" not in ids
 assert sum(e.get("story") == "same" for e in kept) == 2, "one story does not fill the memory"
-# ... but the report of it that rang stays with the site for five days
+# ... but the report of it that rang stays on the page for five days, outside the memory
 rung = [item("nvda", "r1", 60, weight=3, dir=1, story="same", title="The report that rang" + "." * 150), item("nvda", "r2", 144, weight=3, dir=1, story="same", title="It rang six days ago")]
 log = [{"s": "nvda", "t": rung[0]["title"][:140], "at": rung[0]["at"]}, {"s": "nvda", "t": rung[1]["title"], "at": rung[1]["at"]}, {"s": "amd", "t": "x", "at": rung[0]["at"]}]
-before = {e["id"] for e in scan.retain_events(flood + rung, rn)}
-after = {e["id"] for e in scan.retain_events(flood + rung, rn, log)}
-assert not {"nvdar1", "nvdar2"} & before and "nvdar1" in after and "nvdar2" not in after and "nvdabig" in after
-assert sum(i.startswith("nvda") for i in after) == scan.KEEP_PER_STOCK
+kept = scan.retain_events(flood + rung, rn)
+assert not {"nvdar1", "nvdar2"} & {e["id"] for e in kept}
+out = scan.still_shown(flood + rung, kept, log, rn)
+assert [(e["id"], e["shown"]) for e in out] == [("nvdar1", 1)] and "shown" not in rung[0] and scan.still_shown(out, kept, log, rn) == out
+assert scan.still_shown(flood + rung, kept + rung, log, rn) == [] and scan.still_shown(flood + rung, kept, None, rn) == []
 assert len(scan.retain_events(flood + [item(f"s{k}", i, i) for k in range(20) for i in range(80)], rn)) == scan.MAX_EVENTS
 print("news memory size checks passed")
 
