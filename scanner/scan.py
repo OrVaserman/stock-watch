@@ -493,7 +493,15 @@ NAMES_HE = {"Anthropic": "אנתרופיק", "Palantir": "פלנטיר", "Kratos
             "Elbit": "אלביט", "Rafael": "רפאל", "El Al": "אל על", "Bank Hapoalim": "בנק הפועלים", "Hapoalim": "הפועלים",
             "Israel Aerospace Industries": "התעשייה האווירית", "Anduril": "אנדוריל", "AeroVironment": "AeroVironment",
             "Next Vision": "נקסט ויז'ן", "Aryt": "ארית", "Bet Shemesh Engines": "מנועי בית שמש",
-            "Advanced Micro Devices": "AMD"}
+            "Advanced Micro Devices": "AMD", "Jensen Huang": "ג'נסן הואנג", "Dario Amodei": "דריו אמודיי"}
+# Firms a Hebrew headline may name in place of the one it is about, and how an English one writes them
+FIRMS_HE = {"אנבידיה": "nvidia|nvda", "פלנטיר": "palantir|pltr", "אנתרופיק": "anthropic|claude", "קרטוס": "kratos|ktos", "קרמן": "karman|krmn",
+            "אנדוריל": "anduril", "אלביט": "elbit|eslt", "רפאל": "rafael", "אל על": "el al", "ארית": "aryt", "עשות": "ashot", "פליר": "flir",
+            "התעשייה האווירית": r"israel aerospace|\biai\b", "בנק הפועלים": "hapoalim", "בנק לאומי": "leumi", "דיסקונט": "discount",
+            "אינטל": "intel|intc", "ברודקום": "broadcom|avgo", "קוואלקום": "qualcomm|qcom", "מיקרון": r"micron|\bmu\b", "סופר ?מיקרו": "super ?micro|smci",
+            "אורקל": "oracle|orcl", "גוגל": "google|alphabet|goog", "אלפאבית": "alphabet|google|goog", "מיקרוסופט": "microsoft|msft",
+            "אמזון": "amazon|amzn|aws", "אפל": "apple|aapl", "טסלה": "tesla|tsla", "לוקהיד": "lockheed|lmt", "בואינג": "boeing",
+            "נורת'?רופ": "northrop", "ריית'?און": "raytheon|rtx", "ריינמטאל": "rheinmetall", "ארקיע": "arkia", "ישראייר": "israir"}
 GENERIC_HE = {"בנק", "מנועי", "חברת", "קבוצת", "תעשיות", "תעשייה", "מערכות", "בית"}      # words many companies share
 
 
@@ -506,25 +514,26 @@ def he_name(st):
     return next((he for en, he in NAMES_HE.items() if re.search(rf"\b{re.escape(en)}\b", both)), name)
 
 
-def lost_name(title, he, st, subject=2):
-    """Is an English headline about this company, while its Hebrew version names the company nowhere? Then the reader
-    dropped the name or wrote another firm's in its place. On Dec 25 2026 a piece on Aryt's dividend was shown as one on
-    Ashot Ashkelon's, and a price target for AMD as one for Nvidia. A headline that only mentions the company in passing
-    may leave it out."""
+def wrong_name(title, he, st):
+    """The firm a Hebrew headline puts in place of the company its English original names, or "". On Dec 25 2026 a piece
+    on Aryt's dividend was shown as one on Ashot Ashkelon's, and a price target for AMD as one for Nvidia. A Hebrew
+    headline that only leaves the company out is well enough: its card carries the company's name."""
     def soft(t):                                 # קארמן and קרמן are one name
         return re.sub("[אוי'\"׳״]", "", t)
     marks = [str(m).lower() for m in list(st.get("match") or []) + [st.get("display") or ""] if m]
     low, text = (title or "").lower(), str(he or "").lower()
-    at = [m.start() for w in marks if not HEB_RE.search(w)
-          for m in re.finditer(rf"(?<![a-z0-9]){re.escape(w)}(?![a-z0-9])", low)]
-    if HEB_RE.search(title or "") or not at or (subject != 2 and min(at) > 0):
-        return False
+    at = any(re.search(rf"(?<![a-z0-9]){re.escape(w)}(?![a-z0-9])", low) for w in marks if not HEB_RE.search(w))
+    if HEB_RE.search(title or "") or not at:
+        return ""
     known = {he_name(st).lower(), *marks}
     for w in he_name(st).lower().split():
         w = w[1:] if w.startswith("ה") and len(w) > 4 else w
         if len(w) >= 3 and w not in GENERIC_HE:
             known.add(w)
-    return not any(w in text or (len(soft(w)) >= 3 and soft(w) in soft(text)) for w in known)
+    if any(w in text or (len(soft(w)) >= 3 and soft(w) in soft(text)) for w in known):
+        return ""
+    return next((firm for firm, en in FIRMS_HE.items()
+                 if re.search(rf"(?<![א-ת])[ובלהמשכ]{{0,2}}{firm}(?![א-ת])", text) and not re.search(en, low)), "")
 
 
 STOP = set("the a an and or of to in on for with by as at from its after over into is are was be will new says said "
@@ -1143,7 +1152,9 @@ HE_FIX = [(r"אנווידיה|אנבידיא|אנוידיה|(?<![א-ת])נביד
           (r"אמודאי|אמודיי|אמודי(?=\s|$)", "אמודיי"),
           (r"קרייטוס|קראטוס", "קרטוס"), (r"פלנטיר|פאלנטיר|פלאנטיר", "פלנטיר"),
           (r"א[יר]?ירווירונמנט|ארווירונמנט|אירווירונמנט|אירו-ויירונמנט", "AeroVironment"),
-          (r"אנדוריל|אנדוריאל", "אנדוריל"), (r"\bדגם (?=פנימי|חדש|שפה|בינה|ה-?AI)", "מודל "),
+          (r"אנדוריל|אנדוריאל", "אנדוריל"), (r"קארמן", "קרמן"),
+          (r"(?<![א-ת])([ובלהמשכ]{1,2})אד(?:ב|וו)א?נסד מיקרו ד[א-ת']+", r"\1-AMD"), (r"אד(?:ב|וו)א?נסד מיקרו ד[א-ת']+", "AMD"),
+          (r"דוגמניות", "מודלים"), (r"\bדגם (?=פנימי|חדש|שפה|בינה|ה-?AI)", "מודל "),
           (r"הפדרל ריזרב", "הפד"),
           (r"\s+([,.:;!?])", r"\1"), (r"[ \t]{2,}", " ")]
 
@@ -1623,6 +1634,7 @@ The headlines come in three lists: own_recent, the company's own of the last two
 - Use a general item only when you can say how it reaches this company's own sales, costs or financing. A chip-export rule says nothing about a maker of fuzes. With no such link, leave general news out.
 - key_figures: work in the ones that matter for the case (market value, profit multiple, analysts' target, the distance from the year's high, the next results date). price_stats are net of dividends: a dividend lowers the price on its ex-dividend day and is no loss. dividends lists the latest payouts, in percent of the price.
 - Every point must be one that would be wrong or odd for another company in the sector. "Benefits from high demand", "exposed to volatility" or "future contracts will tell" say nothing.
+- score: how far the facts lean beyond what the price already holds. News the market has known for weeks is in the price, and a list of good news alone is no reason for a high score. Most companies belong between -30 and 30; above 50 or below -50 only when results, orders and value tell one story and nothing weighty speaks against it.
 Reason like an analyst: what the company did recently, what that shows about its direction, what the price already reflects, and what could break the story. Weigh second-order effects (how a deal is financed, when contract revenue arrives, what a rate change does to margins and to credit losses).
 Return only JSON: {"score":<-100..100, overall lean>,"summary":<3-5 sentences>,"bull":[<2-4 specific points>],"bear":[<2-4 specific points>],"watch":[<2-4 concrete things that would change the view>]}"""
 
@@ -1924,7 +1936,7 @@ def refine_with_model(candidates, stocks_by_id, granted=None, waits=None, ripe=N
             heard = kind == "statement" and w >= 3 and item.get("kind") != "opinion" and item.get("subject") != 0
             e["important"] = e["relevant"] and e["quality"] >= 0.6 and (w >= 4 or heard)
             he = clean_he(str(item.get("he") or "").strip())
-            if he and HEB_RE.search(he) and lost_name(e["title"], he, stocks_by_id.get(e["stockId"], {}), item.get("subject")):
+            if he and HEB_RE.search(he) and wrong_name(e["title"], he, stocks_by_id.get(e["stockId"], {})):
                 e.pop("titleHe", None)          # the free translation, which keeps names, writes it in this same scan
             elif he and HEB_RE.search(he):
                 e["titleHe"] = clip(he, 300)
@@ -5234,9 +5246,9 @@ def run(now=None):
         state["weeklyText"] = {"at": iso(now), "text": html.unescape(re.sub(r"<[^>]+>", "", weekly))}
 
     # every headline gets a Hebrew version: the model's, or the free translation service's
-    lost = [e for e in events if e.get("titleHe") and e.get("classifiedBy") == "model" and not e.get("heBy")
-            and lost_name(e["title"], e["titleHe"], stocks_by_id.get(e["stockId"], {}), e.get("subject"))]
-    for e in lost[:TRANSLATE_PER_RUN]:           # stored before the reader's Hebrew was checked for the company's name
+    wrong = [e for e in events if e.get("titleHe") and e.get("classifiedBy") == "model" and not e.get("heBy")
+             and wrong_name(e["title"], e["titleHe"], stocks_by_id.get(e["stockId"], {}))]
+    for e in wrong[:TRANSLATE_PER_RUN]:          # stored before the reader's Hebrew was checked for the company's name
         he = safe(translate_he, e["title"])
         if he:
             e["titleHe"], e["heBy"] = he, "machine"

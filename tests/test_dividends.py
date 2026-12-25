@@ -339,16 +339,18 @@ print("5 ok: a payout of a sixth of the company rings")
 # ---- 6. the Hebrew headline names the company the English one names
 amd, nvda = by_id["amd"], by_id["nvda"]
 t = "Mizuho Securities Maintains Advanced Micro Devices(AMD.US) With Buy Rating, Raises Target Price to $620"
-assert scan.lost_name(t, "מיזוהו שומרת על המלצת קנייה לאנבידיה ומעלה את מחיר היעד ל-620 דולר", amd)
-assert not scan.lost_name(t, "מיזוהו שומרת על המלצת קנייה ל-AMD ומעלה את מחיר היעד ל-620 דולר", amd)
-assert scan.lost_name("Aryt Industries Ltd's Dividend Analysis", "ניתוח מדיניות דיבידנד של עשות אשקלון.", by_id["aryt"])
-assert not scan.lost_name("Aryt Industries Ltd's Dividend Analysis", "ניתוח הדיבידנד של ארית", by_id["aryt"])
+assert scan.wrong_name(t, "מיזוהו שומרת על המלצת קנייה לאנבידיה ומעלה את מחיר היעד ל-620 דולר", amd) == "אנבידיה"
+assert not scan.wrong_name(t, "מיזוהו שומרת על המלצת קנייה ל-AMD ומעלה את מחיר היעד ל-620 דולר", amd)
+assert scan.wrong_name("Aryt Industries Ltd's Dividend Analysis", "ניתוח מדיניות דיבידנד של עשות אשקלון.", by_id["aryt"]) == "עשות"
+assert not scan.wrong_name("Aryt Industries Ltd's Dividend Analysis", "ניתוח הדיבידנד של ארית", by_id["aryt"])
+assert scan.wrong_name("Nvidia Partnership Could Be A Game Changer For Zeta", "שיתוף פעולה עם פליר עשוי לשנות את התמונה עבור זיטה", nvda) == "פליר"
+assert not scan.wrong_name("Nvidia's Oldest Ally: Super Micro Employees Allegedly Involved", "עובדי סופרמיקרו מעורבים לכאורה בהברחת שבבים", nvda), \
+    "a firm the English names too"
+assert not scan.wrong_name("Jensen Huang Texted Lutnick Over Nvidia Licenses", "ג'נסן הואנג מדווח על אובדן מכירות", nvda), "left out is not wrong"
 karman = {"name": "Karman", "nameEn": "Karman Holdings", "match": ["karman"], "display": "KRMN"}
-assert not scan.lost_name("Karman Holdings Shares Rise 8.04%", "מניית קארמן הולדינגס עולה ב-8%", karman), "one name in two spellings"
-assert not scan.lost_name("Dow, S&P 500 Futures Climb: GME, AMD Stocks In Focus", "החוזים העתידיים בוול סטריט עולים", amd, 1), \
-    "a company named in passing may be left out"
-assert scan.lost_name("Nvidia partner climbs", "שותפה של פליר מזנקת", nvda, 1)
-assert not scan.lost_name("אלביט זכתה בחוזה", "אלביט זכתה בחוזה", amd)
+assert not scan.wrong_name("Karman Holdings Shares Rise 8.04%, Lockheed a client", "מניית קארמן הולדינגס עולה ב-8%, בואינג לקוחה", karman), "one name in two spellings"
+assert not scan.wrong_name("אלביט זכתה בחוזה", "אלביט זכתה בחוזה", amd)
+assert scan.clean_he("אופנהיימר מעלה את ההמלצה לאדבנסד מיקרו דבייס; קארמן עולה") == "אופנהיימר מעלה את ההמלצה ל-AMD; קרמן עולה"
 assert scan.he_name(amd) == "AMD" and scan.he_name(nvda) == "אנבידיה" and scan.he_name(by_id["aryt"]) == "ארית תעשיות"
 e = read_as({"he": "מיזוהו מעלה את מחיר היעד לאנבידיה ל-620 דולר"}, sid="amd", title=t)
 assert "titleHe" not in e, "left for the free translation, which keeps names"
