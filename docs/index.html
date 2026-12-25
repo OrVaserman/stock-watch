@@ -426,6 +426,8 @@ form.add input{flex:1 1 180px;min-width:0;padding:11px 14px;border:1px solid var
 svg.chart{width:100%;height:200px;display:block}
 .chartwrap{position:relative;touch-action:pan-y;cursor:crosshair;user-select:none;-webkit-user-select:none;direction:ltr}
 .cline{position:absolute;top:0;bottom:0;width:1px;background:var(--mute);opacity:.6;pointer-events:none}
+.dline{position:absolute;top:0;bottom:0;border-inline-start:1px dashed var(--mute);opacity:.75;pointer-events:none}
+.dline span{position:absolute;top:0;white-space:nowrap;font-size:11.5px;line-height:1.3;color:var(--mute);background:var(--card);padding:1px 5px;border-radius:6px;direction:rtl}
 .cdot{position:absolute;width:11px;height:11px;border-radius:50%;background:var(--card);border:3px solid var(--accent);transform:translate(-50%,-50%);pointer-events:none}
 .read{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
 .read b{font-size:20px;font-weight:700}
@@ -469,7 +471,7 @@ nav.tabs svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2
 var S={stocks:[],updates:[],forecasts:[],requests:[],lessons:[],weights:null,meta:null,view:"stocks",sel:null,q:"",cat:"all",sort:"name",type:"all",range:"",mode:"none",model:null,method:null,open:{},scrub:false,liveOn:false,db:null,arm:null,loaded:false};
 var CAT={banks:"בנקים",ai:"בינה מלאכותית",defense:"ביטחוניות",tech:"טכנולוגיה",chips:"שבבים",aviation:"תעופה",macro:"מאקרו",other:"אחר"};
 var TYPE={news:"חדשות",statement:"הצהרת הנהלה",analyst:"אנליסטים",filing:"דיווחים רשמיים",social:"רשתות",macro:"מאקרו"};
-var SIGNAL={earnings:"דוחות",deal:"רכישות ומיזוגים",contract:"חוזים והזמנות",macro:"מאקרו",analyst:"אנליסטים",sentiment:"סנטימנט",geopolitics:"גיאופוליטיקה",statement:"הצהרות הנהלה",legal:"רגולציה ומשפט",dilution:"גיוס הון ומכירות",momentum:"מומנטום",management:"שינויי הנהלה",ipo:"הנפקות",product:"מוצרים",insider:"עסקאות מנהלים",filing:"דיווחים רשמיים",social:"רשתות חברתיות",delay:"דחיות ועיכובים",other:"ידיעות כלליות"};
+var SIGNAL={earnings:"דוחות",deal:"רכישות ומיזוגים",contract:"חוזים והזמנות",macro:"מאקרו",analyst:"אנליסטים",sentiment:"סנטימנט",geopolitics:"גיאופוליטיקה",statement:"הצהרות הנהלה",legal:"רגולציה ומשפט",dilution:"גיוס הון ומכירות",momentum:"מומנטום",management:"שינויי הנהלה",ipo:"הנפקות",product:"מוצרים",insider:"עסקאות מנהלים",filing:"דיווחים רשמיים",social:"רשתות חברתיות",delay:"דחיות ועיכובים",dividend:"דיבידנדים",other:"ידיעות כלליות"};
 var STATUS={private:"לא נסחרת",ipo:"לקראת הנפקה"};
 var DIR={up:"צפויה לעלות",down:"צפויה לרדת",flat:"ללא כיוון ברור"};
 var ARROW={up:"▲",down:"▼",flat:"●"};
@@ -515,13 +517,27 @@ function daysTo(iso){var d=dt(iso);if(!d)return null;return Math.round((d-new Da
 function recentImportant(id){var lim=Date.now()-864e5;return S.updates.some(function(u){var d=dt(u.at);return u.important&&d&&d>lim&&(!id||u.stockId===id)})}
 function liveUpdate(u){var st=stock(u.stockId);return (u.title||u.summary)&&(u.stockId==="macro"||(st&&!st.archived))}
 
+/* ---------- dividends ----------
+   On its ex-dividend day a stock opens lower by the dividend, and that is no fall: the money goes to whoever held it
+   before. The scanner's changes are already without it; the chart keeps the real prices, marks the day and counts its
+   percentages without the dividend. s.divs: [{d: that session, a: amount, k: what earlier prices are multiplied by}] */
+var ILD=new Intl.DateTimeFormat("sv-SE",{timeZone:"Asia/Jerusalem",year:"numeric",month:"2-digit",day:"2-digit"});
+function ilDay(t){var d=dt(t);return d?ILD.format(d):""}
+function divK(s,a,b){var D=s.divs;if(!Array.isArray(D)||!D.length)return 1;var A=ilDay(a),B=ilDay(b);
+  return D.reduce(function(k,x){return x&&isNum(x.k)&&x.d>A&&x.d<=B?k*x.k:k},1)}
+function net(s,P){if(!Array.isArray(s.divs)||!s.divs.length||!P.length)return P;var e=P[P.length-1].t;
+  return P.map(function(p){return {t:p.t,p:p.p*divK(s,p.t,e)}})}
+function divSum(s,a){return "\u2066"+fmtPrice({price:a,currency:s.currency})+"\u2069"}
+function exNow(s){var x=s.exDiv;return x&&x.d&&(x.a==null||x.y>=0.5)?x:null}
+function exNext(s){var x=(s.fund||{}).div,n=x&&x.d?daysTo(x.d+"T12:00:00"):null;return n!==null&&n>=0&&!(s.exDiv&&s.exDiv.d===x.d)?{d:x.d,a:x.a,n:n}:null}
+
 /* ---------- charts ---------- */
 function pts(arr){var o=[];if(Array.isArray(arr))arr.forEach(function(h){if(h&&isNum(h.p))o.push({t:h.t,p:h.p})});return o}
-function line(svg,P,w,h,pad,big){clear(svg);svg.setAttribute("viewBox","0 0 "+w+" "+h);svg.setAttribute("preserveAspectRatio","none");
+function line(svg,P,w,h,pad,big,rose){clear(svg);svg.setAttribute("viewBox","0 0 "+w+" "+h);svg.setAttribute("preserveAspectRatio","none");
   var mn=Infinity,mx=-Infinity;P.forEach(function(p){if(p.p<mn)mn=p.p;if(p.p>mx)mx=p.p});if(mx===mn){mx+=1;mn-=1}
   var X=function(i){return pad+(w-2*pad)*i/(P.length-1)},Y=function(v){return h-pad-(h-2*pad)*(v-mn)/(mx-mn)};
   var d=P.map(function(p,i){return (i?"L":"M")+X(i).toFixed(1)+" "+Y(p.p).toFixed(1)}).join(" ");
-  var col=P[P.length-1].p>=P[0].p?"var(--up)":"var(--down)";
+  var col=(rose==null?P[P.length-1].p>=P[0].p:rose)?"var(--up)":"var(--down)";
   if(big){[0,.5,1].forEach(function(f){var y=pad+(h-2*pad)*f,g=document.createElementNS(NS,"line");
       g.setAttribute("x1",pad);g.setAttribute("x2",w-pad);g.setAttribute("y1",y);g.setAttribute("y2",y);g.setAttribute("stroke","var(--line)");g.setAttribute("stroke-width","1");g.setAttribute("vector-effect","non-scaling-stroke");svg.appendChild(g)});
     var a=document.createElementNS(NS,"path");a.setAttribute("d",d+" L"+X(P.length-1).toFixed(1)+" "+(h-pad)+" L"+X(0).toFixed(1)+" "+(h-pad)+" Z");a.setAttribute("fill",col);a.setAttribute("opacity",".13");svg.appendChild(a)}
@@ -536,7 +552,8 @@ function nyDay(t){return new Intl.DateTimeFormat("sv-SE",{timeZone:"America/New_
 function nyMin(t){var p=new Intl.DateTimeFormat("en-GB",{timeZone:"America/New_York",hour:"2-digit",minute:"2-digit",hour12:false}).format(new Date(t)).split(":");return (+p[0]%24)*60+ +p[1]}
 function newDay(s){var l=liveOf(s);return !!(l&&s.barDate&&nyDay(l.t)>s.barDate)}
 function px(s){var l=liveOf(s);if(!l)return {price:s.price,chg:s.changePct,live:false};
-  var prev=newDay(s)&&isNum(s.price)?s.price:isNum(s.price)&&isNum(s.changePct)?s.price/(1+s.changePct/100):null;
+  var nd=newDay(s),ex=(s.fund||{}).div,prev=nd&&isNum(s.price)?s.price:isNum(s.price)&&isNum(s.changePct)?s.price/(1+s.changePct/100):null;
+  if(nd&&prev&&ex&&isNum(ex.a)&&ex.d===nyDay(l.t))prev-=ex.a;
   return {price:l.p,chg:prev?(l.p/prev-1)*100:s.changePct,live:Date.now()-l.t<9e4}}
 function shortMove(s){var l=liveOf(s);
   if(l&&l.pts&&l.pts.length){var now=l.t,base=null;for(var i=l.pts.length-1;i>=0;i--){var t=new Date(l.pts[i].t).getTime();if(now-t>=15*6e4){base=l.pts[i];break}base=l.pts[i]}
@@ -561,7 +578,7 @@ function moves(s,big){var v=px(s),m=shortMove(s),box=el("div","mv2"+(big?" big":
 function intr(s){var I=pts(s.intraday),l=LIVE.st[s.id];if(!l||!l.pts.length)return I;
   var last=I.length?new Date(I[I.length-1].t).getTime():0;return I.concat(l.pts.filter(function(p){return new Date(p.t).getTime()>last}))}
 function spark(s){var P=intr(s);if(P.length<2)P=pts(s.history);if(P.length<2)return null;
-  var svg=document.createElementNS(NS,"svg");svg.setAttribute("class","spark");svg.setAttribute("aria-hidden","true");line(svg,P.slice(-40),96,30,3,false);return svg}
+  var svg=document.createElementNS(NS,"svg");svg.setAttribute("class","spark");svg.setAttribute("aria-hidden","true");line(svg,net(s,P.slice(-40)),96,30,3,false);return svg}
 
 /* ---------- shared bits ---------- */
 function meter(conf,d){var m=el("span","meter "+(d==="flat"?"":d)),i=el("i");i.style.width=Math.max(4,Math.min(100,conf))+"%";m.appendChild(i);return m}
@@ -649,6 +666,9 @@ function stockCard(s){var f=s.forecast,d=f&&f.dir?dirOf(f.dir):"flat",b=el("butt
   if(V&&isNum(V.ratio)&&V.ratio>=1.8)bd.appendChild(el("span","pill warn","מחזור חריג: פי "+V.ratio.toFixed(1)+" מהרגיל"));
   var de=F.earnings?daysTo(F.earnings):null;if(de!==null&&de>=0&&de<=14)bd.appendChild(el("span","pill","דוחות "+inDays(de)));
   if(isNum(F.target)&&isNum(s.price)&&s.price>0){var up=(F.target/s.price-1)*100;if(Math.abs(up)>=15)bd.appendChild(el("span","pill "+(up>0?"up":"down"),"יעד אנליסטים \u2066"+(up>0?"+":"")+Math.round(up)+"%\u2069"))}
+  var xn=exNow(s),xf=exNext(s);
+  if(xn)bd.appendChild(el("span","pill",xn.a==null?"יום האקס לדיבידנד":"דיבידנד "+divSum(s,xn.a)+" ירד מהמחיר"));
+  else if(xf&&xf.n<=7)bd.appendChild(el("span","pill",(xf.a!=null?"דיבידנד "+divSum(s,xf.a)+", ":"")+"יום האקס "+inDays(xf.n)));
   if(s.muted)bd.appendChild(el("span","pill","🔕 התראות מושתקות"));
   if(Array.isArray(s.alerts)&&s.alerts.length)bd.appendChild(el("span","pill","🔔 "+s.alerts.map(function(a){return (a.side==="above"?"מעל ":"מתחת ל-")+a.price}).join(", ")));
   if(bd.firstChild)b.appendChild(bd);
@@ -728,9 +748,13 @@ function drawChart(){var host=S.chartHost,s=stock(S.sel);if(!host||!s)return;cle
   cp.appendChild(top);
   var read=el("div","read"),rb=el("b","num"),rt=el("span","num mute"),rc=el("span");add(read,rb,rc,rt);cp.appendChild(read);
   var wrap=el("div","chartwrap"),svg=document.createElementNS(NS,"svg");svg.setAttribute("class","chart");svg.setAttribute("role","img");svg.setAttribute("aria-label","גרף מחיר");
-  var g=line(svg,P,600,200,10,true),cl=el("div","cline"),cd=el("div","cdot");add(wrap,svg,cl,cd);cp.appendChild(wrap);
+  var gain=function(i){return P[0].p?P[i].p/(P[0].p*divK(s,P[0].t,P[i].t))-1:0};
+  var g=line(svg,P,600,200,10,true,gain(P.length-1)>=0),cl=el("div","cline"),cd=el("div","cdot");add(wrap,svg,cl,cd);cp.appendChild(wrap);
+  var DV=(s.divs||[]).filter(function(x){return x&&isNum(x.k)&&x.k<=.99&&x.d>ilDay(P[0].t)&&x.d<=ilDay(P[P.length-1].t)});
+  DV.forEach(function(x){var i=0;while(i<P.length-1&&ilDay(P[i].t)<x.d)i++;var f=g.X(Math.max(0,i-.5))/g.w,m=el("div","dline"),t=el("span",null,"דיבידנד");
+    m.style.left=(f*100)+"%";t.style[f>.5?"right":"left"]="4px";m.appendChild(t);wrap.insertBefore(m,cl)});
   function at(i,scrub){var p=P[i];rb.textContent=fmtPrice({price:p.p,currency:s.currency});rt.textContent=fmtTime(p.t);
-    clear(rc);if(isNum(P[0].p)&&P[0].p)rc.appendChild(chg((p.p/P[0].p-1)*100));
+    clear(rc);if(isNum(P[0].p)&&P[0].p)rc.appendChild(chg(gain(i)*100));
     cl.style.left=cd.style.left=(g.X(i)/g.w*100)+"%";cd.style.top=(g.Y(p.p)/g.h*100)+"%";cl.hidden=!scrub}
   function move(e){var b=svg.getBoundingClientRect();if(!b.width)return;var f=Math.max(0,Math.min(1,(e.clientX-b.left)/b.width));S.scrub=true;at(Math.round(f*(P.length-1)),true)}
   function end(){S.scrub=false;at(P.length-1,false)}
@@ -738,7 +762,9 @@ function drawChart(){var host=S.chartHost,s=stock(S.sel);if(!host||!s)return;cle
   wrap.addEventListener("pointerup",function(e){if(e.pointerType!=="mouse")end()});wrap.addEventListener("pointerleave",end);wrap.addEventListener("pointercancel",end);
   at(P.length-1,false);
   var ax=el("div","axis");add(ax,el("span","num",axl(P[P.length-1].t,intra)),el("span","num","נמוך "+fmtNum(g.min)+" · גבוה "+fmtNum(g.max)),el("span","num",axl(P[0].t,intra)));
-  cp.appendChild(ax);host.appendChild(cp)}
+  cp.appendChild(ax);
+  if(DV.length)cp.appendChild(el("p","sub",DV.map(function(x){return "ב-"+shortDay(x.d+"T12:00:00")+" ירד מהמחיר דיבידנד של "+divSum(s,x.a)+" ("+((1-x.k)*100).toFixed(1)+"%)"}).join(", ")+". האחוזים כאן כבר בלי הדיבידנד."));
+  host.appendChild(cp)}
 function sentences(t){var parts=String(t||"").split(/([.!?]+)\s+/),out=[];   /* a dot inside a number (4.1%) is not followed by a space, so it never splits */
   for(var i=0;i<parts.length;i+=2){var x=((parts[i]||"")+(parts[i+1]||"")).trim();if(x)out.push(x)}return out}
 function toggle(key,label){var b=el("button","more",label);b.type="button";b.addEventListener("click",function(){S.open[key]=!S.open[key];renderDetail()});return b}
@@ -790,6 +816,9 @@ function renderDetailInner(){var box=clear($("detail")),s=stock(S.sel);
   var r=el("div");S.headPrice=r;paintHead(s);head.appendChild(r);box.appendChild(head);
   box.appendChild(actionBar(s));
   if(s.statusNote){var inf=el("div","info dfull");inf.appendChild(el("p",null,s.statusNote));box.appendChild(inf)}
+  var xd=exNow(s);if(xd){var xi=el("div","info dfull");xi.appendChild(el("p",null,xd.a==null?
+    "ב-"+shortDay(xd.d+"T12:00:00")+" היה יום האקס של המניה, והסכום של הדיבידנד עוד לא ידוע לבוט. חלק מהשינוי במחיר, או כולו, יכול להיות הדיבידנד."
+    :"ב-"+shortDay(xd.d+"T12:00:00")+" המניה נסחרה לראשונה בלי דיבידנד של "+divSum(s,xd.a)+" למניה (יום האקס). "+(xd.raw<0?"באפליקציות מסחר זה נראה כמו "+fpi(xd.raw)+", אבל ":"")+"הסכום הזה משולם למי שהחזיק בה בסגירה הקודמת. בלי הדיבידנד השינוי הוא "+fpi(s.changePct)+"."));box.appendChild(xi)}
   var main=el("div","dcol"),side=el("div","dcol");add(box,main,side);
   S.chartHost=el("div");main.appendChild(S.chartHost);drawChart();
 
@@ -841,11 +870,14 @@ function renderDetailInner(){var box=clear($("detail")),s=stock(S.sel);
     F=F||{};var cur=s.currency==="ILS"?" ₪":s.currency==="USD"?" $":"";
     if(isNum(F.marketCap))kv("שווי שוק",bigNum(F.marketCap)+cur);
     if(NYP)kv("המחיר בניו יורק",NYP);
+    var XF=exNext(s),XL=(s.divs||[])[(s.divs||[]).length-1];
+    if(XF)kv("דיבידנד קרוב",(XF.a!=null?divSum(s,XF.a)+" למניה, ":"")+"יום האקס "+fmtDay(XF.d+"T12:00:00")+(XF.n>1?" ("+inDays(XF.n)+")":""));
+    if(XL&&isNum(XL.a))kv("דיבידנד אחרון",divSum(s,XL.a)+" למניה"+(isNum(XL.k)?" ("+((1-XL.k)*100).toFixed(1)+"% מהמחיר)":"")+", יום האקס "+shortDay(XL.d+"T12:00:00"));
     if(isNum(F.pe)||isNum(F.fpe))kv("מכפיל רווח",[isNum(F.pe)?fmtNum(F.pe,1)+" (12 חודשים אחרונים)":"",isNum(F.fpe)?fmtNum(F.fpe,1)+" (צפוי)":""].filter(Boolean).join(" · "));
     if(V&&isNum(V.ratio))kv("מחזור מסחר עד עכשיו",(V.ratio>=1.8?"חריג: ":"")+"פי "+V.ratio.toFixed(1)+" מהממוצע של 20 ימים");
     if(isNum(F.target)){var t=fmtPrice({price:F.target,currency:s.currency});if(isNum(s.price)&&s.price>0)t+=" ("+(F.target>=s.price?"+":"")+Math.round((F.target/s.price-1)*100)+"% מהמחיר)";
       kv("יעד ממוצע של אנליסטים",t+(isNum(F.analysts)?", "+F.analysts+" אנליסטים":"")+(REC[F.rec]?" · המלצה: "+REC[F.rec]:""))}
-    if(F.earnings){var dd2=daysTo(F.earnings);kv("דוחות הבאים",fmtDay(F.earnings+"T12:00:00Z")+(dd2!==null&&dd2>=0?" ("+inDays(dd2)+")":"")+(isNum(F.epsEst)?" · צפי רווח למניה "+fmtNum(F.epsEst,2):"")+(isNum(F.revEst)?" · צפי הכנסות "+bigNum(F.revEst):""))}
+    if(F.earnings){var dd2=daysTo(F.earnings);kv("דוחות הבאים",fmtDay(F.earnings+"T12:00:00Z")+(dd2!==null&&dd2>=0?" ("+inDays(dd2)+")":"")+(isNum(F.epsEst)?" · צפי רווח למניה "+cpx(F.finCurrency||s.currency,F.epsEst):"")+(isNum(F.revEst)?" · צפי הכנסות "+bigNum(F.revEst)+((F.finCurrency||s.currency)==="USD"?" $":" ₪"):""))}
     var EN=s.earningsNote;if(EN&&EN.kind==="post"&&isNum(EN.move))kv("אחרי הדוחות האחרונים","\u2066"+(EN.move>0?"+":"")+EN.move.toFixed(1)+"%\u2069 מאז הסגירה שלפני הדוחות");
     if(EN&&EN.kind==="pre"&&EN.text)kv("לקראת הדוחות",EN.text);
     if(isNum(F.beta))kv("תנודתיות מול השוק (בטא)",fmtNum(F.beta,2)+(F.beta>1.3?", תנודתית מהשוק":F.beta<0.7?", יציבה מהשוק":""));
@@ -1057,7 +1089,7 @@ function request(name){if(!S.db&&S.mode==="static"){var n0=String(name||"").trim
 
 /* ---------- simulated account and daily goal ---------- */
 var SCOL={follow:"var(--accent)",confident:"#7a4fd1",every:"#1489a3",longshort:"#c96a14",hold:"var(--mute)"};
-var SIDE_L={deposit:"הפקדה ראשונית",buy:"קנייה",sell:"מכירה",short:"מכירה בחסר",cover:"סגירת חסר",tax:"תשלום מס",adjust:"התאמה"};
+var SIDE_L={deposit:"הפקדה ראשונית",buy:"קנייה",sell:"מכירה",short:"מכירה בחסר",cover:"סגירת חסר",tax:"תשלום מס",adjust:"התאמה",dividend:"דיבידנד"};
 function mchart(series,fmt){var NS="http://www.w3.org/2000/svg",svg=document.createElementNS(NS,"svg"),W=320,H=150,pd=8;
   svg.setAttribute("class","mchart");svg.setAttribute("viewBox","0 0 "+W+" "+H);svg.setAttribute("preserveAspectRatio","none");svg.setAttribute("role","img");
   var all=[],n=0;series.forEach(function(s){s.pts.forEach(function(v){all.push(v)});n=Math.max(n,s.pts.length)});
@@ -1109,7 +1141,7 @@ function renderPaper(){var P=S.paper,root=clear($("paperRoot"));
   if(Math.abs(A.pnlIls)>=0.5){var bb=el("b",tone(A.pnlIls)+" num",ils(Math.abs(A.pnlIls)).replace(/[\u2066\u2069]/g,"")+" ("+Math.abs(A.ret).toFixed(2)+"%)");v.appendChild(bb)}
   v.appendChild(document.createTextNode(", אחרי עמלות."));p1.appendChild(v);p1.appendChild(el("p","note",A.desc));
   var st=el("div","state");add(st,srow("התחלנו עם",A.start),srow("עסקאות שנסגרו",A.realizedGross,{signed:true,small:A.trades?A.trades+" עסקאות, "+A.wins+" ברווח":"עוד לא נסגרה עסקה"}),
-    srow("החזקות פתוחות",A.openPnl,{signed:true,small:A.positions.length+" מניות, לפי המחיר האחרון"}),A.adjust?srow("התאמה חשבונאית",A.adjust,{signed:true}):null,
+    srow("החזקות פתוחות",A.openPnl,{signed:true,small:A.positions.length+" מניות, לפי המחיר האחרון"}),A.dividends?srow("דיבידנדים",A.dividends,{signed:true,small:"אחרי ניכוי מס של 25% במקור"}):null,A.adjust?srow("התאמה חשבונאית",A.adjust,{signed:true}):null,
     srow("עמלות ששולמו",-A.fees,{signed:true,cls:A.fees?"c-down":""}),srow("שווי החשבון",A.value,{total:true,pct:A.ret}),
     srow("מס שנצבר",-A.taxDue,{signed:true,cls:A.taxDue?"c-down":"",small:Math.round(P.taxRate*100)+"% על רווח נקי של "+ils(Math.max(0,A.taxable))+" מעסקאות שנסגרו השנה"}),
     srow("נשאר אחרי מס",A.afterTax,{total:true,pct:A.afterTaxRet}));p1.appendChild(st);
@@ -1130,13 +1162,13 @@ function renderPaper(){var P=S.paper,root=clear($("paperRoot"));
   if(A.shortDebt>0.5)p2.appendChild(el("p","note","מול הביטחונות יש חוב: מניות שנמכרו בחסר ושוות עכשיו "+ils(A.shortDebt)+". אם הן יורדות, ההפרש הוא רווח."));
   p2.appendChild(el("p","note","מחזור: "+ils(A.turnover)+" נקנו ונמכרו עד עכשיו, ועליהם שולמו "+ils(A.fees)+" עמלות."));
   if(A.positions.length){p2.appendChild(el("p","lbl","ההחזקות"));A.positions.forEach(function(x,i){var r=el("div","lrow"+(i?"":" first")),t=el("span","t",x.name);if(x.side==="short")t.appendChild(el("span","tag","בחסר"));
-      add(r,t,money(x.valueIls,false,"v"),el("span","m",x.qty.toLocaleString("en-US")+" מניות, "+(x.side==="short"?"נמכרו":"נקנו")+" ב-"+cpx(x.cur,x.entry)+", עכשיו "+cpx(x.cur,x.last)),el("span","m2 num "+tone(x.pnlIls),ils(x.pnlIls,true)+" ("+fmtPct(x.pnl)+")"));p2.appendChild(r)})}
+      add(r,t,money(x.valueIls,false,"v"),el("span","m",x.qty.toLocaleString("en-US")+" מניות, "+(x.side==="short"?"נמכרו":"נקנו")+" ב-"+cpx(x.cur,x.entry)+", עכשיו "+cpx(x.cur,x.last)+(x.divIls?", כולל "+ils(x.divIls)+" דיבידנד":"")),el("span","m2 num "+tone(x.pnlIls),ils(x.pnlIls,true)+" ("+fmtPct(x.pnl)+")"));p2.appendChild(r)})}
   else p2.appendChild(el("p","note","אין החזקות כרגע. כל הכסף במזומן."));root.appendChild(p2);
 
   /* 3. every movement of cash */
   var p3=el("div","panel"),L=A.ledger||[],show=S.pled?L:L.slice(0,6);p3.appendChild(el("h3",null,"יומן תנועות"));p3.appendChild(el("p","note","כל פקודה, כמה היא הייתה שווה, כמה עמלה ירדה, וכמה מזומן נשאר אחריה."));
   show.forEach(function(e,i){var r=el("div","lrow"+(i?"":" first")),t=el("span","t",(SIDE_L[e.side]||e.side)+(e.name?" · "+e.name:""));add(r,t,money(e.d,true,"v"));var w=el("div","w");w.appendChild(el("span",null,fmtTime(e.at)));
-    if(e.qty)w.appendChild(el("span",null,"\u2066"+e.qty.toLocaleString("en-US")+" × "+unit(e.cur)+fmtNum(e.p)+"\u2069, שווי "+ils(e.value)));if(e.fee)w.appendChild(el("span",null,"עמלה "+ils(e.fee)));
+    if(e.qty)w.appendChild(el("span",null,"\u2066"+e.qty.toLocaleString("en-US")+" × "+unit(e.cur)+fmtNum(e.p)+"\u2069, שווי "+ils(e.value)));if(e.fee)w.appendChild(el("span",null,"עמלה "+ils(e.fee)));if(e.side==="dividend"&&e.tax)w.appendChild(el("span",null,"מס במקור "+ils(e.tax)));
     if(isNum(e.pnl))w.appendChild(el("span",tone(e.pnl),(e.pnl>=0?"רווח ":"הפסד ")+ils(Math.abs(e.pnl))+" בעסקה"));if(e.note)w.appendChild(el("span",null,e.note));w.appendChild(el("span",null,"יתרת מזומן "+ils(e.cash)));r.appendChild(w);p3.appendChild(r)});
   if(L.length>6){var mb=el("button","more",S.pled?"פחות":"כל "+L.length+" התנועות האחרונות");mb.type="button";mb.onclick=function(){S.pled=!S.pled;renderPaper()};p3.appendChild(mb)}root.appendChild(p3);
 

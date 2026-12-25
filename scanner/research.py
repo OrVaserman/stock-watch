@@ -17,6 +17,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+import dividends
 import outside
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -26,6 +27,7 @@ MODEL = ROOT / "docs" / "model.json"        # the fitted forecasting model and i
 HOURS = ROOT / "docs" / "hours.json"        # what prices did outside regular trading hours
 
 BAR_PERIOD = "5y"
+BARS_V = 2                   # 2: dividends taken out by dividends.py; what an older version kept is fetched anew
 BARS_PER_SCAN = 25           # tickers refreshed in one scan at most, and
 BARS_SECONDS = 40            # the time one scan may spend on it
 ARCHIVE_MAX = 40000          # events kept; at the present pace that is most of a year
@@ -75,11 +77,21 @@ def universe(stocks):
 
 
 def fetch_daily(ticker):
-    """Years of daily bars, adjusted for splits and dividends: {d, o, h, l, c, v} as parallel lists."""
+    """Years of daily bars, adjusted for splits and dividends: {d, o, h, l, c, v} as parallel lists.
+
+    The source's own adjusted prices are not used. In Tel Aviv it takes a dividend given in agorot for shekels, so its
+    "adjusted" prices still held 99 hundredths of every dividend: Aryt's ex-dividend day of Aug 28 2026 was a fall of
+    21.2% there, and 7.1% on the exchange. And Next Vision's prices change from shekels to agorot in May 2026."""
     import yfinance as yf
-    hist = yf.Ticker(ticker).history(period=BAR_PERIOD, interval="1d", auto_adjust=True)
+    tk = yf.Ticker(ticker)
+    hist = tk.history(period=BAR_PERIOD, interval="1d", auto_adjust=False)
+    divs = dividends.read(tk, hist)
     hist = hist.dropna(subset=["Close"])
-    r = lambda col: [round(float(x), 4) for x in hist[col].tolist()]
+    raw = [(t, float(c)) for t, c in hist["Close"].items()]
+    level = dividends.same_unit(raw)                         # the closes in one unit
+    whole, _ = dividends.adjust(level, divs)                 # and without the dividends
+    k = [b / a if a else 1.0 for (_, a), (_, b) in zip(raw, whole)]
+    r = lambda col: [round(float(x) * f, 4) for x, f in zip(hist[col].tolist(), k)]
     return {"d": [i.date().isoformat() for i in hist.index], "o": r("Open"), "h": r("High"), "l": r("Low"),
             "c": r("Close"), "v": [int(x) if x == x else 0 for x in hist["Volume"].tolist()]}
 
@@ -87,6 +99,9 @@ def fetch_daily(ticker):
 def refresh_bars(bars, tickers, today, fetch=fetch_daily, per_scan=BARS_PER_SCAN):
     """Bring a few tickers up to date: the ones never fetched first, then the stalest. Returns how many."""
     book = bars.setdefault("t", {})
+    if bars.get("v") != BARS_V:                 # kept until its turn comes, but not counted as today's
+        for b in book.values():
+            b["asof"] = ""
     for t in list(book):
         if t not in dict(tickers):
             del book[t]                         # a stock that left the watchlist
@@ -109,7 +124,7 @@ def refresh_bars(bars, tickers, today, fetch=fetch_daily, per_scan=BARS_PER_SCAN
         else:
             book[t] = {"d": [], "o": [], "h": [], "l": [], "c": [], "v": [], "asof": today, "role": dict(tickers)[t],
                        "err": True}
-    bars["v"] = 1
+    bars["v"] = BARS_V
     return done
 
 

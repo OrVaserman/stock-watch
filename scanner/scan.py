@@ -21,6 +21,7 @@ from zoneinfo import ZoneInfo
 
 import requests
 
+import dividends
 import hebrew
 import model as fmodel
 import paper
@@ -161,6 +162,8 @@ READ_FEW, READ_SOON_MIN = 8, 10      # a call is worth making for so many new st
 THESIS_MAX_PER_RUN = 3
 MODEL_SECONDS = 150          # model time allowed per scan, so a slow or busy model never delays prices and alerts
 CLOCK = {"start": 0.0}
+THESIS_V = 2                 # one higher and every analysis is written again, THESIS_MAX_PER_RUN on a scan
+THESIS_NEW_DAYS, THESIS_OLD_DAYS = 14, 135      # a company's news and its earlier news, in days
 CLAUDE_THESIS_DAYS = 3       # a thesis written by Claude is kept this long before the free model may replace it
 CATEGORIES = ("banks", "ai", "defense", "tech", "chips", "aviation", "other")
 SECTOR_OF = {"tech": "ai", "chips": "ai"}        # stocks that move together, whatever their label: AMD, Nvidia, Anthropic
@@ -202,7 +205,10 @@ TYPE_LABELS = {
     "dilution": "גיוס הון או מכירת מניות", "analyst": "המלצת אנליסטים", "management": "שינוי בהנהלה",
     "ipo": "הנפקה", "product": "מוצר או אבן דרך", "insider": "עסקאות מנהלים", "filing": "דיווח רשמי", "delay": "דחייה או עיכוב",
     "social": "רשתות חברתיות", "statement": "הצהרת הנהלה", "macro": "מאקרו", "geopolitics": "גיאופוליטיקה", "other": "חדשות",
+    "dividend": "דיבידנד",
 }
+WHY_HE["dividend"] = ("דיבידנד הוא כסף שהחברה מחלקת לבעלי המניות. ביום האקס מחיר המניה יורד בערך בסכום הזה, וזו לא ירידה: "
+                      "הכסף מגיע למי שהחזיק במניה יום לפני כן.")
 NEGATIONS = ["denies", "denied", "rejects", "no plans", "not ", "cancels", "cancelled", "canceled", "scraps",
              "calls off", "מכחיש", "הכחיש", "בוטל", "ביטלה", "מבטלת", "לא "]
 AMOUNT_RE = re.compile(r"\d[\d.,]*\s?(billion|bn\b|מיליארד)", re.I)
@@ -373,10 +379,12 @@ def impact_word(d):
 
 # ---- data sources (each returns plain data; failures return empty) ----------
 def fetch_prices(ticker):
-    """Daily closes for the last 3 months: list of (datetime, close), currency."""
+    """The last 3 months: daily closes [(datetime, close)], their currency, quarter-hour closes of the last days, daily
+    volumes, and the dividends {ex-dividend day: amount}, which are not taken out of the closes (see dividends.py)."""
     import yfinance as yf
     tk = yf.Ticker(ticker)
     hist = tk.history(period="3mo", interval="1d", auto_adjust=False)
+    divs = dividends.read(tk, hist)
     closes = [(idx.to_pydatetime(), float(c)) for idx, c in hist["Close"].dropna().items()]
     volumes = [float(v) for v in hist["Volume"].fillna(0).tolist()] if "Volume" in hist else []
     try:
@@ -389,7 +397,7 @@ def fetch_prices(ticker):
         intraday = [(idx.to_pydatetime(), float(c)) for idx, c in bars["Close"].dropna().items()]
     except Exception:
         pass
-    return closes, currency, intraday, volumes
+    return closes, currency, intraday, volumes, divs
 
 
 def fetch_outside(ticker):
@@ -398,6 +406,17 @@ def fetch_outside(ticker):
     import yfinance as yf
     bars = yf.Ticker(ticker).history(period="5d", interval="15m", prepost=True, auto_adjust=False)
     return [(aware(t.to_pydatetime()), float(c)) for t, c in bars["Close"].dropna().items()]
+
+
+def tidy_facts(f):
+    """The key facts without profit multiples that say nothing: one of a company that expects a loss, and a Tel Aviv
+    share's expected one where Yahoo set its price in agorot against a forecast in dollars (5,878 for Next Vision, whose
+    multiple on the last year's profit is 36)."""
+    pe, fpe = f.get("pe"), f.get("fpe")
+    if isinstance(fpe, (int, float)) and (fpe <= 0 or (str(f.get("currency")).upper() == "ILA"
+                                                       and not (isinstance(pe, (int, float)) and pe / 3 < fpe < pe * 3))):
+        f.pop("fpe")
+    return f
 
 
 def fetch_fundamentals(ticker):
@@ -411,7 +430,11 @@ def fetch_fundamentals(ticker):
             "targetHighPrice": "targetHi", "targetLowPrice": "targetLo", "numberOfAnalystOpinions": "analysts",
             "recommendationKey": "rec", "dividendYield": "divYield", "beta": "beta", "sector": "sector",
             "industry": "industry", "financialCurrency": "finCurrency", "currency": "currency"}
-    out = {v: info[k] for k, v in keys.items() if info.get(k) not in (None, "", "none")}
+    out = tidy_facts({v: info[k] for k, v in keys.items() if info.get(k) not in (None, "", "none")})
+    last = info.get("regularMarketPrice") or info.get("currentPrice")
+    div = dividends.announced(info, last / (100 if str(info.get("currency")).upper() == "ILA" else 1) if last else None)
+    if div:
+        out["div"] = div
     try:
         cal = tk.calendar or {}
         dates = cal.get("Earnings Date") if isinstance(cal, dict) else None
@@ -469,7 +492,39 @@ NAMES_HE = {"Anthropic": "אנתרופיק", "Palantir": "פלנטיר", "Kratos
             "NVIDIA": "אנבידיה", "Claude": "Claude", "OpenAI": "OpenAI", "Elbit Systems": "אלביט מערכות",
             "Elbit": "אלביט", "Rafael": "רפאל", "El Al": "אל על", "Bank Hapoalim": "בנק הפועלים", "Hapoalim": "הפועלים",
             "Israel Aerospace Industries": "התעשייה האווירית", "Anduril": "אנדוריל", "AeroVironment": "AeroVironment",
-            "Next Vision": "נקסט ויז'ן", "Aryt": "ארית", "Bet Shemesh Engines": "מנועי בית שמש"}
+            "Next Vision": "נקסט ויז'ן", "Aryt": "ארית", "Bet Shemesh Engines": "מנועי בית שמש",
+            "Advanced Micro Devices": "AMD"}
+GENERIC_HE = {"בנק", "מנועי", "חברת", "קבוצת", "תעשיות", "תעשייה", "מערכות", "בית"}      # words many companies share
+
+
+def he_name(st):
+    """A company's name as a Hebrew text should have it: אנבידיה for NVIDIA, ארית תעשיות for Aryt, AMD for AMD."""
+    name = st.get("name") or ""
+    if HEB_RE.search(name):
+        return name
+    both = f"{name} {st.get('nameEn') or ''}"
+    return next((he for en, he in NAMES_HE.items() if re.search(rf"\b{re.escape(en)}\b", both)), name)
+
+
+def lost_name(title, he, st, subject=2):
+    """Is an English headline about this company, while its Hebrew version names the company nowhere? Then the reader
+    dropped the name or wrote another firm's in its place. On Dec 25 2026 a piece on Aryt's dividend was shown as one on
+    Ashot Ashkelon's, and a price target for AMD as one for Nvidia. A headline that only mentions the company in passing
+    may leave it out."""
+    def soft(t):                                 # קארמן and קרמן are one name
+        return re.sub("[אוי'\"׳״]", "", t)
+    marks = [str(m).lower() for m in list(st.get("match") or []) + [st.get("display") or ""] if m]
+    low, text = (title or "").lower(), str(he or "").lower()
+    at = [m.start() for w in marks if not HEB_RE.search(w)
+          for m in re.finditer(rf"(?<![a-z0-9]){re.escape(w)}(?![a-z0-9])", low)]
+    if HEB_RE.search(title or "") or not at or (subject != 2 and min(at) > 0):
+        return False
+    known = {he_name(st).lower(), *marks}
+    for w in he_name(st).lower().split():
+        w = w[1:] if w.startswith("ה") and len(w) > 4 else w
+        if len(w) >= 3 and w not in GENERIC_HE:
+            known.add(w)
+    return not any(w in text or (len(soft(w)) >= 3 and soft(w) in soft(text)) for w in known)
 
 
 STOP = set("the a an and or of to in on for with by as at from its after over into is are was be will new says said "
@@ -1015,6 +1070,11 @@ def num(v):
     return f"{LRM}{v:g}{LRM}"
 
 
+def money_of(currency):
+    """How an amount is written for a stock of this currency: 2.08 ₪, $0.25."""
+    return lambda v: f"{num(round(v, 2))} ₪" if currency == "ILS" else f"${num(round(v, 2))}"
+
+
 def say(text):
     """A short plain reply to a command."""
     return send_telegram(rtl(esc(text)))
@@ -1522,10 +1582,11 @@ BUDGET = {"used": 0}   # model calls made today, kept in data.json between runs
 
 CLASSIFY_SYSTEM = """You classify financial news headlines for a personal stock watchlist. Headlines are in Hebrew or English.
 For every item decide how the news is likely to affect that company's share price. Think about what actually happened, not about which words appear: a denial, a cancelled deal, a rumor, or bad news phrased politely must be read correctly.
-Return only JSON: {"items":[{"i":<index>,"relevant":<true|false>,"type":<one of: earnings, deal, contract, legal, dilution, analyst, management, statement, ipo, product, macro, geopolitics, other>,"dir":<1 up, -1 down, 0 unclear or neutral>,"weight":<1-5>,"he":<the headline translated into natural Hebrew; if it is already Hebrew, copy it>,"why":<1-2 short Hebrew sentences: what happened and why it matters for this company's business>,"effect":<1 short Hebrew sentence: the likely effect on the share price and what it depends on>,"size":<expected price effect: 0 none, 1 small under 1%, 2 medium 1-3%, 3 large over 3%>,"horizon":<"days", "weeks" or "months": when the effect is likely to show>,"kind":<"fact" a new event, decision or number | "plan" something announced for the future | "opinion" analysis, a forecast, a recommendation or commentary | "move" a report or explanation of a share-price move that already happened | "recap" old news repeated or summarised>,"subject":<2 the company is the main subject, 1 one of several, 0 only mentioned>,"again":<1 | 0, see already_told>,"effects":{"banks":<-1|0|1>,"ai":<-1|0|1>,"defense":<-1|0|1>,"tech":<-1|0|1>,"chips":<-1|0|1>,"aviation":<-1|0|1>}}]}
+Return only JSON: {"items":[{"i":<index>,"relevant":<true|false>,"type":<one of: earnings, deal, contract, legal, dilution, dividend, analyst, management, statement, ipo, product, macro, geopolitics, other>,"dir":<1 up, -1 down, 0 unclear or neutral>,"weight":<1-5>,"he":<the headline translated into natural Hebrew; if it is already Hebrew, copy it>,"why":<1-2 short Hebrew sentences: what happened and why it matters for this company's business>,"effect":<1 short Hebrew sentence: the likely effect on the share price and what it depends on>,"size":<expected price effect: 0 none, 1 small under 1%, 2 medium 1-3%, 3 large over 3%>,"horizon":<"days", "weeks" or "months": when the effect is likely to show>,"kind":<"fact" a new event, decision or number | "plan" something announced for the future | "opinion" analysis, a forecast, a recommendation or commentary | "move" a report or explanation of a share-price move that already happened | "recap" old news repeated or summarised>,"subject":<2 the company is the main subject, 1 one of several, 0 only mentioned>,"again":<1 | 0, see already_told>,"effects":{"banks":<-1|0|1>,"ai":<-1|0|1>,"defense":<-1|0|1>,"tech":<-1|0|1>,"chips":<-1|0|1>,"aviation":<-1|0|1>}}]}
 Rules:
 - relevant=false when the headline is not really about this company (a person with the same name, another firm), is a duplicate rewording of general chatter, or has no bearing on its value. For company "macro", relevant=true only for real events that move markets: central bank decisions, inflation data, war or ceasefire, export rules, large government budgets.
 - weight is materiality relative to company size: 1 routine mention, 2 minor, 3 meaningful, 4 major (large contract, results far from expectations, IPO date or price set), 5 exceptional.
+- A dividend declared or approved is type "dividend", dir 0. Weigh it by its share of marketCap: under 1% is 1, about 1-3% is 2, 3% or more is 4. The price drops by it on the ex-dividend day, which is no loss.
 - Results that only match expectations are weight 2 even if called a record. An acquisition is not automatically positive for the buyer: an expensive or debt-funded one is 0 or -1.
 - type "statement" is a public statement by the company's CEO, founder, chair or controlling shareholder: a post on X, an essay, an interview, testimony. Read what was actually said. A leader calling to slow, pause or restrict the company's own industry, warning about demand, hinting at dilution or a sale of shares, or changing strategy is weight 3 or more, and usually -1 even when it sounds responsible, because it lowers growth expectations. Routine promotional remarks are weight 1.
 - For private or pre-IPO companies dir describes the effect on the company's value and IPO prospects.
@@ -1544,6 +1605,8 @@ Hebrew style for "he", "why" and "effect":
 - Use these spellings: {glossary}. Product and model names stay in English (Claude, Mythos, Gemini, F-35, RATTLER).
   Tickers stay as they are (AMD, KTOS). Translate CEO as מנכ"ל, Fed as הפד, AI model as מודל (never דגם),
   data center as מרכז נתונים, guidance as תחזית, analyst price target as מחיר יעד.
+- companyHe is the company's name in Hebrew text. When "he", "why" or "effect" name the company, write it so (a short
+  form is fine), and never the name of another company in its place.
 - Write only Hebrew letters, digits and these English names; never Arabic, Russian or other scripts.
 - Full sentences that end with a period; no sentence cut off in the middle."""
 CLASSIFY_SYSTEM = CLASSIFY_SYSTEM.replace("{glossary}", ", ".join(
@@ -1554,7 +1617,12 @@ CLASSIFY_SYSTEM = CLASSIFY_SYSTEM.replace("{glossary}", ", ".join(
                                   "AeroVironment": "AeroVironment", "Nscale": "Nscale", "OpenAI": "OpenAI"}.items()))
 
 THESIS_SYSTEM = """You write a reasoned investment thesis for one company, for a private investor's personal tracker. Write in Hebrew. This is analysis, not advice: never tell the reader to buy or sell.
-Use the facts supplied (status, price statistics, recent classified headlines, sentiment, forecast track record) together with your general knowledge of the company's business. The supplied facts are newer than your knowledge and override it. Do not invent numbers or events; if the material is thin, say so.
+Use the facts supplied (status, key figures, price statistics, classified headlines, sentiment, forecast track record) together with your general knowledge of the company's business. The supplied facts are newer than your knowledge and override it. Do not invent numbers or events; if the material is thin, say so.
+The headlines come in three lists: own_recent, the company's own of the last two weeks; own_earlier, its own weighty ones of the months before; general, news on the economy and the world that touches its sector.
+- Build the analysis on the company's own events, with their sums and months: results, orders, the order backlog, payouts, management. When its last two weeks were quiet, say so in a few words and rest on own_earlier. Never write that the company reported nothing lately when own_earlier holds its reports.
+- Use a general item only when you can say how it reaches this company's own sales, costs or financing. A chip-export rule says nothing about a maker of fuzes. With no such link, leave general news out.
+- key_figures: work in the ones that matter for the case (market value, profit multiple, analysts' target, the distance from the year's high, the next results date). price_stats are net of dividends: a dividend lowers the price on its ex-dividend day and is no loss. dividends lists the latest payouts, in percent of the price.
+- Every point must be one that would be wrong or odd for another company in the sector. "Benefits from high demand", "exposed to volatility" or "future contracts will tell" say nothing.
 Reason like an analyst: what the company did recently, what that shows about its direction, what the price already reflects, and what could break the story. Weigh second-order effects (how a deal is financed, when contract revenue arrives, what a rate change does to margins and to credit losses).
 Return only JSON: {"score":<-100..100, overall lean>,"summary":<3-5 sentences>,"bull":[<2-4 specific points>],"bear":[<2-4 specific points>],"watch":[<2-4 concrete things that would change the view>]}"""
 
@@ -1818,6 +1886,7 @@ def refine_with_model(candidates, stocks_by_id, granted=None, waits=None, ripe=N
         for i, e in enumerate(chunk):
             st = stocks_by_id.get(e["stockId"], {})
             payload.append({"i": i, "company": st.get("nameEn") or st.get("name") or "macro",
+                            **({"companyHe": he_name(st)} if st else {}),
                             "sector": st.get("category", "macro"), "status": st.get("status", ""),
                             "headline": bare_title(e["title"], e.get("source", "")), "source": e["source"]})
             if e.get("snippet"):
@@ -1842,6 +1911,11 @@ def refine_with_model(candidates, stocks_by_id, granted=None, waits=None, ripe=N
                 continue
             is_macro = e["stockId"] == "macro"
             READ_IDS.add(e["id"])
+            big = None if is_macro or not item.get("relevant", True) or item.get("kind") in ("opinion", "move", "recap") \
+                else big_dividend(e["stockId"], e["title"])
+            if big:
+                kind, w, d = "dividend", max(w, 4), 0
+                item = dict(item, effect=big["effect"], size=0)
             e.update(classifiedBy="model", norule=False, relevant=bool(item.get("relevant", True)), rule=kind,
                      label=TYPE_LABELS[kind], weight=w, dir=0 if is_macro else d,
                      impact=impact_word(0 if is_macro else d), summary=clip(clean_he(item.get("why") or item.get("reason") or ""), 400),
@@ -1850,7 +1924,9 @@ def refine_with_model(candidates, stocks_by_id, granted=None, waits=None, ripe=N
             heard = kind == "statement" and w >= 3 and item.get("kind") != "opinion" and item.get("subject") != 0
             e["important"] = e["relevant"] and e["quality"] >= 0.6 and (w >= 4 or heard)
             he = clean_he(str(item.get("he") or "").strip())
-            if he and HEB_RE.search(he):
+            if he and HEB_RE.search(he) and lost_name(e["title"], he, stocks_by_id.get(e["stockId"], {}), item.get("subject")):
+                e.pop("titleHe", None)          # the free translation, which keeps names, writes it in this same scan
+            elif he and HEB_RE.search(he):
                 e["titleHe"] = clip(he, 300)
                 e.pop("heBy", None)
             if item.get("effect"):
@@ -2088,8 +2164,65 @@ def mend(events, analysis, urgent, state, now):
     return any(json.dumps(h, ensure_ascii=False) != was[id(h)] for h, _, _ in about)
 
 
-def daily_thesis(watch_stocks, stocks_out, events, forecasts, analysis, now):
-    """Once a day, ask the model for a full written analysis of each company. Returns True if anything changed."""
+def thesis_news(st, events, archive, stocks_by_id, now):
+    """The headlines an analysis of one company rests on: its own of the last two weeks; its own weighty ones of the
+    four months before that, a story once; and of the general news only what pulls its sector one way.
+    Until Dec 25 2026 it was two weeks of both together, up to 35. A small company with a quiet fortnight was then
+    written about from the chip-export news: Aryt's analysis said the company had reported nothing lately, while the
+    archive held the halving of its third-quarter sales, four orders and a payout of 16% of its value."""
+    sid, sector = st["id"], st.get("category")
+    age = lambda e: (now - parse_iso(e["at"])).total_seconds() / 86400
+    heft = lambda e: 4 if e["stockId"] == sid and big_dividend(sid, e["title"]) else e.get("weight", 1)
+    order = lambda e: (heft(e), e.get("kind") not in ("opinion", "move", "recap"), e.get("quality", 0), e["at"])
+
+    def once(rows, most):
+        """The weightiest, each story once, the newest first."""
+        out, seen = [], []
+        for e in sorted(rows, key=order, reverse=True):
+            w = story_words(e, stocks_by_id)
+            if any((e.get("story") and e.get("story") == o.get("story"))
+                   or (abs((parse_iso(o["at"]) - parse_iso(e["at"])).days) <= 5 and same_story(w, x)) for o, x in seen):
+                continue
+            seen.append((e, w))
+            out.append(e)
+            if len(out) >= most:
+                break
+        return sorted(out, key=lambda e: e["at"], reverse=True)
+
+    def row(e, d=None):
+        out = {"date": e["at"][:10], "headline": e["title"], "kind": TYPE_LABELS.get(e.get("rule"), e.get("label")),
+               "dir": e.get("dir", 0) if d is None else d, "weight": heft(e), "note": e.get("summary"), "source": e.get("source")}
+        return {k: v for k, v in out.items() if v not in (None, "")}
+    have = {e["id"] for e in events}
+    own = [e for e in [*events, *(e for e in archive if e["id"] not in have)]
+           if e["stockId"] == sid and e.get("subject") != 0 and heft(e) >= 2]
+    lean = lambda e: macro_lean(e, sector)
+    return {"own_recent": [row(e) for e in once([e for e in own if age(e) < THESIS_NEW_DAYS], 16)],
+            "own_earlier": [row(e) for e in once([e for e in own if THESIS_NEW_DAYS <= age(e) < THESIS_OLD_DAYS
+                                                  and e.get("kind") != "move"], 16)],
+            "general": [row(e, lean(e)) for e in once([e for e in events if e["stockId"] == "macro" and lean(e)
+                                                       and e.get("weight", 1) >= 3 and age(e) < THESIS_NEW_DAYS], 4)]}
+
+
+def thesis_figures(f, price, currency):
+    """What a company is worth and what is thought of it, from its key facts, in figures a sentence can carry."""
+    f = f if isinstance(f, dict) else {}
+    sign = money_of(currency)
+    sane = lambda x: round(x, 1) if isinstance(x, (int, float)) and 0 < x < 300 else None
+    out = {"profit_multiple": sane(f.get("pe")), "expected_profit_multiple": sane(f.get("fpe")), "analysts": f.get("analysts"),
+           "analysts_target": f.get("target"), "analysts_say": f.get("rec"), "next_results": f.get("earnings")}
+    if f.get("marketCap"):
+        out["market_value"] = sign(f["marketCap"] / 1e9).replace(LRM, "") + " billion"
+    if price and f.get("target"):
+        out["target_vs_price_pct"] = round(100 * (f["target"] / price - 1))
+    if price and f.get("hi52"):
+        out["below_year_high_pct"] = round(100 * (1 - price / f["hi52"]))
+    return {k: v for k, v in out.items() if v not in (None, "")}
+
+
+def daily_thesis(watch_stocks, stocks_out, events, forecasts, analysis, now, closes_by_id=None, archive=None, fund=None):
+    """Once a day, ask the model for a full written analysis of each company. Returns True if anything changed.
+    closes_by_id: each stock's daily closes without its dividends; archive: a function that loads the kept headlines."""
     if not llm_ready() or now.astimezone(IL).hour < 7:
         return False
     today = now.astimezone(IL).date().isoformat()
@@ -2098,15 +2231,18 @@ def daily_thesis(watch_stocks, stocks_out, events, forecasts, analysis, now):
     for st in watch_stocks:
         cur = analysis.get(st["id"]) or {}
         at = cur.get("updatedAt")
-        if at and parse_iso(at).astimezone(IL).date().isoformat() == today:
+        if at and parse_iso(at).astimezone(IL).date().isoformat() == today and cur.get("v", 1) >= THESIS_V:
             continue
         if cur.get("source") == "claude" and at and (now - parse_iso(at)) < timedelta(days=CLAUDE_THESIS_DAYS):
             continue
         todo.append((at or "", st))
+    kept = ((archive() if archive else None) or []) if todo else []
+    by_id = {st["id"]: st for st in watch_stocks}
     changed = False
     for _, st in sorted(todo, key=lambda t: t[0])[:THESIS_MAX_PER_RUN]:
         o = out_by_id.get(st["id"], {})
-        hist = [h["p"] for h in o.get("history", [])]
+        hist = [c for _, c in (closes_by_id or {}).get(st["id"], (None, []))[1]] or [h["p"] for h in o.get("history", [])]
+        hist = [round(c, 2) for c in hist]
         stats = {}
         if len(hist) >= 2:
             stats = {"price": hist[-1], "currency": o.get("currency"), "change_1d_pct": o.get("changePct"),
@@ -2114,18 +2250,16 @@ def daily_thesis(watch_stocks, stocks_out, events, forecasts, analysis, now):
                      "change_1m_pct": round((hist[-1] / hist[-22] - 1) * 100, 1) if len(hist) >= 22 else None,
                      "change_3m_pct": round((hist[-1] / hist[0] - 1) * 100, 1),
                      "low_3m": min(hist), "high_3m": max(hist)}
-        recent = [{"date": e["at"][:10], "headline": e["title"], "kind": e.get("label", ""), "dir": e.get("dir", 0),
-                   "weight": e.get("weight", 1), "note": e.get("summary", ""), "source": e.get("source", "")}
-                  for e in events if e["stockId"] in (st["id"], "macro")
-                  and (now - parse_iso(e["at"])) < timedelta(days=14)][:35]
         done = [f for f in forecasts if f["stockId"] == st["id"] and f.get("outcome")]
         facts = {"company": st.get("nameEn") or st["name"], "name_he": st["name"], "sector": st.get("category"),
                  "status": st.get("status"), "status_note": st.get("statusNote", ""), "exchange": st.get("exchange", ""),
                  "today": today, "price_stats": stats, "sentiment": o.get("sentiment"),
+                 "key_figures": thesis_figures((fund or {}).get(st["id"]), o.get("price"), o.get("currency")),
+                 "dividends": [{"ex_day": x["d"], "pct_of_price": round(100 * (1 - x["k"]), 1)} for x in (o.get("divs") or [])[-3:]],
                  "short_term_forecast": o.get("forecast"),
                  "forecast_track_record": {"checked": len(done), "correct": sum(f["outcome"] == "correct" for f in done)},
-                 "recent_headlines": recent}
-        got = ask_model(THESIS_MODELS, THESIS_SYSTEM, json.dumps(facts, ensure_ascii=False), max_tokens=1800)
+                 **thesis_news(st, events, kept, by_id, now)}
+        got = ask_model(THESIS_MODELS, THESIS_SYSTEM, json.dumps(facts, ensure_ascii=False), max_tokens=2200)
         if not got or not got.get("summary"):
             continue
         try:
@@ -2137,7 +2271,7 @@ def daily_thesis(watch_stocks, stocks_out, events, forecasts, analysis, now):
                               "bull": [clean_he(str(x))[:300] for x in (got.get("bull") or [])][:4],
                               "bear": [clean_he(str(x))[:300] for x in (got.get("bear") or [])][:4],
                               "watch": [clean_he(str(x))[:300] for x in (got.get("watch") or [])][:4],
-                              "updatedAt": iso(now), "source": "model"}
+                              "updatedAt": iso(now), "source": "model", "v": THESIS_V}
         changed = True
     return changed
 
@@ -2152,6 +2286,19 @@ def safe(fn, *args, default=None):
         print(f"[warn] {fn.__name__}{args}: {exc}")
         LAST_ERROR[fn.__name__] = f"{type(exc).__name__}: {exc}"[:160]
         return default
+
+
+def big_dividend(sid, title):
+    """How a headline is graded that names a dividend worth a good part of the company, or None. On Dec 17 2026 a
+    court let Aryt pay out 212 million shekels, 16% of its value. The headline was found within minutes and stored at
+    weight 1, and eight days later the drop on the ex-dividend day rang as a fall with no reason."""
+    share = safe(dividends.declared, title, CAPS.get(sid), CAPS.get("fx"))
+    if not share or share < dividends.BIG_SHARE:
+        return None
+    return {"rule": "dividend", "label": TYPE_LABELS["dividend"], "weight": 4, "dir": 0, "impact": impact_word(0),
+            "summary": WHY_HE["dividend"], "norule": False,
+            "effect": f"הדיבידנד הוא כ-{share:.0f}% משווי החברה. ביום האקס המחיר צפוי לרדת בערך בשיעור הזה, וזו לא ירידה: "
+                      "הכסף מגיע למי שהחזיק במניה יום לפני כן."}
 
 
 def build_event(stock, item, eid, q, via, now, rules, match, quality=None):
@@ -2180,6 +2327,9 @@ def build_event(stock, item, eid, q, via, now, rules, match, quality=None):
         "important": bool(rule) and weight >= 4 and quality >= 0.6 and not (rule["type"] == "statement" and direction == 0),
         "source": item.get("source", ""), "url": url if url.startswith("https://") else "",
     }
+    big = None if is_macro or negated else big_dividend(stock["id"], title)
+    if big:
+        out.update(big, important=quality >= 0.6)
     snippet = clip(item.get("summary") or "", 240)       # the article's opening lines, for the model to read
     if len(snippet) >= 40 and snippet.lower()[:50] != title.lower()[:50]:
         out["snippet"] = snippet
@@ -2503,6 +2653,7 @@ TA_FRIDAY_CLOSE = (13, 50)
 # a price more than 0.05% (and up to 3%) away from the official close.
 SETTLE_MIN = 35
 JUDGE_V = 3
+EXDIV = {}               # stock id -> the dividends taken out of its closes (dividends.adjust), set on every scan
 
 
 def _close_time(t, suffix):
@@ -2564,7 +2715,7 @@ def judge_window(f, closes, suffix, now):
         return None
     t1, p1 = closes[idx[0] - 1]
     live = _close_time(t1, suffix) > made and f.get("priceAt")
-    ref = f["priceAt"] if live else p1
+    ref = f["priceAt"] * dividends.factor(EXDIV.get(f["stockId"], ()), t1.date().isoformat()) if live else p1
     if not live and idx[0] >= 2:               # the move of the session before the call, for the naive baseline
         f["chg"] = round((p1 / closes[idx[0] - 2][1] - 1) * 100, 2)
     return ref, t1.date().isoformat(), p2, t2.date().isoformat()
@@ -2576,7 +2727,8 @@ def grade_extras(f, ref, price, h):
     if "newsDir" in f and f["newsDir"]:
         f["newsOk"] = bool(_outcome(f["newsDir"], (price / ref - 1) * 100, h))
     if f.get("fillPrice"):
-        f["trd"] = round((price / f["fillPrice"] - 1) * 100, 2)
+        k = dividends.factor(EXDIV.get(f["stockId"], ()), f["fillAt"][:10]) if f.get("fillAt") else 1.0
+        f["trd"] = round((price / (f["fillPrice"] * k) - 1) * 100, 2)
 
 
 def _outcome(direction, chg, h):
@@ -2671,6 +2823,37 @@ def settle_closes(forecasts, bars, weights, now):
     if flipped:
         rebuild_weights(forecasts, weights)
     return fixed, flipped
+
+
+def paid_between(sid, ref_date, target):
+    """The dividends a share gave up after one close and up to another: they are no part of a forecast's miss or hit."""
+    return sum(x["a"] for x in EXDIV.get(sid, ()) if ref_date < x["bar"] <= target)
+
+
+def amend_dividends(forecasts, bars, weights, now):
+    """Judge again the calls whose sessions had a dividend in them that was not known when they were judged. Until Dec
+    25 none was: "down" on Aryt was marked right on a day it rose 2.5%. Returns (calls amended, verdicts changed)."""
+    done = flipped = 0
+    for f in forecasts:
+        if not f.get("outcome") or f["stockId"] not in bars or not f.get("targetDate") or not f.get("barDate"):
+            continue
+        paid = paid_between(f["stockId"], f["barDate"], f["targetDate"])
+        if not paid or abs(paid - f.get("div", 0)) <= 0.02 * paid:
+            continue
+        suffix, closes = bars[f["stockId"]]
+        w = judge_window(dict(f), closes, suffix, now)
+        if not w or w[3] != f["targetDate"]:
+            continue
+        ref, ref_date, price, _ = w
+        h = int(f.get("horizonDays") or 1)
+        verdict = "correct" if _outcome(f["dir"], (price / ref - 1) * 100, h) else "wrong"
+        flipped += verdict != f["outcome"]
+        done += 1
+        f.update(outcome=verdict, priceAt=round(ref, 2), barDate=ref_date, priceAfter=round(price, 2), div=round(paid, 3))
+        grade_extras(f, ref, price, h)
+    if flipped:
+        rebuild_weights(forecasts, weights)
+    return done, flipped
 
 
 def _stat_add(bucket, key, signed, move):
@@ -2838,6 +3021,9 @@ Use only the facts given. A stock carries change_today_pct when its market has t
 change_last_session_pct when it has not opened yet today: then the change is the last session's, never "today's".
 before_open_pct and after_close_pct are how far an American stock has moved from that last close in the thin trading
 outside regular hours: say so when it matters ("לפני הפתיחה בניו יורק"), and never add it to the session's change.
+ex_dividend: in the session the change is of, the stock traded for the first time without a dividend of that size (יום
+האקס). Its price dropped by the dividend, which is not a loss, and the change given is already net of it: say so in a few
+words, and never call that drop a fall.
 "top": 1-2 short sentences on the development that matters most today and what it means for
 the price. "lines": one item per stock that moved or had news, most important first, at most 7: the stock's name as
 given, and one short plain sentence (what happened, and the bot's forecast where relevant). Natural Hebrew as in an
@@ -2916,6 +3102,8 @@ def digest(stocks_out, events, now, markets=()):
     facts = [{"stock": s["name"], "id": s["id"],
               ("change_today_pct" if is_today(s) else "change_last_session_pct"): s.get("changePct"),
               **({("before_open_pct" if s["outside"]["k"] == "pre" else "after_close_pct"): s["outside"]["pc"]} if s.get("outside") else {}),
+              **({"ex_dividend": f"{money_of(s.get('currency'))(s['exDiv']['a'])}, {s['exDiv']['y']}% of the price".replace(LRM, "")}
+                 if (s.get("exDiv") or {}).get("a") else {}),
               "forecast": DIR_HE[s["forecast"]["dir"]] if s.get("forecast") else None,
               "confidence": (s.get("forecast") or {}).get("confidence")} for s in stocks_out]
     got = ask_model(THESIS_MODELS, DIGEST_SYSTEM, json.dumps({"stocks": facts, "news": news[:15]}, ensure_ascii=False),
@@ -2949,6 +3137,7 @@ def digest(stocks_out, events, now, markets=()):
         fc = s["forecast"]
         out.append(f"{DIR_ICON.get(fc['dir'], '⚪')} <b>{esc(s['name'])}</b>"
                    + (f" {pct(s['changePct'])}{when(s)}" if "changePct" in s else "")
+                   + (f" (אחרי ניכוי דיבידנד של {money_of(s.get('currency'))(s['exDiv']['a'])})" if (s.get("exDiv") or {}).get("a") else "")
                    + (f" · {'לפני הפתיחה' if s['outside']['k'] == 'pre' else 'אחרי הנעילה'} {pct(s['outside']['pc'])}"
                       if abs((s.get("outside") or {}).get("pc") or 0) >= 1 else "")
                    + f" · {DIR_HE[fc['dir']]} ({fc['confidence']}%)"
@@ -3436,6 +3625,9 @@ def resolve_forecasts(forecasts, prices, now, weights, bars=None):
         ok = _outcome(f["dir"], (price / ref - 1) * 100, h)
         f.update(outcome="correct" if ok else "wrong", priceAt=round(ref, 2), barDate=ref_date,
                  priceAfter=round(price, 2), targetDate=target, resolvedAt=iso(now))
+        paid = paid_between(f["stockId"], ref_date, target)
+        if paid:                                  # priceAt is then the close less the dividend, like the exchange's base price
+            f["div"] = round(paid, 3)
         grade_extras(f, ref, price, h)
         if news_dir(f) and h == 1:                # only a direction named by the news teaches about a signal
             w = weights.setdefault(f.get("signal") or "other", {"n": 0, "ok": 0})
@@ -4359,7 +4551,7 @@ def run(now=None):
         series = [v for _, v in sorted((bench.get(sym) or {}).items())]
         if len(series) >= 6:
             market_mom[suffix] = round((series[-1] / series[-6] - 1) * 100, 2)
-    fund = state.get("fund") or {}
+    fund = {k: tidy_facts(v) if isinstance(v, dict) else v for k, v in (state.get("fund") or {}).items()}
     watch_changed = False
     CAPS.clear()
     READ_IDS.clear()
@@ -4374,6 +4566,7 @@ def run(now=None):
     TOLD.update(notify.told_titles(told_log, now))
     CAPS.update({k: (v["marketCap"], "₪" if str(v.get("currency", "")).upper() in ("ILS", "ILA") else "$")
                  for k, v in fund.items() if isinstance(v, dict) and v.get("marketCap")})
+    CAPS["fx"] = state.get("fx") or 3.5              # shekels per dollar, for a sum named in the other currency
     fund_budget = 4                              # company facts are refreshed once a day, a few per scan
     for st in watch["stocks"]:
         cat = category_of(fund.get(st["id"])) if st.get("category") in (None, "", "other") else None
@@ -4381,6 +4574,9 @@ def run(now=None):
             st["category"], watch_changed = cat, True
     hist_by_id = {}
     seen_bars = dict(state.get("bars") or {})    # the latest daily bars each scan saw, to fill holes in the feed
+    known_divs = dict(state.get("divs") or {})   # per stock: its dividends, {ex-dividend day: amount}
+    div_log = dict(state.get("divLog") or {})    # per stock: the dividend days the owner was told about
+    EXDIV.clear()
     quotes = {}                                  # latest price and its time per stock, for the paper portfolio
     fx, dual = state.get("fx"), dict(state.get("dual") or {})
     if full or not fx:                           # shekels per dollar, for the paper portfolio
@@ -4616,13 +4812,29 @@ def run(now=None):
                 closes = safe(merge_bars, closes, [(t, c / div) for t, c in intraday], seen_bars.get(st["id"]),
                               default=closes)
                 seen_bars[st["id"]] = {t.date().isoformat(): round(c, 4) for t, c in closes[-15:]}
+                # Every figure below but the chart and the price itself is read from closes without the dividends: on its
+                # ex-dividend day a stock opens lower by the dividend, and that is no fall (see dividends.py)
+                raw, last_bar = safe(dividends.same_unit, closes, default=closes), closes[-1][0].date().isoformat()
+                mine_d = safe(dividends.merge, known_divs.get(st["id"]), {d: a / div for d, a in (got[4] if len(got) > 4 else {}).items()},
+                              today_il, default=known_divs.get(st["id"]) or {})
+                if mine_d:
+                    known_divs[st["id"]] = mine_d
+                coming = (fund.get(st["id"]) or {}).get("div") or {}
+                mine_d = dividends.with_announced(mine_d, coming, last_bar)
+                closes, exs = safe(dividends.adjust, raw, mine_d, default=(raw, []))
+                if exs:
+                    EXDIV[st["id"]] = exs
+                    out["divs"] = [{"d": x["bar"], "a": round(x["a"], 3), "k": round(x["k"], 5)} for x in exs]
+                exday = dividends.on_last_bar(raw, exs) or ({"d": last_bar, "a": None} if coming.get("d") == last_bar else None)
+                if exday:
+                    out["exDiv"] = exday
                 habit_rates = base_rates(closes)
                 price = closes[-1][1]
                 change = (price / closes[-2][1] - 1) * 100
                 if len(closes) >= 6:
                     momentum = (price / closes[-6][1] - 1) * 100
                 out.update(price=round(price, 2), changePct=round(change, 2), barDate=closes[-1][0].date().isoformat(),
-                           history=[{"t": iso(t), "p": round(c, 2)} for t, c in closes])
+                           history=[{"t": iso(t), "p": round(c, 2)} for t, c in raw])
                 if intraday:
                     out["intraday"] = [{"t": iso(t), "p": round(c / div, 2)} for t, c in intraday[-140:]]
                     out["priceAt"] = iso(intraday[-1][0])
@@ -4631,7 +4843,7 @@ def run(now=None):
                     # until today's close is final there is nothing to compare with; the call made before the open stands
                     since = _close_time(closes[-2][0], ".TA") if now < _settled_time(closes[-1][0], ".TA") else None
                     rule = ny_rules.get(st["ticker"]) or {}
-                    ny = None if since else safe(fmodel.dual_now, daily_book(closes), dual[st["ticker"]]["away"],
+                    ny = None if since else safe(fmodel.dual_now, daily_book(raw), dual[st["ticker"]]["away"],
                                                  dual[st["ticker"]]["fx"], rule.get("fit"))
                     if ny:
                         ny.update({k: rule[k] for k in ("used", "usedHit", "usedHabit") if k in rule})
@@ -4696,7 +4908,7 @@ def run(now=None):
                 if st["id"] in reddit_now and reddit_now[st["id"]].get("count") is not None:
                     out["reddit"] = reddit_now[st["id"]]
             elif st["id"] in prev:   # price source failed: keep the last known numbers
-                for k in ("price", "changePct", "barDate", "history", "intraday", "priceAt"):
+                for k in ("price", "changePct", "barDate", "history", "intraday", "priceAt", "divs", "exDiv"):
                     if k in prev[st["id"]]:
                         out[k] = prev[st["id"]][k]
             if st.get("stocktwits") and full:
@@ -4798,6 +5010,20 @@ def run(now=None):
                 rec = sharp_log[st["id"]] = {"bar": bar_day, "c": early["c"], "n": early["n"], "early": True}
             if change is not None and not rec and alerted.get(st["id"]) == bar_day:
                 rec = sharp_log[st["id"]] = {"bar": bar_day, "c": round(change, 2), "n": 1}    # alerted before sizes were kept
+            # An alert went out on this session before its dividend was known: it is taken back, once
+            exday = out.get("exDiv") if st["id"] in hist_by_id else None
+            money = money_of(st.get("currency"))
+            told_ex = div_log.setdefault(st["id"], {}) if exday or (fund.get(st["id"]) or {}).get("div") else {}
+            if exday and exday["a"] and rec and not rec.get("net"):
+                if exday["y"] >= dividends.NOTE_SHARE and abs(rec["c"] - exday["raw"]) < abs(rec["c"] - change) and not st.get("muted"):
+                    block = dividends.fix_block(esc(st["name"]), exday, rec["c"], change, today_il, money, pct)
+                    heavy[block] = 5
+                    alerts.append(block)
+                    told_ex["ex"] = bar_day
+                rec = sharp_log[st["id"]] = {"bar": bar_day, "c": round(change, 2), "n": rec.get("n", 1), "net": 1}
+                for u in unexplained:              # the search for a reason ends here: this is the reason
+                    if u["id"] == f"{st['id']}-{bar_day}" and not u.get("explainedBy"):
+                        u.update(explainedBy=dividends.reason_he(exday, money), changePct=round(change, 2), exDiv=1)
             how = "" if change is None else notify.grew(rec["c"], change, swing, notify.outside_step(swing) if rec.get("early") else None) if rec else \
                 "new" if notify.is_sharp(change, swing) else ""
             mv = {"id": f"{st['id']}-{bar_day}", "stockId": st["id"], "at": iso(now), "changePct": round(change or 0, 2),
@@ -4813,9 +5039,27 @@ def run(now=None):
                 unexplained.append(mv)
             if how and not st.get("muted") and rec.get("n", 0) < notify.SHARP_WORDS_MAX:
                 alerted[st["id"]] = bar_day
-                sharp_log[st["id"]] = {"bar": bar_day, "c": round(change, 2), "n": rec.get("n", 0) + 1}
+                sharp_log[st["id"]] = {"bar": bar_day, "c": round(change, 2), "n": rec.get("n", 0) + 1,
+                                       **({"net": 1} if exday and exday["a"] else {})}
                 sharp.append({"st": st, "change": change, "swing": swing, "bar": bar_day, "how": how, "last": rec.get("c"),
-                              "mv": mv})
+                              "mv": mv, "ex": dividends.move_line(exday, money) if exday else ""})
+                if exday and exday["a"]:
+                    told_ex["ex"] = bar_day
+            # the day itself: a trading app shows the dividend as a fall. The day before: what is about to happen
+            if exday and exday["a"] and told_ex.get("ex") != bar_day and bar_day == today_il and not st.get("muted") \
+                    and exday["y"] >= dividends.NOTE_SHARE and exday["raw"] <= -dividends.NOTE_SHARE:
+                alerts.append(dividends.note_block(esc(st["name"]), exday, prices[st["id"]][0], change, money, pct))
+                heavy[alerts[-1]] = 4
+                told_ex["ex"] = bar_day
+            ahead_d = (fund.get(st["id"]) or {}).get("div") or {}
+            if st["id"] in hist_by_id and ahead_d.get("a") and ahead_d["d"] > max(today_il, bar_day) and not st.get("muted"):
+                shut = (lambda d: False) if st["ticker"].endswith(".TA") else (lambda d: d in outside.calendar(d.year)[0])
+                share = 100 * ahead_d["a"] / prices[st["id"]][0]
+                if (share >= dividends.EVE_SHARE and told_ex.get("eve") != ahead_d["d"] and hour_il >= FORECAST_HOUR
+                        and today_il >= dividends.session_before(ahead_d["d"], shut)):
+                    alerts.append(dividends.eve_block(esc(st["name"]), ahead_d["a"], share, ahead_d["d"], today_il, money))
+                    heavy[alerts[-1]] = 4
+                    told_ex["eve"] = ahead_d["d"]
         stocks_out.append(out)
 
     update_reactions(events, hist_by_id, bench, REACT, now)
@@ -4858,6 +5102,13 @@ def run(now=None):
                            "והשוואת השיפור היומי מתחילה מחדש מהיום.", sig=3, cat="fix")
                 state["kpi"] = []                 # the earlier snapshots were taken with the wrong verdicts
         state["judgeV"] = JUDGE_V
+    n_div, n_turn = safe(amend_dividends, forecasts, judge_bars, weights, now, default=(0, 0))
+    if n_turn:
+        add_lesson(lessons, f"l-fix-dividend-{today_il}", now, "יום אקס של דיבידנד נספר כירידה של המניה",
+                   "ביום האקס המניה נסחרת לראשונה בלי הדיבידנד, ולכן המחיר יורד בערך בסכום שלו. זו לא ירידה: הכסף משולם "
+                   f"למי שהחזיק בה. הבוט ספר את זה כירידה, ולכן {n_div} תחזיות נבדקו מול שינוי שלא היה, ו-{n_turn} מהן קיבלו "
+                   "תוצאה הפוכה.", "השינוי היומי, ההרגל של המניה, בדיקת התחזיות וחשבון הדמה מחושבים עכשיו אחרי ניכוי "
+                   "הדיבידנד, כמו בבורסה. התחזיות האלה נבדקו מחדש.", sig=3, cat="fix")
     resolve_forecasts(forecasts, prices, now, weights, judge_bars)
     post_mortems(forecasts, events, stocks_by_id, lessons, now)
     weight_lessons(weights, lessons, now)
@@ -4876,7 +5127,8 @@ def run(now=None):
     avoid = list(state.get("paperAvoid") or [])
     stepped = safe(paper.step, state.get("paper"), [
         {"id": st["id"], "name": st["name"], "traded": st.get("status") == "traded" and bool(st.get("ticker"))}
-        for st in watch["stocks"]], forecasts, quotes, fx, now, avoid)
+        for st in watch["stocks"]], forecasts, quotes, fx, now, avoid,
+        {sid: [(x["bar"], x["a"]) for x in exs] for sid, exs in EXDIV.items()})
     paper_state = stepped[0] if stepped else state.get("paper")
     paper_sum = safe(paper.summary, paper_state, names, now)
     if paper_sum:
@@ -4902,7 +5154,8 @@ def run(now=None):
         state["study"] = study
 
     # full written analysis per company, refreshed once a day (or supplied by Claude in analysis.json)
-    fresh_thesis = daily_thesis(watch["stocks"], stocks_out, events, forecasts, analysis, now)
+    fresh_thesis = daily_thesis(watch["stocks"], stocks_out, events, forecasts, analysis, now, hist_by_id,
+                                lambda: (research.load(research.ARCHIVE, {}) or {}).get("events"), fund)
     may_ring = {e["id"] for e in new_events if e.get("important") and not (stocks_by_id.get(e["stockId"]) or {}).get("muted")}
     if (MEND_LIVE and safe(mend, events, analysis, may_ring, state, now)) or fresh_thesis:
         ANALYSIS.write_text(json.dumps(analysis, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -4981,6 +5234,12 @@ def run(now=None):
         state["weeklyText"] = {"at": iso(now), "text": html.unescape(re.sub(r"<[^>]+>", "", weekly))}
 
     # every headline gets a Hebrew version: the model's, or the free translation service's
+    lost = [e for e in events if e.get("titleHe") and e.get("classifiedBy") == "model" and not e.get("heBy")
+            and lost_name(e["title"], e["titleHe"], stocks_by_id.get(e["stockId"], {}), e.get("subject"))]
+    for e in lost[:TRANSLATE_PER_RUN]:           # stored before the reader's Hebrew was checked for the company's name
+        he = safe(translate_he, e["title"])
+        if he:
+            e["titleHe"], e["heBy"] = he, "machine"
     todo = [e for e in events if not e.get("titleHe")]
     for e in todo:
         if HEB_RE.search(e["title"]):
@@ -5017,6 +5276,8 @@ def run(now=None):
                                    [p[:2] for p in peers], index, side, st.get("category"),
                                    why and clip(why.get("titleHe") or why["title"], 200),
                                    about=reason_from(why, st["id"], names))
+        if m.get("ex"):
+            block += "\n" + m["ex"]
         heavy[block] = 5
         alerts.append(block)
     spy = safe(fetch_outside, "SPY") if early_moves else None
@@ -5039,7 +5300,7 @@ def run(now=None):
         alerts.append(block)
     # one alert per story: when several outlets report the same thing, the best report speaks for all of them
     told = state.get("toldStories") or []
-    late_why = {e["id"]: (e, mv) for e, mv in found_why}
+    late_why = {e["id"]: (e, mv) for e, mv in found_why if not mv.get("exDiv")}
     by_story = {}
     for e in new_events:
         if e["important"] and not stocks_by_id.get(e["stockId"], {}).get("muted"):
@@ -5256,7 +5517,8 @@ def run(now=None):
                "weeklyText": state.get("weeklyText"), "tgBot": state.get("tgBot"), "lastAlert": state.get("lastAlert"),
                "push": state.get("push") or [], "lastPush": state.get("lastPush"),
                "toldStories": state.get("toldStories"), "paper": paper_state, "paperAvoid": avoid, "fx": fx,
-               "bars": seen_bars, "judgeV": state.get("judgeV"), "memV": state.get("memV"), "alertV": 2,
+               "bars": seen_bars, "divs": {k: v for k, v in known_divs.items() if k in stocks_by_id},
+               "divLog": {k: v for k, v in div_log.items() if v and k in stocks_by_id}, "judgeV": state.get("judgeV"), "memV": state.get("memV"), "alertV": 2,
                "waiting": state.get("waiting") or [],
                "quiet": state.get("quiet"), "held": held, "toldLog": told_log, "sharp": sharp_log, "unsent": unsent,
                "future": future,

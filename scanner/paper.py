@@ -14,9 +14,12 @@ Rules that keep the simulation honest:
 - Tax is accrued the way a bank withholds it: 25% of the year's net realized gain, losses offset gains,
   fees reduce the gain, and on a dollar stock the part of the gain that only comes from a rise in the dollar
   is exempt. An estimate, not tax advice.
+- A dividend is paid into the account on the ex-dividend day, less the 25% withheld from it, to whoever held the stock
+  the day before; whoever was short pays it. The price drops by it that morning, so without this every dividend was a
+  loss (on Dec 25 2026: 1,180 shekels on Aryt).
 - No strategy is tuned or crowned until there are enough trading days and closed trades.
 """
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 START_CASH = 100_000.0           # shekels, per account
 MIN_DAYS_TO_JUDGE = 30           # trading days before any strategy is called better than another
@@ -151,18 +154,19 @@ def _fill(state, key, strat, sid, side, quote, now, signal=None, conf=None, why=
         short = p["qty"] < 0
         cost = p.get("cost") or round(n * p["entry"] * rate, 2)
         fee_in = p.get("feeIn", 0.0)
+        div_net, div_gross = p.get("divNet", 0.0), p.get("divGross", 0.0)
         value = round(n * px * rate, 2)
         cost_fee = round(fee("bank", cur, n * px) * rate, 2)
         if short:                               # buy the shares back out of the collateral
             st["held"] = round(st.get("held", 0.0) - cost, 2)
             gross = cost - value
             _book(st, now, "cover", cost - value - cost_fee, sid=sid, qty=n, p=px, cur=cur, fx=rate, value=value,
-                  fee=cost_fee, pnl=round(gross - cost_fee - fee_in, 2))
+                  fee=cost_fee, pnl=round(gross + div_net - cost_fee - fee_in, 2))
         else:
             gross = value - cost
             _book(st, now, "sell", value - cost_fee, sid=sid, qty=n, p=px, cur=cur, fx=rate, value=value,
-                  fee=cost_fee, pnl=round(gross - cost_fee - fee_in, 2))
-        net = gross - cost_fee - fee_in
+                  fee=cost_fee, pnl=round(gross + div_net - cost_fee - fee_in, 2))
+        net = gross - cost_fee - fee_in          # of the shares alone: a dividend was taxed when it was paid
         st["realizedGross"] = round(st.get("realizedGross", 0.0) + gross, 2)
         year = str(now.year)
         taxable = _taxable(net, cost, cur, p.get("fxIn"), rate, short)
@@ -171,9 +175,10 @@ def _fill(state, key, strat, sid, side, quote, now, signal=None, conf=None, why=
         out = {"strategy": strat, "stockId": sid, "side": "short" if short else "long", "entryAt": p["at"],
                "exitAt": iso(now), "entry": p["entry"], "exit": px, "qty": n, "cur": cur, "why": why,
                "signal": p.get("signal"), "conf": p.get("conf"), "valueIls": cost, "exitIls": value,
-               "feesIls": round(cost_fee + fee_in, 2), "grossIls": round(gross, 2), "pnlIls": round(net, 2),
-               "taxableIls": round(taxable, 2), "grossPct": round(100 * gross / cost, 2),
-               "net_bank": round(100 * net / cost, 2), "net_cheap": round(100 * (gross - cheap) / cost, 2)}
+               "feesIls": round(cost_fee + fee_in, 2), "grossIls": round(gross, 2), "pnlIls": round(net + div_net, 2),
+               "taxableIls": round(taxable, 2), "grossPct": round(100 * (gross + div_gross) / cost, 2),
+               "net_bank": round(100 * (net + div_net) / cost, 2), "net_cheap": round(100 * (gross + div_net - cheap) / cost, 2),
+               **({"divIls": div_net} if div_net else {})}
         state["trades"].append(out)
         state["trades"] = state["trades"][-500:]
         traded = n * px
@@ -181,6 +186,25 @@ def _fill(state, key, strat, sid, side, quote, now, signal=None, conf=None, why=
     st["feesCheap"] = round(st.get("feesCheap", 0.0) + fee("cheap", cur, traded) * rate, 2)
     state["orders"][key] = {"at": iso(now), "side": side, "sid": sid, "p": px}
     return out
+
+
+def pay_dividends(st, divs, now, fx):
+    """The dividends of the positions an account holds, once each. divs: {stock id: [(the first session without the
+    dividend, amount a share in the stock's currency)]}. A position opened that day or later is not entitled."""
+    for sid, p in st["pos"].items():
+        for day, a in (divs or {}).get(sid) or []:
+            if p["at"][:10] >= day or any(abs(date.fromisoformat(day) - date.fromisoformat(x)).days <= 4 for x in p.get("divDays", [])):
+                continue                                       # paid already: the feed may move a dividend by a session
+            rate = fx if p["cur"] == "USD" else 1.0
+            gross = round(p["qty"] * a * rate, 2)              # of a short position: negative
+            tax = round(TAX_RATE * max(0.0, gross), 2)
+            _book(st, now, "dividend", gross - tax, sid=sid, qty=abs(p["qty"]), p=round(a, 4), cur=p["cur"], fx=rate, value=abs(gross),
+                  tax=tax, note=f"יום האקס {int(day[8:])}.{int(day[5:7])}")
+            p["divDays"] = p.get("divDays", []) + [day]
+            p["div"] = round(p.get("div", 0.0) + a, 6)                     # a share, for the stop loss
+            p["divGross"] = round(p.get("divGross", 0.0) + gross, 2)
+            p["divNet"] = round(p.get("divNet", 0.0) + gross - tax, 2)
+            st["dividends"] = round(st.get("dividends", 0.0) + gross - tax, 2)
 
 
 def tax_due(st, year):
@@ -262,9 +286,9 @@ def migrate(state, now):
     return state
 
 
-def step(state, stocks, forecasts, quotes, fx, now, avoid=()):
+def step(state, stocks, forecasts, quotes, fx, now, avoid=(), divs=None):
     """One scan. stocks: [{id, name, traded}]; forecasts: the recorded daily calls; quotes:
-    {stock id: {p: latest price, t: time of that price, cur}}; fx: shekels per dollar.
+    {stock id: {p: latest price, t: time of that price, cur}}; fx: shekels per dollar; divs: see pay_dividends.
     Returns (state, the trades closed in this step)."""
     state = migrate(state, now) if state and state.get("strategies") else new_state(now)
     for k in STRATEGIES:                      # a strategy added later starts with fresh capital
@@ -280,12 +304,14 @@ def step(state, stocks, forecasts, quotes, fx, now, avoid=()):
     for k, cfg in STRATEGIES.items():
         st = state["strategies"][k]
         _year_end(st, now)
+        pay_dividends(st, divs, now, fx)
         st["_equity"] = equity(st, quotes, fx)
         for sid, p in list(st["pos"].items()):    # mark to market and check stops on every fresh price
             q = quotes.get(sid)
+            if q and q.get("p"):                  # also the closing auction's price, which comes when the market is shut:
+                p["last"] = q["p"]                # the account's value counts it, and the lines have to add up to it
             if fresh(q, now):
-                p["last"] = q["p"]
-                move = (q["p"] / p["entry"] - 1) * 100 * (1 if p["qty"] > 0 else -1)
+                move = ((q["p"] + p.get("div", 0.0)) / p["entry"] - 1) * 100 * (1 if p["qty"] > 0 else -1)
                 if cfg.get("stop") is not None and move <= cfg["stop"]:
                     t = _fill(state, f"{k}|{sid}|{day}|stop", k, sid, "cover" if p["qty"] < 0 else "sell", q, now,
                               why=f"עצירת הפסד של {abs(cfg['stop'])}%")
@@ -372,9 +398,11 @@ def account(st, cfg, names, fx, year, trades):
             short_debt += now_value
         else:
             invested += now_value
+        paid = p.get("divNet", 0.0)                  # in the cash already; part of what the position earned
         positions.append({"stockId": sid, "name": names.get(sid, sid), "side": "short" if short else "long", "qty": n,
                           "entry": p["entry"], "last": p["last"], "cur": p["cur"], "at": p["at"], "costIls": cost,
-                          "valueIls": now_value, "pnlIls": pnl, "pnl": round(100 * pnl / cost, 2) if cost else 0.0})
+                          "valueIls": now_value, "pnlIls": round(pnl + paid, 2),
+                          "pnl": round(100 * (pnl + paid) / cost, 2) if cost else 0.0, **({"divIls": paid} if paid else {})})
     positions.sort(key=lambda x: -x["valueIls"])
     wins = [t for t in trades if t.get("pnlIls", t.get("net_bank", 0)) > 0]
     taxable = st["taxable"].get(str(year), 0.0)
@@ -390,6 +418,7 @@ def account(st, cfg, names, fx, year, trades):
         "cash": st["cash"], "held": round(st.get("held", 0.0), 2), "invested": round(invested, 2),
         "shortDebt": round(short_debt, 2),
         "realizedGross": round(st.get("realizedGross", 0.0), 2), "openPnl": round(open_pnl, 2),
+        "dividends": round(st.get("dividends", 0.0), 2),
         "adjust": round(sum(e["d"] for e in st["ledger"] if e["side"] == "adjust"), 2),
         "fees": st["fees"], "feesCheap": round(st.get("feesCheap", 0.0), 2),
         "taxable": round(taxable, 2), "taxDue": due, "taxPaid": round(st.get("taxPaid", 0.0), 2),
