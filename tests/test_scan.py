@@ -722,6 +722,27 @@ scan.YOUNG_MIN = 10
 assert scan.habit_confidence("move", 0.58) == 43 and scan.habit_confidence("move", 0.75) == 43
 assert scan.habit_confidence("move", 0.47) == 47
 assert scan.habit_confidence("flat", 0.82) == 82 and scan.habit_confidence("flat", 0.30) == 40
+# five sessions ahead the same call has its own table, and both are read from last night's measurement when it is sane
+assert scan.habit_confidence("flat", 0.72, 5) == 66 and scan.habit_confidence("move", 0.47, 5) == 46
+scan.RATES.update({"1": {"flat": {"70": 68}, "move": {}}, "5": {"flat": {"70": 64, "80": 30}, "move": {"45": "x"}}})
+assert scan.habit_confidence("flat", 0.72) == 68 and scan.habit_confidence("flat", 0.72, 5) == 64
+assert scan.habit_confidence("flat", 0.82) == 82, "a bin that was not measured keeps the fixed table"
+assert scan.habit_confidence("flat", 0.82, 5) == 78, "48 points away is a fault in the prices"
+assert scan.habit_confidence("move", 0.47, 5) == 46, "not a number"
+scan.RATES.clear()
+wk_now = datetime(2026, 12, 14, 7, 0, tzinfo=timezone.utc)
+wk = scan.make_forecast(0.2, [], None, wk_now, base=calm, trust=0.43)
+assert wk["dir"] == "flat" and wk["week"] == scan.habit_confidence("flat", scan.call_rates(calm)["flat"], 5) and wk["week"] < wk["confidence"], wk
+wk = scan.make_forecast(0.2, [], None, wk_now, base=jumpy, trust=0.43)
+assert wk["dir"] == "up" and wk["week"] == min(wk["confidence"], scan.habit_confidence("move", scan.call_rates(jumpy)["up"], 5)), wk
+wk = scan.make_forecast(0.2, [], None, wk_now, base=calm, trust=0.43, earnings_in=5)
+assert wk["week"] == 50 and wk["confidence"] > 50, "results inside the week, not tomorrow"
+assert scan.week_confidence("up", "newyork", 62) == 46 and scan.week_confidence("down", "outside", 80) == 46
+assert scan.week_confidence("down", "base", 43, 0.52) == 43 and scan.week_confidence("up", "base", 47, 0.47) == 46, "never surer than for a day"
+assert scan.week_confidence("up", "news", 70) == 46 and scan.week_confidence("up", "news", 41) == 41
+assert scan.week_confidence("flat", "newyork", 60) <= 60
+mem_fc = scan.memory_call(dict(wk, basis="base"), {"call": "up", "n": 30, "rate": 60}, {"promoted": True})
+assert mem_fc["basis"] == "memory" and mem_fc["confidence"] == 60 and mem_fc["week"] == 46, mem_fc
 # the fast part: a quiet stock that has started to swing hard in the last few sessions is expected to move,
 # though its 60-session counts still say "stays in range" (and the other way round)
 woke = scan.base_rates(series(([1.8, -0.3, 2.0, 0.4, -0.6] * 11)[:54] + [6.0, -5.5, 7.0, -6.2, 5.8, 6.5]))

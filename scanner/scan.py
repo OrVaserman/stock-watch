@@ -3375,6 +3375,14 @@ HABIT_HIT = {
     "move": {40: 43, 45: 47, 50: 43},
     "flat": {35: 40, 40: 46, 45: 51, 50: 55, 55: 60, 60: 64, 65: 67, 70: 70, 75: 76, 80: 82, 85: 84, 90: 88, 95: 88},
 }
+# The same call five sessions later, by the weekly bands (1%, and 3.35% either way). A quiet stock leaves its weekly
+# band more often than its daily one: "no direction" is right 3 to 5 points less.
+WEEK_HIT = {
+    "move": {40: 45, 45: 46, 50: 46},
+    "flat": {35: 37, 40: 43, 45: 49, 50: 52, 55: 57, 60: 61, 65: 65, 70: 66, 75: 71, 80: 78, 85: 84, 90: 83, 95: 83},
+}
+RATES = {}                # both tables as measured again last night (model.rate_study), set at the start of each run
+RATE_DRIFT = 12           # further than this from the fixed table is a fault in the prices, not news about the market
 
 
 def call_rates(base):
@@ -3382,11 +3390,22 @@ def call_rates(base):
     return (base or {}).get("fast") or base
 
 
-def habit_confidence(kind, rate):
-    """The confidence a habit call has earned: its measured hit rate at this habit rate."""
-    table = HABIT_HIT[kind]
-    b = min(max(int(100 * rate) // 5 * 5, min(table)), max(table))
-    return max(35, table[b])
+def habit_confidence(kind, rate, h=1):
+    """The confidence a habit call has earned: its measured hit rate at this habit rate, h sessions ahead."""
+    table = (HABIT_HIT if h == 1 else WEEK_HIT)[kind]
+    b = min(max(int(100 * rate + 1e-9) // 5 * 5, min(table)), max(table))
+    got = ((RATES.get(str(h)) or {}).get(kind) or {}).get(str(b))
+    return max(35, got if isinstance(got, (int, float)) and abs(got - table[b]) <= RATE_DRIFT else table[b])
+
+
+def week_confidence(direction, basis, conf, rate=None):
+    """What the same call has been worth five sessions ahead. rate: the habit rate it was made at, if it was the habit's."""
+    if direction == "flat":
+        return habit_confidence("flat", rate, 5) if rate is not None else min(conf, habit_confidence("flat", conf / 100, 5))
+    # Up or down: never surer than for a day. The table says a point or two more, but "down" alone came true less often
+    # than that (42-43% over the years, 46% lately), and telling the two apart came no closer to what happened. News,
+    # results, filings and a price outside this market's hours have not been measured this far: they get no more.
+    return min(conf, habit_confidence("move", rate if rate is not None else 0.45, 5))
 
 
 def _phi(x):
@@ -3553,6 +3572,10 @@ def make_forecast(score, reasons, accuracy, now, cap=None, earnings_in=None, bas
     text = (text + " " + base_text).strip()
     out = {"dir": direction, "confidence": round(conf), "reason": text, "at": iso(now), "score": round(score, 2),
            "basis": basis, "newsDir": said}
+    week = week_confidence(direction, basis, conf, call_rates(base)[direction] if basis == "base" and base and not event else None)
+    if earnings_in is not None and 0 <= earnings_in <= 7:
+        week = min(week, 50)       # results inside the week: a cap by judgement, not a measured rate
+    out["week"] = round(week)
     if basis == "base" and round(conf) >= STRONG_CONF:
         out["strong"] = True
     return out
@@ -4417,7 +4440,8 @@ def memory_call(fc, mem, test):
     if not mem or not (test or {}).get("promoted") or fc.get("basis") != "base":
         return fc
     word = {"up": "עלייה", "down": "ירידה", "flat": "ללא כיוון"}[mem["call"]]
-    return dict(fc, dir=mem["call"], basis="memory", confidence=max(40, min(65, mem["rate"])), strong=False,
+    conf = max(40, min(65, mem["rate"]))
+    return dict(fc, dir=mem["call"], basis="memory", confidence=conf, strong=False, week=round(week_confidence(mem["call"], "memory", conf)),
                 reason=(fc.get("reason", "") + f" לפי {mem['n']} ידיעות דומות מהעבר, ביום שאחריהן: {word} ב-{mem['rate']}% "
                         f"מהמקרים. הזיכרון הזה עבר את ההרגל של המניה במבחן לאורך זמן.").strip())
 
@@ -4438,7 +4462,7 @@ def study_step(prev, res_info, stocks, today, hour):
     if not res_info or res_info.get("tickers", 0) < 0.9 * max(1, res_info.get("wanted", 1)):
         return None                                   # the bars are still being collected
     if (prev and (prev.get("trainedOn") == today or hour < STUDY_HOUR) and prev.get("tickers") == res_info.get("tickers")
-            and "filings" in prev and "dual" in prev and (prev.get("outside") is not None or not OUT_LIVE)):
+            and "filings" in prev and "dual" in prev and "rates" in prev and (prev.get("outside") is not None or not OUT_LIVE)):
         return None
     bars = research.load(research.BARS, None)
     if not bars:
@@ -4449,7 +4473,7 @@ def study_step(prev, res_info, stocks, today, hour):
     research.save(research.MODEL, m)
     filings = safe(fmodel.filing_study, bars, (research.load(research.ARCHIVE, {}) or {}).get("sec"))
     early = safe(fmodel.outside_study, bars, research.load(research.HOURS, None)) if OUT_LIVE else None
-    return {"filings": filings, "dual": safe(fmodel.dual_study, bars), "outside": early, "trainedOn": today, "tickers": res_info.get("tickers"), "stockDays": m["stockDays"], "stocks": m["stocks"],
+    return {"filings": filings, "dual": safe(fmodel.dual_study, bars), "rates": safe(fmodel.rate_study, bars) or {}, "outside": early, "trainedOn": today, "tickers": res_info.get("tickers"), "stockDays": m["stockDays"], "stocks": m["stocks"],
             "firstBar": res_info.get("firstBar"), "grades": m["grades"],
             "promoted": sorted(k for k, f in m["fits"].items() if f["promote"])}
 
@@ -4549,6 +4573,8 @@ def run(now=None):
         ADJ.clear()
     CALIB.clear()
     CALIB.update(calibration(state.get("forecasts", [])))
+    RATES.clear()
+    RATES.update((state.get("study") or {}).get("rates") or {})
     scan_n = int(state.get("scanN", 0)) + 1
     full = scan_n % 3 == 1                       # the wider set of searches runs every third scan
     NEWS.update(fail=0, ok=0, paused=bool(state.get("newsPauseUntil")) and now < parse_iso(state["newsPauseUntil"]))
@@ -5000,7 +5026,8 @@ def run(now=None):
                     and not any(f["id"] == fid for f in forecasts)):
                 for h in (1, 5):     # tomorrow, and a week ahead: does the signal last or fade?
                     forecasts.append({"id": fid if h == 1 else f"{fid}-w", "stockId": st["id"], "at": iso(now),
-                                      "dir": fc["dir"], "confidence": fc["confidence"], "score": fc["score"],
+                                      "dir": fc["dir"], "score": fc["score"],
+                                      "confidence": fc["confidence"] if h == 1 else fc.get("week", fc["confidence"]),
                                       "priceAt": round(prices[st["id"]][0], 2), "horizonDays": h, "outcome": None,
                                       "signal": dominant, "barDate": prices[st["id"]][1].date().isoformat(),
                                       "chg": round(change, 2) if change is not None else None,

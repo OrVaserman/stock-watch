@@ -1,4 +1,5 @@
 """Checks for the forecasting model and its grading. Run: python tests/test_model.py"""
+import json
 import os
 import sys
 from datetime import date, datetime, timedelta, timezone
@@ -94,7 +95,45 @@ def main():
     print("model: all checks passed")
 
 
+def test_rates():
+    """The measured percentages: right for a stock whose odds are known, and only from sessions that are over."""
+    rng = np.random.default_rng(9)
+    days = []
+    d = date(2022, 1, 3)
+    while len(days) < 900:
+        if d.weekday() < 5:
+            days.append(d.isoformat())
+        d += timedelta(days=1)
+    vols = [0.6, 0.9, 1.2, 1.6, 2.2, 3.0, 4.0, 1.0, 1.4, 1.9]
+    book = {f"T{i}": {"d": days, "c": [float(x) for x in 100 * np.cumprod(1 + rng.normal(0, v, 900) / 100)], "role": "watch" if i < 5 else "peer"}
+            for i, v in enumerate(vols)}
+    got = model.rate_study({"t": book})
+    assert got["1"]["n"] == 10 * (900 - 61) and got["5"]["n"] == 10 * (900 - 65), got
+    for b, hit in got["1"]["flat"].items():       # a steady stock stays within 1.5% about as often as its rate says
+        assert abs(hit - (int(b) + 2.5)) < 9, (b, hit)
+    assert all(38 <= v <= 52 for v in got["1"]["move"].values()) and set(got["1"]["move"]) <= {"40", "45", "50"}, got["1"]["move"]
+    # what the site calls a rate is what the study measured by
+    import scan
+    closes = list(zip(days, book["T3"]["c"]))
+    for i in (100, 400, 777):
+        r = model._ret(np.array([c for _, c in closes[:i]]))
+        k, q = model.habit_rate(r[-60:])
+        rt = scan.call_rates(scan.base_rates(closes[:i]))
+        lean = max(("up", "down"), key=lambda x: rt[x])
+        want = lean if rt[lean] >= rt["flat"] + scan.BASE_MARGIN else "flat"
+        assert ("up", "down", "flat")[k] == want and abs(rt[want] - q) < 1e-9, (i, k, q, rt)
+    # a break in the feed is no session, benches are not counted, and too little is no table
+    broken = json.loads(json.dumps(book))
+    broken["T0"]["c"][500:] = [c * 100 for c in broken["T0"]["c"][500:]]
+    broken["^X"] = dict(book["T1"], role="bench")
+    less = model.rate_study({"t": broken})
+    assert less["1"]["n"] == got["1"]["n"] - 1 and less["5"]["n"] == got["5"]["n"] - 5, (less["1"]["n"], less["5"]["n"])
+    assert model.rate_study({"t": {"T0": book["T0"]}}) is None
+    print("model: measured percentages checks passed")
+
+
 if __name__ == "__main__":
+    test_rates()
     main()
 
 
