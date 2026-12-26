@@ -827,6 +827,9 @@ def money_he(v):
     return f"{v / 1e6:,.1f} מיליון דולר" if v >= 1e6 else f"{v / 1e3:,.0f} אלף דולר"
 
 
+FILED = {}                # {stock: when it filed an 8-K or figures}, this run (see told_long_ago)
+
+
 def sec_events(stock, cik, known, now):
     """Official US filings of the last 3 days: material events (8-K), insider trades (Form 4),
     share offerings and activist stakes."""
@@ -840,6 +843,8 @@ def sec_events(stock, cik, known, now):
         if (now - at) > timedelta(days=3):
             continue
         acc, form, sid = f["accessionNumber"], f.get("form", ""), stock["id"]
+        if form in ("8-K",) + FIGURES:
+            FILED.setdefault(sid, set()).add(iso(at))        # also the ones that make no headline of their own
         eid = hashlib.sha1(f"{sid}{acc}".encode()).hexdigest()[:16]
         if eid in known:
             continue
@@ -1762,6 +1767,16 @@ CAUSE_RE = re.compile(r"\b(?:after|as|amid|following|because|due to|thanks to|ov
                       r"|על רקע|בעקבות|לאחר|אחרי ש|בשל|עקב|בגלל|בזכות|בצל", re.I)
 
 
+SHARES_RE = r"(?:\b(?:stock|shares?)\b(?: price)?|מני(?:ית|ות|יה)\b)[^.;:?]{0,25}?"
+FELL_RE = re.compile(SHARES_RE + r"(?:\b(?:slip\w*|falls?|fell|drop\w*|plunge\w*|sinks?|sank|slides?|slid|tumbl\w*|slump\w*|crash\w*)\b|צונח|צנח|יורד|ירד|נופל|נפל|צולל|צלל|נחלש)", re.I)
+ROSE_RE = re.compile(SHARES_RE + r"(?:\b(?:ris(?:e|es)|rose|jump\w*|soar\w*|surg\w*|gains?|gained|climb\w*|rall(?:y|ies|ied)|rocket\w*)\b|מזנק|זינק|עול[הו]|עלת?[הו]|מטפס|טיפס|מתחזק)", re.I)
+
+
+def says_move(title):
+    """Which way the title says the shares went: 1, -1, or 0 when it does not say or says both."""
+    return bool(ROSE_RE.search(title)) - bool(FELL_RE.search(title))
+
+
 def explains(e, mv):
     """Can this item be the reason for a sharp move? It has to be weighty, not point the other way, and be
     published between the close the move is measured from (two hours earlier at most: before that it was in that
@@ -1772,8 +1787,86 @@ def explains(e, mv):
     start = parse_iso(mv["from"]) - timedelta(hours=2) if mv.get("from") else seen - timedelta(hours=36)
     if e.get("kind") == "move" and not CAUSE_RE.search(e.get("title") or ""):
         return False                     # "AMD falls 4.2% premarket" is the move told again, not its reason
+    if not e.get("dir") and says_move(e.get("title") or "") * mv["changePct"] < 0:
+        return False                     # on Dec 23 a rise of 8% was "explained" by "Anthropic Shares Slip Below IPO Price"
     return (e.get("weight", 1) >= 3 and (e.get("dir") or 0) * mv["changePct"] >= 0
             and start <= parse_iso(e["at"]) <= seen + timedelta(hours=24))
+
+
+RESULTS_FRESH = 5         # days after a company published figures in which they are news
+RESULTS_MARGIN = 7        # new ones may come this many days before the shortest gap it ever left between two results
+NEW_FIGURES_RE = re.compile(r"\b(?:cuts?|cutting|lowers?|lowered|slash\w*|trims?|raises?|raised|hikes?|lifts?|boosts?|withdr[ae]w\w*|suspends?|warns?|"
+                            r"warning|preliminary|pre-?announce\w*|restat\w*|delay\w*|late)\b|\b(?:says|estimates)\W*$|מוריד|הוריד|מעל[הת]|העל[הת]|אזהר|מזהיר|מקדמי", re.I)
+IPO_SELF_RE = re.compile(r"\b(?:prices?|priced|pricing|sets?|announces?|upsizes?|files?|filed|launch(?:es)?)\b[^.;|]{0,40}\bIPO\b|"
+                         r"\bIPO (?:filing|prospectus|registration)\b|\bS-1\b|\bprospectus\b|\bfiles? to go public\b|תשקיף", re.I)
+IPO_LATER_RE = re.compile(r"lock-?up|unlock|secondary|follow-on|nasdaq[- ]100|futures|חסומ|מדד", re.I)
+FIGURES = ("10-Q", "10-K", "20-F", "6-K")            # with an 8-K on results (item 2.02), the filings that publish figures
+
+
+def filing_dates(sec):
+    """{ticker: {"last": when it last filed figures, "due": from when new ones may come, "listed": the day its shares
+    were first sold, "filed": its latest filings}} from the collected ones (research.archive["sec"], a week old at most)."""
+    out = {}
+    for t, rec in (sec or {}).items():
+        f = (rec or {}).get("f") or []
+        results = sorted(x[0] for x in f if x[1] == "8-K" and "2.02" in x[2])
+        figures = results + [x[0] for x in f if x[1] in FIGURES]
+        sold = next((x[0] for x in f if x[1].startswith("424B")), None) if f and f[0][1] in ("S-1", "F-1") else None
+        gaps = [parse_iso(b) - parse_iso(a) for a, b in zip(results, results[1:])][-12:]
+        due = iso(parse_iso(results[-1]) + min(gaps) - timedelta(days=RESULTS_MARGIN)) if len(gaps) >= 4 else None
+        lately = [x[0] for x in f if x[1] in ("8-K",) + FIGURES][-6:]
+        out[t] = {k: v for k, v in (("last", max(figures, default=None)), ("due", due), ("listed", sold), ("filed", lately)) if v}
+    return out
+
+
+def told_long_ago(e, dates, filed, results_on=None, names=()):
+    """Is this headline about results or a listing that the company's own filings date to long before it? Returns that
+    day, or "". From Christmas Eve to Dec 26 four of eighteen alerts were such: "Palantir Q2 2026: Revenue $1.935B" on
+    Dec 25 (results of August, and another quarter was out since), "Anthropic Prices $83 IPO" on Dec 26 (Nov 18). The
+    reader cannot know the dates, and each also spoke for a rise in the forecast. dates: filing_dates of this company;
+    filed: when it filed an 8-K or figures lately; results_on: the day its next results are expected, when known; names: how headlines call it.
+
+    It says nothing when in doubt: from the day new results may come, near any filing of the company, and when the
+    words speak of a change of guidance, a warning or a delay, which may run ahead of the filing. Of the 5,800 headlines
+    on the seven American stocks collected from Dec 9 to 26 it finds about fifty; read by hand, the ten that mattered
+    (weight 4 and 5) were all old."""
+    at, title = parse_iso(e["at"]), e.get("title") or ""
+    if (e["stockId"] == "macro" or e.get("source", "").startswith("SEC") or e.get("kind") in ("opinion", "plan")
+            or e.get("classifiedBy") != "model" or e.get("subject") != 2 or any(abs(at - x) <= timedelta(days=RESULTS_FRESH) for x in filed)):
+        return ""
+    first = min((k for k in (title.lower().find(w.lower()) for w in names if w) if k >= 0), default=99)
+    if (e.get("rule") == "earnings" and dates.get("last") and dates.get("due") and not NEW_FIGURES_RE.search(title)
+            and (first <= 30 or not names)):         # "Oracle reports strong demand, boosting Nvidia" is about Oracle's results
+        near = results_on and abs(at - results_on) <= timedelta(days=RESULTS_FRESH)
+        if parse_iso(dates["last"]) + timedelta(days=RESULTS_FRESH) < at < parse_iso(dates["due"]) and not near:
+            return dates["last"][:10]
+    if (e.get("rule") == "ipo" and dates.get("listed") and at - parse_iso(dates["listed"]) > timedelta(days=RESULTS_FRESH)
+            and IPO_SELF_RE.search(title) and not IPO_LATER_RE.search(title)):
+        return dates["listed"][:10]
+    return ""
+
+
+def mark_old_news(events, stocks_by_id, dates, filed=None, results_on=None):
+    """Such a story stays on the site and says so. It does not ring, nor lean on the forecast, nor explain a move. What it
+    was before is kept, and comes back when a filing turns up beside it."""
+    n = 0
+    for e in events:
+        sid = e["stockId"]
+        d = dates.get((stocks_by_id.get(sid) or {}).get("ticker"))
+        if not d or (e.get("rule") not in ("earnings", "ipo") and not e.get("past")):
+            continue
+        was = e.get("was") or {}
+        day = told_long_ago(dict(e, kind=was.get("kind", e.get("kind"))), d, [parse_iso(x) for x in [*((filed or {}).get(sid) or []), *(d.get("filed") or [])]], (results_on or {}).get(sid),
+                            own_words(stocks_by_id.get(sid)))
+        if day and not (e.get("past") and e.get("weight", 1) <= 2 and not e.get("important")):
+            e["was"] = dict({k: e.get(k) for k in ("weight", "kind", "important", "noAlert")}, **({"noAlert": was.get("noAlert")} if e.get("past") else {}))
+            e.update(past=day, kind="recap", weight=min(e.get("weight", 1), 2), important=False, noAlert="past")
+            n += 1
+        elif not day and e.get("past"):
+            for k, v in was.items():
+                e.pop(k, None) if v is None else e.update({k: v})
+            e.pop("past"), e.pop("was", None)
+    return n
 
 
 REASON_RANK = {"opinion": 1, "recap": 1, "move": 2}     # something that happened speaks first
@@ -4462,7 +4555,7 @@ def study_step(prev, res_info, stocks, today, hour):
     if not res_info or res_info.get("tickers", 0) < 0.9 * max(1, res_info.get("wanted", 1)):
         return None                                   # the bars are still being collected
     if (prev and (prev.get("trainedOn") == today or hour < STUDY_HOUR) and prev.get("tickers") == res_info.get("tickers")
-            and "filings" in prev and "dual" in prev and "rates" in prev and (prev.get("outside") is not None or not OUT_LIVE)):
+            and "filings" in prev and "dual" in prev and "rates" in prev and "results" in prev and (prev.get("outside") is not None or not OUT_LIVE)):
         return None
     bars = research.load(research.BARS, None)
     if not bars:
@@ -4471,9 +4564,10 @@ def study_step(prev, res_info, stocks, today, hour):
     if not m:
         return None
     research.save(research.MODEL, m)
-    filings = safe(fmodel.filing_study, bars, (research.load(research.ARCHIVE, {}) or {}).get("sec"))
+    sec = (research.load(research.ARCHIVE, {}) or {}).get("sec")
+    filings = safe(fmodel.filing_study, bars, sec)
     early = safe(fmodel.outside_study, bars, research.load(research.HOURS, None)) if OUT_LIVE else None
-    return {"filings": filings, "dual": safe(fmodel.dual_study, bars), "rates": safe(fmodel.rate_study, bars) or {}, "outside": early, "trainedOn": today, "tickers": res_info.get("tickers"), "stockDays": m["stockDays"], "stocks": m["stocks"],
+    return {"filings": filings, "dual": safe(fmodel.dual_study, bars), "rates": safe(fmodel.rate_study, bars) or {}, "results": safe(filing_dates, sec) or {}, "outside": early, "trainedOn": today, "tickers": res_info.get("tickers"), "stockDays": m["stockDays"], "stocks": m["stocks"],
             "firstBar": res_info.get("firstBar"), "grades": m["grades"],
             "promoted": sorted(k for k, f in m["fits"].items() if f["promote"])}
 
@@ -4709,6 +4803,7 @@ def run(now=None):
             done = {e["id"] for e in batch if e.get("classifiedBy") == "model"}
             events = [e for e in events if e["id"] not in done or e["id"] in keep]
     SOURCES.clear()
+    FILED.clear()
     traded = [st for st in watch["stocks"] if st.get("status") == "traded" and st.get("ticker")]
     us = [st for st in traded if "." not in st["ticker"]]
     sources_state = state.get("sources") or {}
@@ -4768,6 +4863,17 @@ def run(now=None):
             state["reddit"] = rd
         sources_state = dict(SOURCES, at=iso(now), more=more_status)
     reddit_now = {sid: dict(h.get("now") or {}, base=h.get("base")) for sid, h in (state.get("reddit") or {}).items()}
+    filed_at = {}
+    for sid in {*(state.get("filedAt") or {}), *FILED}:
+        filed_at[sid] = sorted(x for x in {*((state.get("filedAt") or {}).get(sid) or []), *FILED.get(sid, ())} if now - parse_iso(x) < timedelta(days=KEEP_DAYS_LONG + 7))
+    state["filedAt"] = filed_at
+    results_on = {}
+    for sid, x in prev.items():
+        try:
+            results_on[sid] = parse_iso((x.get("fund") or {}).get("earnings") + "T21:00:00Z")
+        except (TypeError, ValueError):
+            pass
+    mark_old_news(events + new_events, stocks_by_id, (state.get("study") or {}).get("results") or {}, filed_at, results_on)
     in_memory = events
     events = retain_events(events + new_events, now)
     shown = still_shown(in_memory + shown, events, state.get("toldLog"), now)
@@ -5560,7 +5666,7 @@ def run(now=None):
                "divLog": {k: v for k, v in div_log.items() if v and k in stocks_by_id}, "judgeV": state.get("judgeV"), "memV": state.get("memV"), "alertV": 2,
                "waiting": state.get("waiting") or [],
                "quiet": state.get("quiet"), "held": held, "toldLog": told_log, "sharp": sharp_log, "unsent": unsent,
-               "future": future,
+               "future": future, "filedAt": state.get("filedAt"),
                "outside": {k: v for k, v in outs.items() if k in stocks_by_id},
                "outsideLog": {k: v for k, v in out_log.items() if k in stocks_by_id},
                "kpi": kpis, "research": state.get("research"), "study": state.get("study"), "dual": dual,

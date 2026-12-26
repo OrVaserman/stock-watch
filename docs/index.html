@@ -608,7 +608,7 @@ function updCard(u,withStock,more){var d=dirOf(u.impact),c=el("article","upd "+(
   if(withStock){var n=stockName(u.stockId);if(n)m.appendChild(el("span","who",n))}
   if(u.live)m.appendChild(el("span","tag live","⚡ חי"));else m.appendChild(el("span","tag",u.label||TYPE[u.type]||"עדכון"));
   if(u.important)m.appendChild(el("span","tag imp","חשוב"));
-  if(u.noAlert)m.appendChild(el("span","tag soft",{again:"חוזר על ידיעה שכבר נשלחה",move:"דיווח על תנועת מחיר, בלי התראה",talk:"דעה או סיכום, בלי התראה"}[u.noAlert]||"נמצא באיחור, בלי התראה"));
+  if(u.noAlert)m.appendChild(el("span","tag soft",{again:"חוזר על ידיעה שכבר נשלחה",move:"דיווח על תנועת מחיר, בלי התראה",talk:"דעה או סיכום, בלי התראה",past:"נתונים ישנים"+(u.past?", מ-"+shortDay(u.past+"T12:00:00Z")+" או קודם":"")}[u.noAlert]||"נמצא באיחור, בלי התראה"));
   if(KIND[u.kind])m.appendChild(el("span","tag soft",KIND[u.kind]));
   if(u.subject===0||u.subject===1)m.appendChild(el("span","tag soft",u.subject===0?"המניה רק מוזכרת":"המניה לא לבדה בכותרת"));
   if(isNum(u.weight))m.appendChild(el("span",null,"משמעות "+(u.weight>=4?"גבוהה":u.weight>=3?"בינונית":"נמוכה")));
@@ -616,7 +616,7 @@ function updCard(u,withStock,more){var d=dirOf(u.impact),c=el("article","upd "+(
   var t=ago(u.at);if(t)m.appendChild(el("span","num",t));
   var he=u.titleHe||u.title||"ללא כותרת",tt=el("div","ttl",he);tt.dir="auto";add(c,m,tt);
   if(u.titleHe&&u.title&&u.titleHe!==u.title){var o=el("div","orig",u.title);o.dir="ltr";o.lang="en";c.appendChild(o);if(u.heBy==="machine"){tt.appendChild(document.createTextNode(" "));tt.appendChild(el("span","mt","תרגום אוטומטי"))}}
-  var why=u.summary,eff=u.effect,xb=expectBox(u);
+  var why=u.summary,eff=u.past?"":u.effect,xb=u.past?null:expectBox(u);
   if(why||eff||xb){var ex=el("div","ex"),key="u:"+u.id,long=String(why||"").length+String(eff||"").length>260,op=!!S.open[key];
     if(why){var w=el("div");w.appendChild(el("b",null,u.classifiedBy==="rules"?"למה ידיעות כאלה חשובות (הסבר כללי)":"למה זה חשוב"));var ws=el("span",long&&!op?"clamp3":null,why);ws.dir="auto";w.appendChild(ws);ex.appendChild(w)}
     if((eff&&(!long||op))||xb){var e2=el("div");e2.appendChild(el("b",null,"השפעה צפויה על המחיר"));if(eff&&(!long||op)){var es=el("span",null,eff);es.dir="auto";e2.appendChild(es)}if(xb)e2.appendChild(xb);ex.appendChild(e2)}

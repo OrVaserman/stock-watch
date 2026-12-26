@@ -1349,3 +1349,55 @@ scan.ask_model, scan.classify_allowance, scan.llm_ready = real_ask, real_allow, 
 reading()
 scan.READ_IDS.clear()
 print("repeat story checks passed")
+
+# ---- results and listings the company's own filings date to long ago ----
+def quarters(*days):
+    return [[f"{d}T21:00:00Z", "8-K", "2.02,9.01"] for d in days]
+sec_f = {"PLTR": {"f": [["2020-08-25T20:59:18Z", "S-1", ""], ["2020-09-30T10:06:31Z", "424B4", ""]]
+                  + quarters("2025-08-04", "2025-11-03", "2026-02-02", "2026-05-04", "2026-08-03", "2026-11-02") + [["2026-11-20T21:00:00Z", "8-K", "5.02"]]},
+         "ANT": {"f": [["2026-10-26T13:00:11Z", "S-1", ""], ["2026-11-19T11:05:50Z", "424B4", ""], ["2026-11-25T21:10:29Z", "8-K", "1.01,7.01"]]},
+         "AVAV": {"f": quarters("2025-09-09", "2025-12-09", "2026-03-10", "2026-06-29", "2026-09-09", "2026-12-08")},
+         "NVDA": {"f": [["2021-03-01T10:00:00Z", "424B5", ""]] + quarters("2025-11-19", "2026-02-25", "2026-05-20", "2026-08-26", "2026-11-17") + [["2026-12-09T21:41:29Z", "10-Q", ""]]},
+         "NEW": {"f": quarters("2026-08-01", "2026-11-01")}, "X": {}}
+dates = scan.filing_dates(sec_f)
+assert len(dates["PLTR"].pop("filed")) == 6 and dates["ANT"].pop("filed") == ["2026-11-25T21:10:29Z"]
+assert dates["PLTR"] == {"last": "2026-11-02T21:00:00Z", "due": "2027-01-25T21:00:00Z", "listed": "2020-09-30T10:06:31Z"}, dates["PLTR"]
+assert dates["AVAV"]["due"] == "2027-02-11T21:00:00Z", "72 days, not 90, is the shortest it ever took"
+assert dates["ANT"] == {"listed": "2026-11-19T11:05:50Z"} and dates["NVDA"]["last"] == "2026-12-09T21:41:29Z" and "due" not in dates["NEW"] and dates["X"] == {}
+by_t = {"pltr": {"ticker": "PLTR", "nameEn": "Palantir"}, "ant": {"ticker": "ANT", "nameEn": "Anthropic"}, "nvda": {"ticker": "NVDA", "nameEn": "NVIDIA"},
+        "new": {"ticker": "NEW", "nameEn": "New"}, "iai": {}, "poli": {"ticker": "POLI.TA"}}
+def story_of(sid, title, at="2026-12-25T03:40:39Z", rule="earnings", **kw):
+    return dict({"id": title[:20], "stockId": sid, "at": at, "title": title, "rule": rule, "kind": "fact", "subject": 2, "weight": 4, "dir": 1,
+                 "important": True, "classifiedBy": "model", "source": "TradingKey"}, **kw)
+aged = [story_of("pltr", "Palantir Q2 2026: Revenue $1.935B (+93%)"), story_of("nvda", "Nvidia Q4 Guidance: $130B, No China Compute"),
+        story_of("ant", "Anthropic Prices $83 IPO Above Range for Nasdaq Debut", rule="ipo", weight=5),
+        story_of("ant", "Anthropic announces price of $83 per share for IPO", rule="ipo"), story_of("ant", "Anthropic IPO Filing Shows Customers Paying Over $1M", rule="ipo")]
+before_old = [dict(e) for e in aged]
+assert scan.mark_old_news(aged, by_t, dates) == 5 and all(e["weight"] == 2 and not e["important"] and e["noAlert"] == "past" and e["kind"] == "recap" for e in aged), aged
+assert aged[0]["past"] == "2026-11-02" and aged[1]["past"] == "2026-12-09" and aged[2]["past"] == "2026-11-19" and scan.mark_old_news(aged, by_t, dates) == 0
+aged[0].update(weight=4, important=True, kind="fact")                       # read again by the model: still old
+assert scan.mark_old_news(aged, by_t, dates) == 1 and not aged[0]["important"] and aged[0]["was"]["weight"] == 4
+# a filing turns up beside it: it is what it was before
+assert scan.mark_old_news(aged, by_t, dates, {"pltr": ["2026-12-24T21:10:00Z"]}) == 0 and aged[0] == before_old[0] and aged[1]["past"], aged[0]
+assert scan.mark_old_news([dict(before_old[0])], by_t, dates, {}, {"pltr": scan.parse_iso("2026-12-23T21:00:00Z")}) == 0, "its results are expected these days"
+news = [story_of("pltr", "Palantir raises guidance", at="2026-11-04T10:00:00Z"),                      # the results themselves
+        story_of("pltr", "Palantir Q4 revenue up 90%", at="2027-01-26T21:30:00Z"),                    # new ones may be out
+        story_of("pltr", "Palantir cuts its 2026 guidance", at="2026-12-16T21:30:00Z"), story_of("pltr", "Palantir reports preliminary Q4 revenue"),
+        story_of("nvda", "Nvidia's quarterly report arrived late, and it came with big warnings for investors", at="2026-12-26T11:03:00Z"),
+        story_of("nvda", "Oracle reports strong AI demand, boosting Nvidia", subject=1), story_of("nvda", "Oracle reports strong AI demand, boosting Nvidia"),
+        story_of("nvda", "Nvidia to post record results, says analyst", kind="opinion"),
+        story_of("nvda", "Nvidia revenue soars", classifiedBy="rules"), story_of("new", "New posts record results"),
+        story_of("ant", "Anthropic lockup release: 303 million shares since the IPO", rule="ipo"),
+        story_of("ant", "QQQ Holders Start Owning Anthropic on Dec. 21, After the Stock Already Ran 62.2% Above Its $83 IPO Price", rule="ipo"),
+        story_of("ant", "Anthropic files for a secondary offering after its IPO", rule="ipo"),
+        story_of("ant", "Anthropic revenue grew 600% in 2026"),                                       # it has filed no results yet
+        story_of("ant", "Anthropic signs a contract", rule="contract"), story_of("iai", "IAI IPO moves ahead", rule="ipo"),
+        story_of("poli", "Bank Hapoalim posts results"), story_of("macro", "Inflation report", rule="earnings")]
+assert scan.mark_old_news(news, by_t, dates) == 0 and all(e["important"] for e in news), [e["title"] for e in news if e.get("past")]
+assert scan.mark_old_news([dict(before_old[0])], by_t, {}) == 0, "without the dates nothing is called old"
+# a title that says the shares went the other way is no reason for a move
+up8 = {"at": "2026-12-23T15:05:00Z", "changePct": 8.1, "id": "x"}
+slip = story_of("ant", "Anthropic Shares Slip Below IPO Price, Raising Questions", at="2026-12-23T03:57:44Z", rule="ipo", dir=0, kind=None)
+assert not scan.explains(slip, up8) and scan.explains(slip, dict(up8, changePct=-8.1)) and scan.explains(dict(slip, title="Anthropic opens an office"), up8)
+assert [scan.says_move(t) for t in ("AMD stock jumps", "\u05de\u05e0\u05d9\u05d9\u05ea \u05d0\u05dc \u05e2\u05dc \u05e6\u05e0\u05d7\u05d4", "Chip costs fall", "AMD shares rise after they fell: AMD stock fell")] == [1, -1, 0, 0]
+print("old story checks passed")
