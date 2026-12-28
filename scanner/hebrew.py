@@ -19,6 +19,7 @@ PREFIXES = ("ו", "ה", "ב", "ל", "מ", "ש", "כ", "וה", "וב", "ול", "�
             "לה", "כש", "וכש", "שכ", "מש", "ומה", "ושה", "לכש", "כשה", "שבה", "ובה")
 # places and the like which are only ever a slip here: "truce" came out as Paphos and as Papua
 SLIPS = {"פפוס", "פפואה"}
+SOUND = {"אנליסטית", "אנליסטיות", "אנליסטיים", "הסמה", "הסמות", "הסמת"}      # right, and missing from the list
 WORD = re.compile(r"[א-ת](?:[א-ת'\"״׳]*[א-ת])?")
 # a letter that is neither Hebrew nor Latin: Greek, Cyrillic, Armenian, Arabic, Indian, Thai, Georgian, Korean, Chinese
 ALIEN = re.compile(r"[\u0370-\u058f\u0600-\u1cff\u3040-\u9fff\uac00-\ud7af]")
@@ -41,7 +42,7 @@ def known(word):
     bare = [w[len(p):] for p in PREFIXES if w.startswith(p) and len(w) - len(p) >= 3]
     if w in SLIPS or any(b in SLIPS for b in bare):
         return False
-    return w in every or any(b in common for b in bare)
+    return w in every or w in SOUND or any(b in common or b in SOUND for b in bare)
 
 
 def broken(text):

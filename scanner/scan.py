@@ -77,7 +77,7 @@ MODEL_DAILY_CAP = 170     # answered calls a day, over all models. Each has a fr
                           # "modelLimits" keeps the limit a refusal named
 JUDGE_DAILY = 25          # of them, for the second look at the headlines that would ring (second_look) ...
 JUDGE_START = 4           # ... and what of these may be used straight after midnight
-MEND_DAILY = 3            # of the next line's calls, for correcting broken Hebrew words (mend)
+MEND_DAILY = 6            # of the next line's calls, for correcting broken Hebrew words (mend)
 MODEL_RESERVE = 40        # kept for the analyses, digests, post-mortems and the nightly review (37 on Dec 22, their
                           # busiest day): headline reading stops short of it, and it is paced through the day so
                           # evening news is read by the model too
@@ -2222,8 +2222,9 @@ def ai_search_terms(stock, recent):
 MEND_SYSTEM = """You proofread short Hebrew texts about the stock market, written or translated by a machine. In each one "suspect" lists the words that a word list does not know, or that contain letters of another alphabet. Most are slips: a misspelled, cut or garbled word. Some are correct names or rare words.
 For every item return "he": the same text with the slips corrected. Change nothing else: keep the wording, the names, the figures and the English words exactly as they are. Leave a suspect that is fine. "en" is the English headline the text belongs to, when there is one: use it to tell which word was meant.
 Return only JSON: {"items":[{"i":0,"he":"..."}]}, one entry for every item."""
-MEND_LIVE = False         # are its corrections used? Not before the log of them ("mended" in the state) has been read: it sees more correct
-                          # names and rare words than slips, and a name must not come out as another word
+MEND_LIVE = True          # its corrections are used since Dec 28 2026. In the four days before it only wrote them down ("mended" in the
+                          # state): 60, read over one by one. 58 were right or no worse than the slip, names among them; one took a
+                          # sound word for a slip (now in hebrew.SOUND), one guessed another word, and the check turned that down
 MEND_ITEMS = 14           # texts in one call
 MEND_WAIT = 8             # so many texts are worth a call of their own when none of them is about to be sent
 MENDED = []               # this run's corrections: [{"at", "was", "he"}], kept in the state so they can be read over

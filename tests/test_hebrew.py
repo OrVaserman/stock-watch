@@ -114,6 +114,7 @@ assert len(asked) == n, "a slow hour"
 scan.CLOCK["start"] = 0
 scan.MEND_LIVE = True
 print("4b ok: for the record only")
+assert not hebrew.broken("תחזיות אנליסטיות חיוביות בתהליך ההסמה") and hebrew.broken("ססקטור")
 
 # 5. The summary is read over before it is sent
 scan.CALLS.clear()
