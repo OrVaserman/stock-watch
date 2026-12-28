@@ -1797,17 +1797,22 @@ def explains(e, mv):
 
 RESULTS_FRESH = 5         # days after a company published figures in which they are news
 RESULTS_MARGIN = 7        # new ones may come this many days before the shortest gap it ever left between two results
+CHIEF_LATE_HOURS, CHIEF_DAYS = 12, 90     # a change at the head: found this late, and one was filed in these days before
+CHIEF_RE = re.compile(r"\b(?:resign\w*|step(?:s|ped|ping)? (?:down|aside)|oust\w*|(?:is|be|are) out (?:at|as)|exits?|fired|dismiss\w*|depart\w*|"
+                      r"successor|interim|reinstat\w*|returns? as|replac\w*|appoint\w*|names? \w+(?: \w+)? (?:as )?(?:ceo|chief))\b|"
+                      r"מתפטר|התפטר|פורש|פרש|הודח|פוטר|מונה|מינתה|מחליף|חוזר לתפקיד", re.I)
 NEW_FIGURES_RE = re.compile(r"\b(?:cuts?|cutting|lowers?|lowered|slash\w*|trims?|raises?|raised|hikes?|lifts?|boosts?|withdr[ae]w\w*|suspends?|warns?|"
                             r"warning|preliminary|pre-?announce\w*|restat\w*|delay\w*|late)\b|\b(?:says|estimates)\W*$|מוריד|הוריד|מעל[הת]|העל[הת]|אזהר|מזהיר|מקדמי", re.I)
 IPO_SELF_RE = re.compile(r"\b(?:prices?|priced|pricing|sets?|announces?|upsizes?|files?|filed|launch(?:es)?)\b[^.;|]{0,40}\bIPO\b|"
                          r"\bIPO (?:filing|prospectus|registration)\b|\bS-1\b|\bprospectus\b|\bfiles? to go public\b|תשקיף", re.I)
 IPO_LATER_RE = re.compile(r"lock-?up|unlock|secondary|follow-on|nasdaq[- ]100|futures|חסומ|מדד", re.I)
+RES_V = 2                 # of filing_dates: a study made by an older one is made again
 FIGURES = ("10-Q", "10-K", "20-F", "6-K")            # with an 8-K on results (item 2.02), the filings that publish figures
 
 
 def filing_dates(sec):
     """{ticker: {"last": when it last filed figures, "due": from when new ones may come, "listed": the day its shares
-    were first sold, "filed": its latest filings}} from the collected ones (research.archive["sec"], a week old at most)."""
+    were first sold, "chiefs": when it last filed a change at its head (8-K, item 5.02), "filed": its latest filings}} from the collected ones (research.archive["sec"], a week old at most)."""
     out = {}
     for t, rec in (sec or {}).items():
         f = (rec or {}).get("f") or []
@@ -1817,12 +1822,13 @@ def filing_dates(sec):
         gaps = [parse_iso(b) - parse_iso(a) for a, b in zip(results, results[1:])][-12:]
         due = iso(parse_iso(results[-1]) + min(gaps) - timedelta(days=RESULTS_MARGIN)) if len(gaps) >= 4 else None
         lately = [x[0] for x in f if x[1] in ("8-K",) + FIGURES][-6:]
-        out[t] = {k: v for k, v in (("last", max(figures, default=None)), ("due", due), ("listed", sold), ("filed", lately)) if v}
+        chiefs = max((x[0] for x in f if x[1] == "8-K" and "5.02" in x[2]), default=None)
+        out[t] = {k: v for k, v in (("last", max(figures, default=None)), ("due", due), ("listed", sold), ("chiefs", chiefs), ("filed", lately)) if v}
     return out
 
 
 def told_long_ago(e, dates, filed, results_on=None, names=()):
-    """Is this headline about results or a listing that the company's own filings date to long before it? Returns that
+    """Is this headline about results, a listing or a change of chief that the company's own filings date to long before it? Returns that
     day, or "". From Christmas Eve to Dec 26 four of eighteen alerts were such: "Palantir Q2 2026: Revenue $1.935B" on
     Dec 25 (results of August, and another quarter was out since), "Anthropic Prices $83 IPO" on Dec 26 (Nov 18). The
     reader cannot know the dates, and each also spoke for a rise in the forecast. dates: filing_dates of this company;
@@ -1842,6 +1848,12 @@ def told_long_ago(e, dates, filed, results_on=None, names=()):
         near = results_on and abs(at - results_on) <= timedelta(days=RESULTS_FRESH)
         if parse_iso(dates["last"]) + timedelta(days=RESULTS_FRESH) < at < parse_iso(dates["due"]) and not near:
             return dates["last"][:10]
+    # On Dec 27 2026 at 02:30 the bot sent "Jensen Huang resigns" three times, from reports dated Dec 25 and 26: the news
+    # of Nov 12, and he was back in office since Nov 23. A change at the head of a company is filed within four business
+    # days, and when it is real, a report of it is found within minutes; only one found half a day late is doubted.
+    if e.get("rule") == "management" and dates.get("chiefs") and e.get("foundAt") and CHIEF_RE.search(title) and parse_iso(e["foundAt"]) - at >= timedelta(hours=CHIEF_LATE_HOURS):
+        if timedelta(days=RESULTS_FRESH) < at - parse_iso(dates["chiefs"]) < timedelta(days=CHIEF_DAYS):
+            return dates["chiefs"][:10]
     if (e.get("rule") == "ipo" and dates.get("listed") and at - parse_iso(dates["listed"]) > timedelta(days=RESULTS_FRESH)
             and IPO_SELF_RE.search(title) and not IPO_LATER_RE.search(title)):
         return dates["listed"][:10]
@@ -1855,7 +1867,7 @@ def mark_old_news(events, stocks_by_id, dates, filed=None, results_on=None):
     for e in events:
         sid = e["stockId"]
         d = dates.get((stocks_by_id.get(sid) or {}).get("ticker"))
-        if not d or (e.get("rule") not in ("earnings", "ipo") and not e.get("past")):
+        if not d or (e.get("rule") not in ("earnings", "ipo", "management") and not e.get("past")):
             continue
         was = e.get("was") or {}
         day = told_long_ago(dict(e, kind=was.get("kind", e.get("kind"))), d, [parse_iso(x) for x in [*((filed or {}).get(sid) or []), *(d.get("filed") or [])]], (results_on or {}).get(sid),
@@ -4558,7 +4570,7 @@ def study_step(prev, res_info, stocks, today, hour):
     if not res_info or res_info.get("tickers", 0) < 0.9 * max(1, res_info.get("wanted", 1)):
         return None                                   # the bars are still being collected
     if (prev and (prev.get("trainedOn") == today or hour < STUDY_HOUR) and prev.get("tickers") == res_info.get("tickers")
-            and "filings" in prev and "dual" in prev and "rates" in prev and "results" in prev and (prev.get("outside") is not None or not OUT_LIVE)):
+            and "filings" in prev and "dual" in prev and "rates" in prev and prev.get("resV") == RES_V and (prev.get("outside") is not None or not OUT_LIVE)):
         return None
     bars = research.load(research.BARS, None)
     if not bars:
@@ -4570,7 +4582,7 @@ def study_step(prev, res_info, stocks, today, hour):
     sec = (research.load(research.ARCHIVE, {}) or {}).get("sec")
     filings = safe(fmodel.filing_study, bars, sec)
     early = (safe(fmodel.outside_study, bars, research.load(research.HOURS, None)) or {}) if OUT_LIVE else None     # {}: tried, not again today
-    return {"filings": filings, "dual": safe(fmodel.dual_study, bars), "rates": safe(fmodel.rate_study, bars) or {}, "results": safe(filing_dates, sec) or {}, "outside": early, "trainedOn": today, "tickers": res_info.get("tickers"), "stockDays": m["stockDays"], "stocks": m["stocks"],
+    return {"filings": filings, "dual": safe(fmodel.dual_study, bars), "rates": safe(fmodel.rate_study, bars) or {}, "results": safe(filing_dates, sec) or {}, "resV": RES_V, "outside": early, "trainedOn": today, "tickers": res_info.get("tickers"), "stockDays": m["stockDays"], "stocks": m["stocks"],
             "firstBar": res_info.get("firstBar"), "grades": m["grades"],
             "promoted": sorted(k for k, f in m["fits"].items() if f["promote"])}
 

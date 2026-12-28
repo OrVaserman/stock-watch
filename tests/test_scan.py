@@ -1361,6 +1361,7 @@ sec_f = {"PLTR": {"f": [["2020-08-25T20:59:18Z", "S-1", ""], ["2020-09-30T10:06:
          "NEW": {"f": quarters("2026-08-01", "2026-11-01")}, "X": {}}
 dates = scan.filing_dates(sec_f)
 assert len(dates["PLTR"].pop("filed")) == 6 and dates["ANT"].pop("filed") == ["2026-11-25T21:10:29Z"]
+assert dates["PLTR"].pop("chiefs") == "2026-11-20T21:00:00Z"
 assert dates["PLTR"] == {"last": "2026-11-02T21:00:00Z", "due": "2027-01-25T21:00:00Z", "listed": "2020-09-30T10:06:31Z"}, dates["PLTR"]
 assert dates["AVAV"]["due"] == "2027-02-11T21:00:00Z", "72 days, not 90, is the shortest it ever took"
 assert dates["ANT"] == {"listed": "2026-11-19T11:05:50Z"} and dates["NVDA"]["last"] == "2026-12-09T21:41:29Z" and "due" not in dates["NEW"] and dates["X"] == {}
@@ -1401,3 +1402,19 @@ slip = story_of("ant", "Anthropic Shares Slip Below IPO Price, Raising Questions
 assert not scan.explains(slip, up8) and scan.explains(slip, dict(up8, changePct=-8.1)) and scan.explains(dict(slip, title="Anthropic opens an office"), up8)
 assert [scan.says_move(t) for t in ("AMD stock jumps", "\u05de\u05e0\u05d9\u05d9\u05ea \u05d0\u05dc \u05e2\u05dc \u05e6\u05e0\u05d7\u05d4", "Chip costs fall", "AMD shares rise after they fell: AMD stock fell")] == [1, -1, 0, 0]
 print("old story checks passed")
+
+# ---- a change at the head of a company, reported again weeks later ----
+sec_n = {"NVDA": {"f": [["2026-11-12T13:52:41Z", "8-K", "5.02,9.01"], ["2026-11-17T21:20:51Z", "8-K", "2.02,9.01"], ["2026-11-23T13:57:54Z", "8-K", "5.02,9.01"], ["2026-12-09T21:39:34Z", "8-K", "5.02"]]}}
+d_n = scan.filing_dates(sec_n)
+assert d_n["NVDA"]["chiefs"] == "2026-12-09T21:39:34Z"
+gone = lambda **kw: dict(story_of("nvda", "Jensen Huang resigns in blow to AI boom he helped foster", at="2026-12-25T08:07:04Z"),
+                         **{"rule": "management", "weight": 5, "dir": -1, "foundAt": "2026-12-27T00:30:00Z", **kw})
+again_g = gone()
+assert scan.mark_old_news([again_g], by_t, d_n) == 1 and again_g["past"] == "2026-12-09" and again_g["weight"] == 2 and not again_g["important"], again_g
+assert scan.mark_old_news([again_g], by_t, d_n, {"nvda": ["2026-12-28T13:00:00Z"]}) == 0 and again_g == gone(), "a filing these days: it may be true"
+for e, dd, why in ((gone(foundAt="2026-12-25T08:30:00Z"), d_n, "found at once: it rings, whatever was filed before"), (gone(), {"NVDA": {"last": "2026-11-17T21:20:51Z"}}, "no such change was filed"),
+                   (gone(), {"NVDA": {"chiefs": "2026-05-01T21:00:00Z"}}, "one of long ago says nothing about this one"), (gone(subject=1), d_n, "about another company"),
+                   (gone(rule="statement"), d_n, "not a change of chief"), (gone(title="Nvidia Stock Plummets After Reports Jensen Huang Had More Affairs"), d_n, "news about him, not a change")):
+    was = dict(e)
+    assert scan.mark_old_news([e], by_t, dd) == 0 and e == was, why
+print("change of chief checks passed")
