@@ -376,6 +376,29 @@
       "status": "traded",
       "currency": "USD",
       "stocktwits": "NVDA"
+    },
+    {
+      "id": "xtnd",
+      "name": "xtend",
+      "nameEn": "Xtend AI Robotics, Inc.",
+      "category": "ai",
+      "leaders": [
+        "Aviv Shapira"
+      ],
+      "queries": [
+        "xtend",
+        "Xtend AI Robotics, Inc."
+      ],
+      "match": [
+        "xtend",
+        "xtend ai robotics, inc."
+      ],
+      "ticker": "XTND",
+      "display": "XTND",
+      "exchange": "NYSE",
+      "status": "traded",
+      "currency": "USD",
+      "stocktwits": "XTND"
     }
   ],
   "macro": {
