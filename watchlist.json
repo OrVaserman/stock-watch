@@ -381,21 +381,24 @@
       "id": "xtnd",
       "name": "xtend",
       "nameEn": "Xtend AI Robotics, Inc.",
-      "category": "ai",
+      "category": "defense",
       "leaders": [
         "Aviv Shapira"
       ],
       "queries": [
-        "xtend",
-        "Xtend AI Robotics, Inc."
+        "XTEND AI Robotics",
+        "XTND stock",
+        "XTEND drones",
+        "אקסטנד רחפנים"
       ],
       "match": [
         "xtend",
-        "xtend ai robotics, inc."
+        "xtnd",
+        "אקסטנד"
       ],
       "ticker": "XTND",
       "display": "XTND",
-      "exchange": "NYSE",
+      "exchange": "בורסת ניו יורק",
       "status": "traded",
       "currency": "USD",
       "stocktwits": "XTND"
