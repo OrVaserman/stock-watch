@@ -918,6 +918,46 @@ assert scan.backfill_step(bf14c, w14, by14, now14, "2026-12-12")[1] == []
 scan.fetch_news = old_news
 re14 = scan.backfill_step({"i": 44, "kept": 7, "anchor": "2026-12-09"}, w14, by14, now14, "2026-12-12")[0]
 assert re14["v"] == 2 and re14["i"] == scan.BACKFILL_PER_SCAN and re14["kept"] == n14, re14
+# a stock added later walks its own past, from three days before it was added, and the others' weeks stay where they were
+ids14 = [s["id"] for s in w14 if s.get("status") == "traded" and s.get("queries")]
+walk = {"v": 2, "i": 2 * (len(ids14) - 1) + 1, "seen": 9, "inWindow": 9, "kept": 0, "queue": [], "anchor": "2026-12-09"}
+newest, weeks14 = ids14[-1], scan.BACKFILL_DAYS // 7
+later14 = datetime(2026, 12, 26, 19, 0, tzinfo=timezone.utc)           # more than two weeks after the walk began
+scan.CALLS.clear()
+scan.BUDGET["used"] = 0
+asked14.clear()
+nw, ev_n = scan.backfill_step(walk, w14, by14, later14, "2026-12-26", lambda: set(ids14[:-1]) | {"gone"})
+assert nw["order"] == ids14[:-1] and nw["late"] == {newest: {"k": scan.BACKFILL_PER_SCAN, "from": "2026-12-23"}} and nw["i"] == walk["i"] and nw["total"] == weeks14 * (len(ids14) - 1), nw
+assert {e["stockId"] for e in ev_n} == {newest} and asked14[0][1] == ("2026-12-17", "2026-12-23") and asked14[-1][1][1] == "2026-12-02", asked14
+assert max(e["at"] for e in ev_n)[:10] == "2026-12-23", "the days between the walk's first week and the live search are not left out"
+assert ev_n[0]["id"] == scan.event_id(newest, ev_n[0]["title"]), "one headline found by both searches is one row in the archive"
+nw["late"][newest]["k"] = weeks14
+asked14.clear()
+nw2, _ = scan.backfill_step(nw, w14, by14, later14, "2026-12-26")
+assert nw2["i"] == walk["i"] + scan.BACKFILL_PER_SCAN and by14[ids14[1]]["queries"][0] == asked14[0][0] and asked14[0][1][1] == "2026-11-25", (nw2["i"], asked14[0], "week 2 of the second stock")
+# the archive could not be read: nothing is decided and nothing is searched
+asked14.clear()
+nw0, ev0 = scan.backfill_step(walk, w14, by14, later14, "2026-12-26", lambda: set())
+assert "order" not in nw0 and nw0["i"] == walk["i"] and ev0 == [] and asked14 == []
+# on a trading day it has one call a scan of its own, ten a day, and they are not counted as the others'
+trading = datetime(2026, 12, 28, 12, 0, tzinfo=scan.IL)
+scan.CALLS.update(read=scan.classify_allowance(trading))
+scan.BUDGET["used"] = scan.CALLS["read"]
+fresh_n = dict(nw, late={newest: {"k": 0, "from": "2026-12-23"}}, queue=[])
+took_n = scan.CALLS["backfill"]
+nw3, ev3 = scan.backfill_step(fresh_n, w14, by14, trading, "2026-12-28")
+assert ev3 and scan.CALLS["late"] == 1 and scan.CALLS["backfill"] == took_n and nw3["late"][newest]["k"] == scan.BACKFILL_PER_SCAN and fresh_n["late"][newest]["k"] == 0, (scan.CALLS, nw3["late"])
+scan.CALLS["late"] = scan.LATE_DAILY
+assert scan.backfill_step(nw3, w14, by14, trading, "2026-12-28")[1] == []
+scan.CALLS["late"] = 0
+assert scan.backfill_step(dict(nw3, late={newest: {"k": 99, "from": "2026-12-23"}}, queue=[]), w14, by14, trading, "2026-12-28")[1] == [], "with nobody behind, trading days are left alone"
+scan.CALLS.clear()
+scan.BUDGET["used"] = 0
+an14 = {newest: {"summary": "x", "v": scan.THESIS_V}}
+assert scan.late_retell({"late": {newest: {"k": scan.LATE_RETELL - 1}}, "queue": []}, an14) == [] and an14[newest]["v"] == scan.THESIS_V
+assert scan.late_retell({"late": {newest: {"k": scan.LATE_RETELL}}, "queue": [{"stockId": newest}]}, an14) == [], "headlines still wait to be read"
+assert scan.late_retell({"late": {newest: {"k": scan.LATE_RETELL}}, "queue": [], "retold": [newest]}, an14) == []
+assert scan.late_retell({"late": {newest: {"k": scan.LATE_RETELL}}, "queue": []}, an14) == [newest] and an14[newest]["v"] == 0
 print("backfill checks passed")
 
 

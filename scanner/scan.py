@@ -4437,23 +4437,50 @@ BACKFILL_WINDOW = 7       # days searched in one request
 BACKFILL_PER_SCAN = 4     # requests a scan, so the news source is not leaned on
 BACKFILL_SPARE = 8        # model calls left untouched for today's live news
 BACKFILL_KEEP = 12        # stories kept from one stock-week: the best sources, one headline a story
+LATE_DAILY = 10           # calls a day for the past of a stock that was added later, one a scan and at any hour
+LATE_RETELL = 8           # weeks of it, after which the stock's analysis is written again
 
 
-def backfill_step(bf, stocks, stocks_by_id, now, today):
+def late_retell(bf, analysis):
+    """The stocks whose analysis was written before their last months were collected, marked to be written again.
+    They stay on the list until that has happened: the writer may be asleep, or the model down."""
+    out = [sid for sid, x in (bf.get("late") or {}).items() if x["k"] >= LATE_RETELL and sid not in bf.get("retold", [])
+           and analysis.get(sid) and not any(e["stockId"] == sid for e in bf.get("queue") or [])]
+    for sid in out:
+        analysis[sid]["v"] = 0
+    return out
+
+
+def backfill_step(bf, stocks, stocks_by_id, now, today, begun=None):
     """Old headlines, so the bot can learn how prices behaved after hundreds of past stories instead of
     waiting for new ones. A scan searches a few stock-weeks further back and queues the best headlines; the
     language model reads the queue as its spare budget allows, and what it read goes to the archive. Nothing
     moves further back while headlines wait to be read, so no week is skipped unread. Old stories never reach
-    the live list, the alerts or the score. Returns (state, events for the archive)."""
+    the live list, the alerts or the score. Returns (state, events for the archive).
+    The walk goes week by week over the stocks it began with ("order"). One added later walks its own past from the
+    newest week on ("late": weeks done, and the day it starts from, three days before it was first seen, where the live
+    search takes over), before them. Until Dec 28 2026 a new stock only lengthened the round: the others' weeks
+    moved under the count, and its own last months were never searched. Xtend's first analysis said that the company
+    had reported nothing lately. begun: the stocks the walk has been over, for a state from before that day."""
     bf = dict(bf or {})
     if bf.get("v") != 2:      # the first version moved on without reading most headlines: start over
         bf = {"v": 2, "i": 0, "seen": 0, "inWindow": 0, "kept": 0, "queue": [],
               "anchor": bf.get("anchor") or (now - timedelta(days=3)).date().isoformat()}
-    traded = [s for s in stocks if s.get("status") == "traded" and s.get("queries")]
-    total = (BACKFILL_DAYS // BACKFILL_WINDOW) * len(traded)
+        begun = None
+    traded = {s["id"]: s for s in stocks if s.get("status") == "traded" and s.get("queries")}
+    if not bf.get("order"):
+        old = begun() if begun and bf["i"] else set(traded)
+        if not old & set(traded):
+            return bf, []                 # the archive could not be read: which stocks are new is not known yet
+        bf["order"] = [sid for sid in traded if sid in old]
+    order, weeks = bf["order"], BACKFILL_DAYS // BACKFILL_WINDOW
+    late = {sid: dict(x) for sid, x in (bf.get("late") or {}).items() if sid in traded}
+    late.update({sid: {"k": 0, "from": (now - timedelta(days=3)).date().isoformat()} for sid in traded if sid not in order and sid not in late})
+    bf["late"], total = late, weeks * len(order)
     bf["total"], bf["at"], bf["used"] = total, today, CALLS.get("backfill", 0)     # used: calls taken today
     queue = list(bf.get("queue") or [])
-    if bf.get("unsupported") or not traded or (bf.get("done") and not queue):
+    behind = next((sid for sid, x in late.items() if x["k"] < weeks), None)
+    if bf.get("unsupported") or not traded or (bf.get("done") and not queue and not behind):
         return bf, []
     # only what live news leaves unused: the day's reading budget is paced, and weekend statements are what
     # Monday's calls depend on, so old headlines never get ahead of it
@@ -4465,18 +4492,29 @@ def backfill_step(bf, stocks, stocks_by_id, now, today):
     # ... and a few calls a day of their own in the quiet hours, so the learning from old news keeps moving
     own = BACKFILL_DAILY - took if BACKFILL_HOURS[0] <= il.hour < BACKFILL_HOURS[1] else 0
     grant = max(spare, own)
+    newcomer = grant <= 0 and (behind or any(e["stockId"] in late for e in queue)) and CALLS.get("late", 0) < LATE_DAILY
+    if newcomer:
+        grant = 1
     if not llm_ready() or grant <= 0 or BUDGET["used"] >= MODEL_DAILY_CAP - CALLS_KEPT:
         return bf, []                                 # nobody to read them now: wait, do not skip
     if not queue and not NEWS["paused"]:
         for _ in range(BACKFILL_PER_SCAN):
-            if bf["i"] >= total:
+            behind = next((sid for sid, x in late.items() if x["k"] < weeks), None)
+            if behind:
+                st, week, start = traded[behind], late[behind]["k"], late[behind]["from"]
+                late[behind]["k"] += 1
+            elif newcomer:
+                break                     # the call was for the new stock alone
+            elif bf["i"] >= total:
                 bf["done"] = True
                 break
-            st = traded[bf["i"] % len(traded)]
-            week = bf["i"] // len(traded)
-            last = datetime.fromisoformat(bf["anchor"]) - timedelta(days=week * BACKFILL_WINDOW)
+            else:
+                st, week, start = traded.get(order[bf["i"] % len(order)]), bf["i"] // len(order), bf["anchor"]
+                bf["i"] += 1
+                if not st:                # taken off the list since
+                    continue
+            last = datetime.fromisoformat(start) - timedelta(days=week * BACKFILL_WINDOW)
             window = ((last - timedelta(days=BACKFILL_WINDOW - 1)).date().isoformat(), last.date().isoformat())
-            bf["i"] += 1
             match = [m.lower() for m in st.get("match", []) + st.get("leaders", [])]
             qs = st.get("queries", [])
             he = next((q for q in qs if HEB_RE.search(q)), None)
@@ -4514,6 +4552,9 @@ def backfill_step(bf, stocks, stocks_by_id, now, today):
             return bf, []
     chunk, rest = queue[:CLASSIFY_BATCH * CLASSIFY_MAX_CALLS], queue[CLASSIFY_BATCH * CLASSIFY_MAX_CALLS:]
     kept = refine_with_model(chunk, stocks_by_id, grant) if chunk else []
+    if newcomer:
+        n = CALLS.get("backfill", 0) - took
+        CALLS["backfill"], CALLS["late"] = took, CALLS.get("late", 0) + n
     bf["used"] = CALLS.get("backfill", 0)
     read = [e for e in kept if e.get("classifiedBy") == "model"]
     unread = [e for e in chunk if e.get("classifiedBy") != "model"]        # the model stopped early: they wait
@@ -4690,7 +4731,7 @@ def run(now=None):
     CALLS.clear()
     MENDED.clear()
     if (state.get("calls") or {}).get("day") == today_il:
-        CALLS.update({k: int(v) for k, v in state["calls"].items() if k in ("read", "backfill", "judge", "record", "exam", "mend")})
+        CALLS.update({k: int(v) for k, v in state["calls"].items() if k in ("read", "backfill", "judge", "record", "exam", "mend", "late")})
     use_days = dict(state.get("modelUse") or {})
     USE.clear()
     USE.update({m: list(v) for m, v in (use_days.get(today_il) or {}).items()})
@@ -4868,7 +4909,7 @@ def run(now=None):
     sources_state = state.get("sources") or {}
     if full:
         cik = state.get("cik") or {}
-        if cik.get("_day") != today_il:
+        if cik.get("_day") != today_il or any(st["ticker"] not in cik for st in us):       # or a stock was added today
             got = safe(sec_ciks)
             if got:
                 cik = {st["ticker"]: got.get(st["ticker"].upper()) for st in us}
@@ -5339,10 +5380,12 @@ def run(now=None):
         paper_sum["avoid"] = safe(paper_lessons, paper_sum, lessons, avoid, now, default=avoid)
 
     # evidence for learning: years of bars, every classified event, dated filings (kept on the research branch)
-    got_bf = safe(backfill_step, state.get("backfill"), watch["stocks"], stocks_by_id, now, today_il)
-    old_news = []
+    got_bf = safe(backfill_step, state.get("backfill"), watch["stocks"], stocks_by_id, now, today_il,
+                  lambda: {e["stockId"] for e in (research.load(research.ARCHIVE, {}) or {}).get("events") or [] if e.get("via") == "backfill"})
+    old_news, retell = [], []
     if got_bf:
         state["backfill"], old_news = got_bf
+        retell = late_retell(state["backfill"], analysis)
     res_info = safe(research.step, watch["stocks"], events + old_news, {k: v for k, v in (state.get("cik") or {}).items()
                                                                           if not k.startswith("_")}, now,
                     research.fetch_daily, fetch_sec_recent if secret("SEC_CONTACT_EMAIL") else None, today_il,
@@ -5360,6 +5403,8 @@ def run(now=None):
     # full written analysis per company, refreshed once a day (or supplied by Claude in analysis.json)
     fresh_thesis = daily_thesis(watch["stocks"], stocks_out, events, forecasts, analysis, now, hist_by_id,
                                 lambda: (research.load(research.ARCHIVE, {}) or {}).get("events"), fund)
+    if retell and state.get("backfill"):
+        state["backfill"]["retold"] = state["backfill"].get("retold", []) + [sid for sid in retell if (analysis.get(sid) or {}).get("v") == THESIS_V]
     may_ring = {e["id"] for e in new_events if e.get("important") and not (stocks_by_id.get(e["stockId"]) or {}).get("muted")}
     if (MEND_LIVE and safe(mend, events, analysis, may_ring, state, now)) or fresh_thesis:
         ANALYSIS.write_text(json.dumps(analysis, ensure_ascii=False, indent=1), encoding="utf-8")
