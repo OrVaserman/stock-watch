@@ -172,7 +172,6 @@ told = [{"s": "nvda", "t": "Nvidia credit rating cut by S&P over controls", "d":
         {"s": "amd", "t": "AMD opens a plant", "d": 1, "w": 4, "at": iso(AT - timedelta(hours=80))}]
 items = [head(id="a", title="S&P Downgrades Nvidia to AA- - Reuters", source="Reuters"), head(id="b", title="Nvidia rating lowered by S&P"),
          head(id="c", title="China threatens countermeasures", stockId="macro"), head(id="d", title="Are chip stocks a buy?"), head(id="e", title="No answer for this one")]
-scan.EXAM = Path("/nonexistent/exam.json")
 asked = []
 
 
@@ -364,58 +363,65 @@ notify.borne_out = lambda *a: True
 scan.LOOK_LIVE = False
 print("3b ok: it decides when it is switched on")
 
-# 3c. The exam: past headlines in their order, a few sheets a scan, outside the day's calls, and what it lets ring is what it is told next.
-fresh()
-sheets = [[{"id": f"e{n}{i}", "at": iso(AT - timedelta(days=5) + timedelta(hours=4 * n, minutes=5 * i)), "stockId": "nvda", "title": f"Story {n}{i} - Reuters", "source": "Reuters"} for i in range(3)] for n in range(8)]
-scan.EXAM = tmp / "exam.json"
-scan.EXAM.write_text(json.dumps({"told": [], "sheets": sheets}), encoding="utf-8")
-assert scan.exam_step({"i": 8}, datetime(2026, 12, 28, 8, 0, tzinfo=UTC), {}) == {"i": 8}, "not before its hour"
-scan.EXAM_FROM = "2026-12-01T00:00:00Z"
-asked.clear()
-tells.clear()
-tells.update({"Story 01": {"of": 0}, "Story 02": {"news": 0}, "Story 10": {"same": 1}})
-scan.ask_model = judge
-scan.CLOCK["start"] = None
-scan.BUDGET["used"] = 50
-scan.LLM.clear()
-scan.LLM.update(ok="2026-12-15T06:00:00+00:00", error="busy")
+# 3c. The Hebrew of an alert against its English: a record of what the model would correct, and what may never take its place.
+nv = {"id": "nvda", "name": "אנבידיה", "nameEn": "Nvidia", "match": ["nvidia"]}
+vows = head(id="v", stockId="macro", title="China vows resolute countermeasures if US chip bill passes 331-0", titleHe="סין מאיצה תגובות נגד נחרצות אם החוק יעבור ב-331-0")
+assert scan.proof_fits(vows, "סין מבטיחה צעדי נגד נחרצים אם חוק השבבים יעבור", {})
+for new_, why in (("China vows countermeasures", "not Hebrew"), (vows["titleHe"], "the same"), ("סין מבטיחה צעדי נגד אם החוק יעבור ב-332-0", "another count"),
+                  ("סין", "no headline"), ("סין מבטיחה תגובות שצקמנטיות נגד החוק", "a word that does not exist")):
+    assert not scan.proof_fits(vows, new_, {}), why
+assert not scan.proof_fits(head(title="Nvidia shares jump", titleHe="מניות אנבידיה קופצות"), "מניות אינטל קופצות בחדות", nv), "another firm"
+proofs = []
 
 
-def alive(*a, **k):                                    # an answer leaves its time and clears the error, as in ask_model
-    scan.LLM["ok"], scan.LLM["model"] = "2026-12-15T09:00:00+00:00", "m1"
-    scan.LLM.pop("error", None)
-    scan.BUDGET["used"] += 1
-    return judge(*a, **k)
+def reads(got):
+    def model(kind, system, user, max_tokens=0, **k):
+        if system != scan.PROOF_SYSTEM:
+            return None
+        proofs.append(json.loads(user))
+        scan.BUDGET["used"] += 1
+        scan.LLM["ok"] = "now"
+        return got(proofs[-1]) if callable(got) else got
+    return model
 
 
-scan.ask_model = alive
-ex = scan.exam_step({"i": 8, "told": [{"at": iso(AT), "s": "nvda", "t": "x"}], "out": {"e00": []}}, AT, {"nvda": "Nvidia"})       # the first sitting's papers are put away
-assert scan.LLM["ok"] == "2026-12-15T06:00:00+00:00" and scan.LLM["error"] == "busy" and "model" not in scan.LLM, (scan.LLM, "the exam is no sign of life from the reader")
-assert ex["i"] == scan.EXAM_A_SCAN == 3 and scan.BUDGET["used"] == 50 and scan.CALLS["exam"] == 3, (ex["i"], scan.BUDGET, scan.CALLS)
-assert ex["out"]["e00"] == ["", "", 1, 0] and ex["out"]["e01"] == ["", "e00", 1, 1] and ex["out"]["e02"] == ["", "", 0, 0] and ex["out"]["e10"] == ["Story 02", "", 1, 1], ex["out"]
-assert [t["t"] for t in ex["told"]] == ["Story 00", "Story 02", "Story 11", "Story 12", "Story 20", "Story 21", "Story 22"] and asked[1][2] == ["Story 02", "Story 00"], (ex["told"], asked[1])
+scan.ask_model = reads({"items": [{"i": 0, "ok": 0, "he": "סין מבטיחה צעדי נגד נחרצים אם חוק השבבים יעבור"}, {"i": 1, "ok": 1}, {"i": 1, "ok": 0, "he": "פעמיים"}, {"i": 7, "ok": 0}, {"ok": 1}, {"i": "?"}]})
+rows = scan.proofread([vows, head(id="he", title="אנבידיה זכתה בחוזה", titleHe="אנבידיה זכתה בחוזה"), head(id="ok", titleHe="הכנסות אנבידיה הוכפלו"), head(id="none")], {"nvda": nv}, AT)
+assert [(r["id"], r["ok"], r.get("fits")) for r in rows] == [("v", 0, 1), ("ok", 1, None)], rows
+assert [x["company"] for x in proofs[0]] == ["general news", "Nvidia"] and proofs[0][0]["en"] == vows["title"], "a Hebrew headline has no translation to check"
+assert scan.proofread([head(id="none")], {}, AT) == [] and len(proofs) == 1
+scan.ask_model = reads(None)
+assert scan.proofread([vows], {}, AT) is None
+# what rang is checked after the messages are out, within the day's share
+scan.ask_model, scan.OUTAGE["on"], scan.CLOCK["start"] = reads(lambda q: {"items": [{"i": x["i"], "ok": 1} for x in q]}), False, 0.0
+scan.CALLS.clear(); scan.BUDGET["used"] = 10; proofs.clear()
+book = {}
+day = datetime(2026, 12, 15, 10, 0, tzinfo=UTC)
+scan.proof_step(book, [vows], [vows], [], {}, day)
+assert len(book["proofs"]) == 1 and "test" not in book["proofs"][0] and scan.CALLS["proof"] == 1 and book["proofTest"] is None and scan.BUDGET["used"] == 11, book
+scan.CALLS["proof"] = scan.PROOF_DAILY
+scan.proof_step(book, [vows], [vows], [], {}, day)
+assert len(proofs) == 1 and len(book["proofs"]) == 1, "its share of the day is used up"
+# at night, once, the alerts of the last days: eight at a time, two calls a scan, outside the day's calls
+many = [head(id=f"m{i}", title=f"Nvidia opens lab number {i}", titleHe=f"אנבידיה פותחת מעבדה מספר {i}") for i in range(19)]
+log = [{"s": "nvda", "t": e["title"], "at": iso(AT)} for e in many] + [{"s": "nvda", "t": "gone from the site", "at": iso(AT)}, {"s": "macro", "t": vows["title"][:140], "at": iso(AT)}]
+night = datetime(2026, 12, 15, 23, 0, tzinfo=UTC)        # one in the morning in Israel
+scan.LLM["ok"], scan.BUDGET["used"] = "before", 3
+scan.proof_step(book, [], many + [vows], log, {"nvda": nv}, night)
+assert len(book["proofs"]) == 17 and all(r["test"] for r in book["proofs"][1:]) and len(book["proofTest"]) == 3, (len(book["proofs"]), book["proofTest"])
+assert scan.BUDGET["used"] == 3 and scan.LLM["ok"] == "before" and book["proofs"][1]["id"] == "m18", "the newest first; the day's calls are not touched"
+scan.proof_step(book, [], many + [vows], log, {"nvda": nv}, night)
+assert book["proofTest"] == [] and len(book["proofs"]) == 20
+n = len(proofs)
+scan.proof_step(book, [], many + [vows], log, {"nvda": nv}, night)
+assert len(proofs) == n and book["proofTest"] == [], "once"
+scan.ask_model = reads(None)
+half = {"proofTest": ["m1", "m2"]}
+scan.proof_step(half, [], many, log, {}, night)
+assert half["proofTest"] == ["m1", "m2"] and half["proofs"] == [], "no answer: the same ones next time"
 scan.ask_model = lambda *a, **k: None
-assert scan.exam_step(ex, AT, {})["i"] == 3, "no answer: the same sheet next time"
-scan.ask_model = judge
-scan.CLOCK["start"] = scan.time.monotonic() - scan.MODEL_SECONDS
-assert scan.exam_step(ex, AT, {})["i"] == 3, "no time left in this scan"
-scan.CLOCK["start"] = None
-NEWS[:] = []
-for k in range(4):
-    scan.run(AT + timedelta(minutes=5 * k))
-assert state()["exam"]["i"] == 8 and len(state()["exam"]["out"]) == 24 and state()["calls"]["exam"] == 8, (state()["exam"]["i"], state()["calls"])
-n = len(asked)
-scan.run(AT + timedelta(minutes=20))
-assert len(asked) == n, "one sitting"
-scan.EXAM.write_text(json.dumps({"told": [{"at": iso(AT - timedelta(days=5, hours=2)), "s": "nvda", "w": 4, "t": "Earlier alert"}], "sheets": sheets}), encoding="utf-8")
-asked.clear(); scan.CALLS.clear(); scan.CALLS["exam"] = scan.EXAM_DAILY - 1
-ex = scan.exam_step(None, AT, {"nvda": "Nvidia"})
-assert ex["i"] == 1 and asked[0][2] == ["Earlier alert"] and scan.CALLS["exam"] == scan.EXAM_DAILY, (ex["i"], asked, scan.CALLS, "it starts from what had rung before, and stops at the day's share")
-assert scan.exam_step(ex, AT, {})["i"] == 1
-scan.CALLS.clear()
-scan.EXAM = tmp / "none.json"
-notify.borne_out = real_words
-print("3c ok: the exam")
+scan.CALLS.clear(); scan.LLM.clear()
+print("3c ok: the Hebrew of the alerts")
 
 # 4. The day's budget: the second look has its own share, which the reader does not pay for.
 scan.BUDGET["used"] = 60
@@ -423,9 +429,9 @@ scan.CALLS.clear()
 scan.CALLS.update(read=20, backfill=5, judge=25)
 assert scan.READ_CAP == 100 and scan.read_cap() == 100, (scan.READ_CAP, scan.read_cap())      # ten for the others, 25 for the second look
 scan.BUDGET["used"] = 60 + 27
-assert scan.read_cap() == 98, scan.read_cap()          # 37 for the others, their busiest day so far (Dec 22)
+assert scan.read_cap() == 100, scan.read_cap()         # 37 for the others, their busiest day so far (Dec 22)
 scan.BUDGET["used"] = 60 + 40
-assert scan.read_cap() == 85, scan.read_cap()
+assert scan.read_cap() == 97, scan.read_cap()          # beyond their 52 with the alerts' Hebrew, and the last five, it comes off the reader
 scan.CALLS.clear()
 scan.BUDGET["used"] = 0
 print("4 ok: the budget")

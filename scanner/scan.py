@@ -73,7 +73,7 @@ SEEN_KEEP = 8000          # headline ids remembered, so a headline is not taken 
 MAX_FORECASTS = 600
 DIGEST_HOURS = (9, 13, 17, 22)   # Israel time
 FORECAST_HOUR = 9         # Israel time: the day's recorded forecast is made at the first run after this hour
-MODEL_DAILY_CAP = 170     # answered calls a day, over all models. Each has a free allowance of its own, which is not
+MODEL_DAILY_CAP = 182     # answered calls a day, over all models. On Dec 24 to 30, 2026 they answered 193 to 223 with no refusal. Each has a free allowance of its own, which is not
                           # published here: "modelUse" in the state counts what each one answered and refused, and
                           # "modelLimits" keeps the limit a refusal named
 JUDGE_DAILY = 25          # of them, for the second look at the headlines about to ring (second_look) ...
@@ -81,7 +81,8 @@ JUDGE_START = 8           # ... and what of these may be used straight after mid
                           # 38 had their second look with these numbers; 43 would have with 185, 40 and 12, once it is known that
                           # the free allowance bears them
 MEND_DAILY = 6            # of the next line's calls, for correcting broken Hebrew words (mend)
-MODEL_RESERVE = 40        # kept for the analyses, digests, post-mortems and the nightly review (37 on Dec 22, their
+PROOF_DAILY = 12          # and for checking the Hebrew of the alerts against their English (proofread)
+MODEL_RESERVE = 40 + PROOF_DAILY      # kept for the analyses, digests, post-mortems and the nightly review (37 on Dec 22, their
                           # busiest day): headline reading stops short of it, and it is paced through the day so
                           # evening news is read by the model too
 SUGGEST_DAILY = 6         # of them, search suggestions: every stock's turn comes in three days, and until Dec 23 all came at once
@@ -2295,54 +2296,89 @@ def verdict(looks, eid, rang):
     return "again" if v and v.get("sure") and (v["same"] or v.get("ofId") in rang) else ""
 
 
-EXAM = Path(__file__).resolve().parent / "exam.json"
-EXAM_A_SCAN, EXAM_DAILY, EXAM_V = 3, 35, 3        # a few days for the whole of it: the readers' free allowance comes first
-EXAM_FROM = "2026-12-28T08:05:00Z"      # the free allowances are new since 10:00 in Israel
+PROOF_SYSTEM = """You check the Hebrew of news alerts for a private investor in Israel. Every item has the English headline ("en"), the company it is about, and the Hebrew headline written for it ("he").
+For each decide "ok":
+- 1 when the Hebrew says what the English says, in correct and natural Hebrew. It may be shorter and leave details out; other words for the same thing are fine.
+- 0 when it says something else: the wrong one did it or it happened to the wrong one, a verb with another meaning, more or less certain than the English, a company's name taken for common words, a figure that is not the headline's; or when it has a word that does not exist, a word missing, or a slip of typing.
+Only when "ok" is 0 add "he": the headline in plain, correct Hebrew, at most 110 characters, that says what the English says and nothing it does not. Keep the names of companies and people as the given Hebrew writes them, unless they are what is wrong; a name with no common Hebrew form stays in Latin letters. Figures in digits.
+Examples. "Acme vows to fight ruling" as "Acme ממהרת להילחם בפסיקה" is 0: vows is מבטיחה. "Cloud Nine shares jump 9%" as "מניות הענן קופצות ב-9%" is 0: Cloud Nine is a company. "Acme beats estimates as chip sales double" as "Acme עקפה את התחזיות" is 1.
+Return only JSON: {"items":[{"i":0,"ok":1},{"i":1,"ok":0,"he":"..."}]}, one entry for every item."""
+PROOF_LIVE = False        # does its Hebrew go out with the alert? Not yet: a record first ("proofs"), read by hand
+PROOF_ITEMS, PROOF_KEEP = 8, 200
+PROOF_NIGHT, PROOF_A_SCAN = (0, 7), 2      # the alerts of the last days are given to it once, in these hours in Israel, outside the day's calls
 
 
-def exam_step(exam, now, names, stocks_by_id=None, weigh=None):
-    """A sitting of the second look on past headlines that could have rung, which were marked by hand by the event each
-    reports. The marks are not here: its answers stay in the state ("exam") and are compared with them by hand, to know
-    what it would have silenced before it silences anything. The headlines come in their order, a few scans' worth at a
-    time, and what rings is what it is told of next. The first sitting (Dec 24, the 292 headlines of Dec 10 to 23) the
-    model failed on its word alone. This one is of the 165 headlines of Dec 23 to 28, marked from their titles before
-    any answer on them was read: the rule that replaced its word (borne, verdict) was shaped on the first two weeks, and
-    only a week it was not shaped on can tell whether it holds. A few calls a scan, at its end, when there is time.
-    They are not taken from the day's calls, and do not count as a sign of life from the reader (reader_idle). Returns
-    the exam's state."""
-    if not EXAM.exists() or iso(now) < EXAM_FROM:
-        return dict(exam or {})
-    paper = json.loads(EXAM.read_text(encoding="utf-8"))
-    sheets = paper["sheets"]
-    exam = dict(exam) if (exam or {}).get("v") == EXAM_V else {"v": EXAM_V, "i": 0, "told": list(paper.get("told") or []), "out": {}}
-    used, done = BUDGET["used"], 0
-    mine = {k: LLM.get(k) for k in ("ok", "model", "error")}
-    while exam["i"] < len(sheets) and done < EXAM_A_SCAN and CALLS.get("exam", 0) + done < EXAM_DAILY:
-        if OUTAGE["on"] or (CLOCK["start"] and time.monotonic() - CLOCK["start"] > MODEL_SECONDS / 2):
-            break
-        sheet = sheets[exam["i"]]
-        looks = look_at(sheet, exam["told"], names, parse_iso(sheet[0]["at"]))
-        if looks is None:
-            break
-        done, rang = done + 1, set()
-        borne(looks, sheet, stocks_by_id or {}, weigh or notify.term_weights(x["title"] for sh in sheets for x in sh), exam["told"])
-        for e in sheet:
-            v = looks.get(e["id"])
-            exam["out"][e["id"]] = [clip(v["same"], 60), v["ofId"], v["news"], v["sure"]] if v else []
-            if not verdict(looks, e["id"], rang):
-                rang.add(e["id"])
-                exam["told"] = (exam["told"] + [{"at": e["at"], "s": e["stockId"], "w": e.get("weight", 1), "t": clip(bare_title(e["title"], e.get("source", "")), 140)}])[-60:]
-        exam["i"] += 1
-    BUDGET["used"] = used
-    for k, v in mine.items():
-        if v is None:
-            LLM.pop(k, None)
-        else:
-            LLM[k] = v
-    if done:
-        CALLS["exam"] = CALLS.get("exam", 0) + done
-        print(f"[info] exam of the second look: {exam['i']} of {len(sheets)}")
-    return exam
+def proof_fits(e, new, st):
+    """May this Hebrew stand in place of the one a headline has? It is Hebrew, of a headline's length, names no other firm,
+    has no broken word that was not there before and no figure that neither the English nor the old Hebrew has."""
+    digits = lambda t: set(re.findall(r"\d+(?:\.\d+)?", str(t or "").replace(",", "")))
+    was = e.get("titleHe") or ""
+    return bool(HEB_RE.search(new)) and 8 <= len(new) <= 170 and new != was and not digits(new) - digits(e["title"]) - digits(was) \
+        and not set(hebrew.broken(new)) - set(hebrew.broken(was)) and not wrong_name(e["title"], new, st or {})
+
+
+def proofread(items, stocks_by_id, now):
+    """What the model says of the Hebrew of these headlines, as rows for the record: {"at", "id", "s", "en", "was", "ok"}, with "he"
+    (its correction) and "fits" (proof_fits) where it finds a fault. None without an answer. Of 114 alerts of Dec 21 to 31,
+    2026 read by hand about one in sixteen said something else than its headline: "China vows countermeasures" went out as
+    "China speeds up", "Critical Metals jumps 20%", a company, as the shares of the critical metals."""
+    items = [e for e in items if HEB_RE.search(e.get("titleHe") or "") and not HEB_RE.search(e["title"])][:PROOF_ITEMS]
+    if not items:
+        return []
+    who = lambda e: (stocks_by_id.get(e["stockId"]) or {}).get("nameEn") or (stocks_by_id.get(e["stockId"]) or {}).get("name") or "general news"
+    got = ask_model(CLASSIFY_MODELS, PROOF_SYSTEM, json.dumps([{"i": i, "company": who(e), "en": bare_title(e["title"], e.get("source", "")), "he": e["titleHe"]}
+                                                               for i, e in enumerate(items)], ensure_ascii=False), max_tokens=4000, models=2)
+    if not got:
+        return None
+    rows = []
+    for item in got.get("items") or [] if isinstance(got, dict) else []:
+        try:
+            i = int(item["i"])
+            e = items[i] if i >= 0 else None
+        except (KeyError, IndexError, TypeError, ValueError):
+            continue
+        if not e or any(r["id"] == e["id"] for r in rows):
+            continue
+        row = {"at": iso(now), "id": e["id"], "s": e["stockId"], "en": clip(e["title"], 160), "was": clip(e["titleHe"], 200), "ok": int(item.get("ok") in (1, True, "1"))}
+        new = clean_he(str(item.get("he") or "").strip())
+        if not row["ok"] and new:
+            row.update(he=clip(new, 200), fits=int(proof_fits(e, new, stocks_by_id.get(e["stockId"]))))
+        rows.append(row)
+    return rows
+
+
+def proof_step(state, rang, kept, told_log, stocks_by_id, now):
+    """After the messages are out: have the Hebrew of what rang in this scan checked, for the record; and at night, once,
+    that of the alerts of the last days, so that there is something to judge it by. These last are not taken from the
+    day's calls, nor do they count as a sign of life from the reader."""
+    rows, test = list(state.get("proofs") or []), state.get("proofTest")
+    slow = lambda: OUTAGE["on"] or (CLOCK["start"] and time.monotonic() - CLOCK["start"] > MODEL_SECONDS / 2)
+    if rang and CALLS.get("proof", 0) < PROOF_DAILY and not slow():
+        got = proofread(rang, stocks_by_id, now)
+        if got is not None:
+            CALLS["proof"] = CALLS.get("proof", 0) + 1
+            rows += got
+    hour = now.astimezone(IL).hour
+    if PROOF_NIGHT[0] <= hour < PROOF_NIGHT[1] and (test is None or test):
+        by_title = {(e["stockId"], (e.get("title") or "")[:140]): e for e in kept}
+        if test is None:
+            have = {r["id"] for r in rows}
+            test = [e["id"] for e in (by_title.get((t["s"], t["t"])) for t in reversed(told_log)) if e and e["id"] not in have
+                    and HEB_RE.search(e.get("titleHe") or "") and not HEB_RE.search(e["title"])]
+        by_id, used = {e["id"]: e for e in kept}, BUDGET["used"]
+        mine = {k: LLM.get(k) for k in ("ok", "model", "error")}
+        for _ in range(PROOF_A_SCAN):
+            if not test or slow():
+                break
+            got = proofread([by_id[i] for i in test[:PROOF_ITEMS] if i in by_id], stocks_by_id, now)
+            if got is None:
+                break
+            rows += [dict(r, test=1) for r in got]
+            test = test[PROOF_ITEMS:]
+        BUDGET["used"] = used
+        for k, v in mine.items():
+            LLM.pop(k, None) if v is None else LLM.update({k: v})
+    state["proofs"], state["proofTest"] = rows[-PROOF_KEEP:], test
 
 
 SEARCH_TERMS_SYSTEM = """You help a news scanner not miss material news about one listed company.
@@ -2587,7 +2623,8 @@ def safe(fn, *args, default=None):
     try:
         return fn(*args)
     except Exception as exc:  # one broken source must not stop the scan
-        print(f"[warn] {fn.__name__}{args}: {exc}")
+        told = ", ".join(str(a)[:80] if isinstance(a, (str, int, float)) else type(a).__name__ for a in args)      # the log is public, and the state is long
+        print(f"[warn] {fn.__name__}({told}): {exc}")
         LAST_ERROR[fn.__name__] = f"{type(exc).__name__}: {exc}"[:160]
         return default
 
@@ -4905,7 +4942,7 @@ def run(now=None):
     CALLS.clear()
     MENDED.clear()
     if (state.get("calls") or {}).get("day") == today_il:
-        CALLS.update({k: int(v) for k, v in state["calls"].items() if k in ("read", "backfill", "judge", "record", "exam", "mend", "late")})
+        CALLS.update({k: int(v) for k, v in state["calls"].items() if k in ("read", "backfill", "judge", "record", "proof", "mend", "late")})
     use_days = dict(state.get("modelUse") or {})
     USE.clear()
     USE.update({m: list(v) for m, v in (use_days.get(today_il) or {}).items()})
@@ -5898,7 +5935,8 @@ def run(now=None):
         look_later.pop(0)
         borne(late, batch["items"], stocks_by_id, weigh or notify.term_weights(x["title"] for x in events), told_log)
         judged += [look_row(batch["at"], e, e["live"], late.get(e["id"])) for e in batch["items"]]
-    exam = safe(exam_step, state.get("exam"), now, en_names, stocks_by_id, weigh or notify.term_weights(x["title"] for x in events)) or state.get("exam")
+    if not first_run:
+        safe(proof_step, state, [e for e in new_events if e["id"] in rang], events + shown, told_log, stocks_by_id, now)       # record only: the messages are out
     judged = judged[-JUDGED_KEEP:]
     if not MEND_LIVE:                      # the messages are out: what would it correct, and how?
         safe(mend, events, analysis, set(), state, now)
@@ -5946,7 +5984,7 @@ def run(now=None):
     private = {"unexplained": unexplained[-60:], "learnedQueries": learned, "alerted": alerted,
                "lastDigest": state.get("lastDigest"), "seen": seen, "tgOffset": state.get("tgOffset", 0),
                "tgChat": TG["chat"],
-               "modelUse": {k: v for k, v in sorted(dict(use_days, **{today_il: USE}).items())[-14:]}, "modelLimits": dict(LIMITS), "heOk": state.get("heOk") or [], "heSeen": state.get("heSeen") or [], "mended": ((state.get("mended") or []) + MENDED)[-60:], "judged": judged, "lookLater": look_later, "exam": exam,
+               "modelUse": {k: v for k, v in sorted(dict(use_days, **{today_il: USE}).items())[-14:]}, "modelLimits": dict(LIMITS), "heOk": state.get("heOk") or [], "heSeen": state.get("heSeen") or [], "mended": ((state.get("mended") or []) + MENDED)[-60:], "judged": judged, "lookLater": look_later, "proofs": state.get("proofs") or [], "proofTest": state.get("proofTest"),
                "modelCalls": {today_il: BUDGET["used"]}, "calls": dict(CALLS, day=today_il), "llm": dict(LLM, day=today_il),
                "reactions": REACT, "scanN": scan_n, "bench": bench, "fund": fund,
                "newsPauseUntil": state.get("newsPauseUntil"), "sources": sources_state, "cik": state.get("cik"),
