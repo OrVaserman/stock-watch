@@ -1695,6 +1695,7 @@ TOLD = {}            # per company: the headlines already alerted in the last th
 READ_IDLE_MIN = 45
 WAIT_HOURS = 24           # a headline the reader has not got to waits this long for a call, then is given up
 KEYWORD_AFTER_MIN = 60    # with the reader silent for so long, an unread headline is stored on its keyword alone
+SECOND_TRY_MIN = 4        # one that rings on its keyword waits a scan for the reader, no more
 WAIT_MAX = 300            # headlines waiting at most; beyond it the least promising are given up
 
 
@@ -1708,8 +1709,10 @@ def read_with_queue(new_events, waiting, stocks_by_id, now, feed_ids=(), known=N
     and every keyword match that the reader did not get to in their own scan were stored on the keyword at once, and
     since alerts are made of a scan's new headlines, nothing the reader found in them later could ring: Reuters had
     the report on Anthropic's agents at 21:20 on Dec 22, and the owner heard of it at 11:15 the next day from a
-    smaller site. Now they wait as well, unless they repeat a story already read or ring on the keyword as it is,
-    for as long as there is a reader to wait for.
+    smaller site. Now they wait as well, unless they repeat a story already read, for as long as there is a reader to
+    wait for. What rings on its keyword is read at once, whatever the pace, and waits one scan when no model answered:
+    on Dec 31 two reports of a lawsuit rang unread in the free translator's Hebrew ("the worker completed his studies"
+    for "paid off"), and the reader had given the same story a 2 all night.
     Returns (events to keep, headlines still waiting, counts): counts has read (read now), kept (of them, found
     relevant), lost (given up unread, a new story) and lostRep (given up unread, a repeat of a story)."""
     can_wait = llm_ready() and not LLM.get("exhausted") and not LLM.get("badKey")
@@ -1721,8 +1724,8 @@ def read_with_queue(new_events, waiting, stocks_by_id, now, feed_ids=(), known=N
     have = {e["id"] for e in new_events}
     cands = mark_repeats(list(new_events) + [e for e in fresh if e["id"] not in have], known, stocks_by_id)
     age = lambda e: (now - parse_iso(e.get("foundAt") or iso(now))).total_seconds() / 60
-    waits = lambda e: can_wait and not e.get("rep") and not e.get("important") and (
-        age(e) < KEYWORD_AFTER_MIN or not reader_idle(minutes=KEYWORD_AFTER_MIN))
+    waits = lambda e: can_wait and not e.get("rep") and (age(e) < SECOND_TRY_MIN if e.get("important") else
+                                                         age(e) < KEYWORD_AFTER_MIN or not reader_idle(minutes=KEYWORD_AFTER_MIN))
     # the leading press and a keyword are read at once; a few others wait for company, so that the calls last the day
     ripe = lambda new: len(new) >= READ_FEW or any(e.get("quality", 0) >= 0.9 or not e.get("norule") or age(e) >= READ_SOON_MIN for e in new)
     kept = refine_with_model(cands, stocks_by_id, waits=waits, ripe=ripe)
@@ -2104,8 +2107,10 @@ def refine_with_model(candidates, stocks_by_id, granted=None, waits=None, ripe=N
             if calls >= granted:
                 break
         # live news keeps to the pace for this hour. It still gets one call when the reader has been silent for
-        # READ_IDLE_MIN minutes, so new headlines never wait much longer than that while the day's calls last
-        elif not (calls == 0 and CALLS.get("read", 0) < read_cap() and reader_idle()) \
+        # READ_IDLE_MIN minutes, so new headlines never wait much longer than that while the day's calls last; and one
+        # when a headline would ring on its keyword, about two a day: of eight such that the reader got to from Dec 24
+        # to 31, 2026, it found one worth an alert
+        elif not (calls == 0 and CALLS.get("read", 0) < read_cap() and (reader_idle() or any(e.get("important") for e in fresh))) \
                 and (CALLS.get("read", 0) >= classify_allowance() or (ripe and not ripe(fresh))):
             break
         chunk = fresh[:CLASSIFY_BATCH]

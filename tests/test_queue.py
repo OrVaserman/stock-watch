@@ -62,14 +62,14 @@ PLAIN = head("plain", "nvda", "Fan art of the week")
 COPY = head("copy", "nvda", "Nvidia chips discovered inside Iranian attack drones", rule="geopolitics", weight=3)
 READ = dict(head("old", "nvda", "Nvidia chips discovered inside Iranian drones", found=AT - timedelta(hours=3)), classifiedBy="model")
 STRONG = head("strong", "nvda", "Nvidia to acquire designer for $9 billion", rule="deal", weight=5, important=True)
-all_ = lambda: [dict(e) for e in (WIRE, KEYWORD, PLAIN, COPY, STRONG)]
+all_ = lambda: [dict(e) for e in (WIRE, KEYWORD, PLAIN, COPY)]
 
 # 1. Past its pace the reader reads nothing, and a new story waits for it whoever wrote it and whatever its keyword.
 start()
 kept, left, n = scan.read_with_queue(all_(), [], STOCKS, AT, known=[READ])
 assert not asked and n["read"] == 0
 assert ids(left) == ["keyword", "plain", "wire"], (ids(left), "the leading press and a keyword's match wait like any other")
-assert ids(kept) == ["copy", "strong"], (ids(kept), "a copy of a story already read stays on its keyword, and so does what rings on it")
+assert ids(kept) == ["copy"], (ids(kept), "a copy of a story already read stays on its keyword")
 # five minutes later there is a call: the best of what waited goes first, and how long it waited is written down
 PACE["n"] = 1
 ANSWER["Anthropic AI agents lied, cheated more than company knew, independent evaluator says"] = {"type": "legal", "dir": -1, "weight": 4}
@@ -94,9 +94,31 @@ assert kept == [] and ids(left) == ["wire"], "a headline of this minute does not
 real_ready, scan.llm_ready = scan.llm_ready, lambda: False
 start()
 kept, left, _ = scan.read_with_queue(all_(), [], STOCKS, AT)
-assert ids(kept) == ["copy", "keyword", "strong", "wire"] and left == [], "without a reader the keywords decide at once"
+assert ids(kept) == ["copy", "keyword", "wire"] and left == [], "without a reader the keywords decide at once"
+kept, left, _ = scan.read_with_queue([dict(STRONG)], [], STOCKS, AT)
+assert ids(kept) == ["strong"] and left == [], "and what rings, rings"
 scan.llm_ready = real_ready
 print("2 ok: until the reader is gone for an hour")
+
+# 2b. A headline that would ring on its keyword is read at once, past the pace. When no model answers it waits one scan.
+start()
+ANSWER[STRONG["title"]] = {"type": "deal", "dir": 1, "weight": 2}
+kept, left, n = scan.read_with_queue(all_() + [dict(STRONG)], [], STOCKS, AT, known=[READ])
+assert len(asked) == 1 and STRONG["title"] in asked[0] and n["read"] == 5 - (COPY["title"] not in asked[0]), (asked, n)
+assert next(e for e in kept if e["id"] == "strong")["weight"] == 2 and not next(e for e in kept if e["id"] == "strong")["important"], "the reader's word, not the keyword's"
+start()
+asks, scan.ask_model = scan.ask_model, lambda *a, **k: asked.append("no answer") and None
+kept, left, _ = scan.read_with_queue([dict(STRONG)], [], STOCKS, AT)
+assert kept == [] and ids(left) == ["strong"] and asked == ["no answer"], (ids(kept), ids(left), asked)
+kept, left2, _ = scan.read_with_queue([], left, STOCKS, AT + timedelta(minutes=5))
+assert ids(kept) == ["strong"] and left2 == [] and kept[0]["classifiedBy"] == "rules" and kept[0]["important"] and len(asked) == 2, "tried twice, then it rings as it is"
+scan.ask_model = asks
+start(read=scan.READ_CAP)
+kept, left, _ = scan.read_with_queue([dict(STRONG)], [], STOCKS, AT)
+assert not asked and ids(left) == ["strong"], "the day's calls are used up: it is not asked ..."
+kept, left, _ = scan.read_with_queue([], left, STOCKS, AT + timedelta(minutes=5))
+assert ids(kept) == ["strong"], "... and rings with the next scan"
+print("2b ok: what rings on its keyword is read first")
 
 # What repeats a story: rare words in common, not any two; other sums are another story; the leading press is never marked.
 rep = lambda title, *stored, **k: (scan.mark_repeats([dict(head("x", k.pop("sid", "nvda"), title), **k)],
@@ -250,11 +272,15 @@ lead, copy_, strong = ("NVIDIA chips found in Iranian drones used to attack US f
 s0 = state()
 scan.STATE.write_text(json.dumps(dict(s0, scanN=2)))
 NEWS[:] = [story("nvda", strong, AT - timedelta(minutes=3), "Small Blog")]
+ANSWER["silent"] = 1                                  # no model answers, twice
 scan.run(AT)
+assert strong not in updates() and not sent, "it waits a scan for the reader"
+scan.run(AT + timedelta(minutes=5))
+ANSWER.clear()
 row = updates()[strong]
 assert row["classifiedBy"] == "rules" and row["important"] and len(sent) == 1 and strong in sent[0].replace("תרגום: ", ""), (row, sent)
 PACE["n"] = 9
-for k in range(1, 12):
+for k in range(2, 12):
     scan.run(AT + timedelta(minutes=5 * k))
 assert not asked, "one headline is no reason for a call within the hour"
 for k in range(12, 16):
