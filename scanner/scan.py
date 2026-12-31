@@ -1803,10 +1803,13 @@ CHIEF_LATE_HOURS, CHIEF_DAYS = 12, 90     # a change at the head: found this lat
 CHIEF_RE = re.compile(r"\b(?:resign\w*|step(?:s|ped|ping)? (?:down|aside)|oust\w*|(?:is|be|are) out (?:at|as)|exits?|fired|dismiss\w*|depart\w*|"
                       r"successor|interim|reinstat\w*|returns? as|replac\w*|appoint\w*|names? \w+(?: \w+)? (?:as )?(?:ceo|chief))\b|"
                       r"מתפטר|התפטר|פורש|פרש|הודח|פוטר|מונה|מינתה|מחליף|חוזר לתפקיד", re.I)
+# "After Jensen Huang's Resignation, the banquet becomes a thing of the past": the change is the background, not the news
+CHIEF_AFTER_RE = re.compile(r"^\W*(?:after|since|following|in the wake of|weeks after|months after)\b[^.;:|,]{0,45}?\b(?:resignation|resigning|ouster|exit|departure)\b", re.I)
+REDATED_DAYS = 3          # the same headline, first seen with a date this much earlier, is an old article under a new date
 NEW_FIGURES_RE = re.compile(r"\b(?:cuts?|cutting|lowers?|lowered|slash\w*|trims?|raises?|raised|hikes?|lifts?|boosts?|withdr[ae]w\w*|suspends?|warns?|"
                             r"warning|preliminary|pre-?announce\w*|restat\w*|delay\w*|late)\b|\b(?:says|estimates)\W*$|מוריד|הוריד|מעל[הת]|העל[הת]|אזהר|מזהיר|מקדמי", re.I)
 IPO_SELF_RE = re.compile(r"\b(?:prices?|priced|pricing|sets?|announces?|upsizes?|files?|filed|launch(?:es)?)\b[^.;|]{0,40}\bIPO\b|"
-                         r"\bIPO (?:filing|prospectus|registration)\b|\bS-1\b|\bprospectus\b|\bfiles? to go public\b|תשקיף", re.I)
+                         r"\bdebut(?:s|ed)?\b|\bpre-IPO\b|\bIPO (?:filing|prospectus|registration)\b|\bS-1\b|\bprospectus\b|\bfiles? to go public\b|תשקיף", re.I)
 IPO_LATER_RE = re.compile(r"lock-?up|unlock|secondary|follow-on|nasdaq[- ]100|futures|חסומ|מדד", re.I)
 RES_V = 2                 # of filing_dates: a study made by an older one is made again
 FIGURES = ("10-Q", "10-K", "20-F", "6-K")            # with an 8-K on results (item 2.02), the filings that publish figures
@@ -1840,6 +1843,8 @@ def told_long_ago(e, dates, filed, results_on=None, names=()):
     words speak of a change of guidance, a warning or a delay, which may run ahead of the filing. Of the 5,800 headlines
     on the seven American stocks collected from Dec 9 to 26 it finds about fifty; read by hand, the ten that mattered
     (weight 4 and 5) were all old."""
+    if e.get("first"):
+        return e["first"][:10]
     at, title = parse_iso(e["at"]), e.get("title") or ""
     if (e["stockId"] == "macro" or e.get("source", "").startswith("SEC") or e.get("kind") in ("opinion", "plan")
             or e.get("classifiedBy") != "model" or e.get("subject") != 2 or any(abs(at - x) <= timedelta(days=RESULTS_FRESH) for x in filed)):
@@ -1853,13 +1858,28 @@ def told_long_ago(e, dates, filed, results_on=None, names=()):
     # On Dec 27 2026 at 02:30 the bot sent "Jensen Huang resigns" three times, from reports dated Dec 25 and 26: the news
     # of Nov 12, and he was back in office since Nov 23. A change at the head of a company is filed within four business
     # days, and when it is real, a report of it is found within minutes; only one found half a day late is doubted.
-    if e.get("rule") == "management" and dates.get("chiefs") and e.get("foundAt") and CHIEF_RE.search(title) and parse_iso(e["foundAt"]) - at >= timedelta(hours=CHIEF_LATE_HOURS):
+    # On Dec 30 he "resigned" again, in a report found within two hours: "After Jensen Huang's Resignation, ...". There the
+    # change is what came before the news, so it is old whenever it is found, unless the rest of the headline tells of another.
+    since = CHIEF_AFTER_RE.search(title)
+    late = bool(e.get("foundAt")) and CHIEF_RE.search(title) and parse_iso(e["foundAt"]) - at >= timedelta(hours=CHIEF_LATE_HOURS)
+    if e.get("rule") == "management" and dates.get("chiefs") and (late or (since and not CHIEF_RE.search(title[since.end():]))):
         if timedelta(days=RESULTS_FRESH) < at - parse_iso(dates["chiefs"]) < timedelta(days=CHIEF_DAYS):
             return dates["chiefs"][:10]
     if (e.get("rule") == "ipo" and dates.get("listed") and at - parse_iso(dates["listed"]) > timedelta(days=RESULTS_FRESH)
             and IPO_SELF_RE.search(title) and not IPO_LATER_RE.search(title)):
         return dates["listed"][:10]
     return ""
+
+
+def mark_redated(new_events, archive):
+    """Remember on a new headline the day it was first dated, when the archive has the very same one from days before. Search
+    engines give an old article a new date: on Dec 27 2026 "Nvidia subpoenaed by Justice Department", of Dec 2, rang as new,
+    and on Dec 18 "Fed holds interest rates steady", of another meeting, the day after the Fed had raised them."""
+    asked = [e for e in new_events if e.get("weight", 1) >= 3 and e.get("kind") not in ("move", "opinion")]
+    seen = {e["id"]: e["at"] for e in archive() or []} if asked else {}
+    for e in asked:
+        if e["id"] in seen and parse_iso(e["at"]) - parse_iso(seen[e["id"]]) > timedelta(days=REDATED_DAYS):
+            e["first"] = seen[e["id"]]
 
 
 def mark_old_news(events, stocks_by_id, dates, filed=None, results_on=None):
@@ -1869,8 +1889,9 @@ def mark_old_news(events, stocks_by_id, dates, filed=None, results_on=None):
     for e in events:
         sid = e["stockId"]
         d = dates.get((stocks_by_id.get(sid) or {}).get("ticker"))
-        if not d or (e.get("rule") not in ("earnings", "ipo", "management") and not e.get("past")):
+        if not e.get("first") and (not d or (e.get("rule") not in ("earnings", "ipo", "management") and not e.get("past"))):
             continue
+        d = d or {}
         was = e.get("was") or {}
         day = told_long_ago(dict(e, kind=was.get("kind", e.get("kind"))), d, [parse_iso(x) for x in [*((filed or {}).get(sid) or []), *(d.get("filed") or [])]], (results_on or {}).get(sid),
                             own_words(stocks_by_id.get(sid)))
@@ -4977,6 +4998,7 @@ def run(now=None):
             results_on[sid] = parse_iso((x.get("fund") or {}).get("earnings") + "T21:00:00Z")
         except (TypeError, ValueError):
             pass
+    safe(mark_redated, new_events, lambda: (research.load(research.ARCHIVE, {}) or {}).get("events"))
     mark_old_news(events + new_events, stocks_by_id, (state.get("study") or {}).get("results") or {}, filed_at, results_on)
     in_memory = events
     events = retain_events(events + new_events, now)

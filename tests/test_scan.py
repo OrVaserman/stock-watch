@@ -1457,4 +1457,35 @@ for e, dd, why in ((gone(foundAt="2026-12-25T08:30:00Z"), d_n, "found at once: i
                    (gone(rule="statement"), d_n, "not a change of chief"), (gone(title="Nvidia Stock Plummets After Reports Jensen Huang Had More Affairs"), d_n, "news about him, not a change")):
     was = dict(e)
     assert scan.mark_old_news([e], by_t, dd) == 0 and e == was, why
+# ... or as the background of something else, found at once
+since = lambda title, **kw: gone(**dict({"title": title, "foundAt": "2026-12-25T09:00:00Z"}, **kw))
+bg = since("After Jensen Huang's Resignation, the 'Trillion-Dollar Banquet' Becomes a Thing of the Past")
+assert scan.mark_old_news([bg], by_t, d_n) == 1 and bg["past"] == "2026-12-09"
+for e, dd, why in ((since("After Huang's Resignation, Nvidia Names Colette Kress Interim CEO"), d_n, "the rest tells of another change"),
+                   (since("Jensen Huang resigns after a board meeting"), d_n, "the change itself, found at once"), (since("After a Record Quarter, Nvidia Hires a New CFO"), d_n, "no change behind it"),
+                   (since("After Huang's Resignation, Nvidia Slides", at="2026-12-12T09:00:00Z", foundAt="2026-12-12T09:05:00Z"), d_n, "days after a filing"),
+                   (since("After Huang's Resignation, Nvidia Slides"), {"NVDA": {"last": "2026-11-17T21:20:51Z"}}, "none was filed yet")):
+    was = dict(e)
+    assert scan.mark_old_news([e], by_t, dd) == 0 and e == was, why
 print("change of chief checks passed")
+
+# ---- a listing of weeks ago, and an old article under a new date ----
+ipo = lambda title, **kw: story_of("ant", title, at="2026-12-29T15:09:07Z", rule="ipo", **kw)
+back = [ipo("Anthropic (ANT) Debuts At $93.5 Billion In One Of 2026\u2019s Biggest IPOs", weight=5), ipo("Anthropic Pre-IPO ETFs Draw $8 Billion Before Record $81.3 Billion Nasdaq Debut")]
+assert scan.mark_old_news(back, by_t, dates) == 2 and {e["past"] for e in back} == {"2026-11-19"}
+kept_ = [ipo("Anthropic Shares Fall 11.2% on Nasdaq-100 Debut"), ipo("Anthropic-backed startup debuts on Nasdaq", subject=1), story_of("ant", "Anthropic debuts a new model", rule="product"),
+         story_of("ant", "Anthropic debuts on Nasdaq", at="2026-11-20T15:00:00Z", rule="ipo")]
+assert scan.mark_old_news(kept_, by_t, dates) == 0, [e["title"] for e in kept_ if e.get("past")]
+kept_rows = [{"id": "fed", "at": "2026-12-11T01:06:00Z"}, {"id": "doj", "at": "2026-12-02T08:00:00Z"}, {"id": "near", "at": "2026-12-26T20:00:00Z"}, {"id": "why", "at": "2026-12-01T08:00:00Z"}]
+fresh_ = [story_of("macro", "Fed holds interest rates steady", rule="macro", id="fed", at="2026-12-18T13:51:46Z"), story_of("nvda", "Nvidia subpoenaed by Justice Department", rule="legal", id="doj", at="2026-12-27T13:06:10Z"),
+          story_of("nvda", "Nvidia wins", rule="contract", id="near", at="2026-12-27T13:06:10Z"), story_of("nvda", "Why Nvidia stock fell today", rule="move", kind="move", id="why", at="2026-12-27T13:06:10Z"),
+          story_of("iai", "IAI wins a contract", rule="contract", id="new", at="2026-12-27T13:06:10Z")]
+plain_ = [dict(e) for e in fresh_]
+scan.mark_redated(fresh_, lambda: kept_rows)
+assert scan.mark_old_news(fresh_, by_t, {}) == 2 and [e.get("past") for e in fresh_] == ["2026-12-11", "2026-12-02", None, None, None] and fresh_[2:] == plain_[2:], fresh_
+assert scan.mark_old_news(fresh_, by_t, {}) == 0 and fresh_[0]["noAlert"] == "past" and not fresh_[0]["important"], "it stays marked"
+asked_ = []
+scan.mark_redated([story_of("nvda", "Small news", weight=2)], lambda: asked_.append(1))
+assert asked_ == [], "the archive is opened only when a weighty headline came"
+scan.mark_redated([story_of("nvda", "Nvidia wins", rule="contract")], lambda: None)
+print("re-dated story checks passed")

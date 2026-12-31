@@ -173,6 +173,7 @@ print("4 ok: a move explained at first sight stays explained")
 #    already held is not a late find; one such lesson a day for a stock; and the lesson says what changed.
 scan.STATE.write_text('{"seen": ["earlier"]}')
 scan.DATA.unlink()
+scan.research.ARCHIVE.unlink(missing_ok=True)          # it has this very headline from days before (see mark_redated)
 day = datetime(2026, 12, 14, 12, 0, tzinfo=timezone.utc)
 scan.fetch_prices = prices(day, (0.2,))
 wed = day
