@@ -167,7 +167,8 @@ READ_FEW, READ_SOON_MIN = 8, 10      # a call is worth making for so many new st
 THESIS_MAX_PER_RUN = 3
 MODEL_SECONDS = 150          # model time allowed per scan, so a slow or busy model never delays prices and alerts
 CLOCK = {"start": 0.0}
-THESIS_V = 2                 # one higher and every analysis is written again, THESIS_MAX_PER_RUN on a scan
+THESIS_V = 3                 # the rules that write an analysis. After a change of them each is written again the next morning, as every day
+THESIS_REDO = {"nvda", "poli"}      # ... and the same day where the older rules were found to say what was no longer so (Dec 31 2026)
 THESIS_NEW_DAYS, THESIS_OLD_DAYS = 14, 135      # a company's news and its earlier news, in days
 CLAUDE_THESIS_DAYS = 3       # a thesis written by Claude is kept this long before the free model may replace it
 CATEGORIES = ("banks", "ai", "defense", "tech", "chips", "aviation", "other")
@@ -1639,14 +1640,18 @@ CLASSIFY_SYSTEM = CLASSIFY_SYSTEM.replace("{glossary}", ", ".join(
 
 THESIS_SYSTEM = """You write a reasoned investment thesis for one company, for a private investor's personal tracker. Write in Hebrew. This is analysis, not advice: never tell the reader to buy or sell.
 Use the facts supplied (status, key figures, price statistics, classified headlines, sentiment, forecast track record) together with your general knowledge of the company's business. The supplied facts are newer than your knowledge and override it. Do not invent numbers or events; if the material is thin, say so.
-The headlines come in three lists: own_recent, the company's own of the last two weeks; own_earlier, its own weighty ones of the months before; general, news on the economy and the world that touches its sector.
+The headlines come in four lists, each from the newest to the oldest, with the hour in Israel for the last two weeks: turns, reports that may tell how a matter ended, was reversed or was completed; own_recent, the company's own of the last two weeks; own_earlier, its own weighty ones of the months before; general, news on the economy and the world that touches its sector.
+- Write how things stand today. On one matter the newest report of a step in it is its state, and replaces every older one, also when the older ones are weightier or more numerous. When a chief left and came back, he is the chief. When a strike was threatened and the threat was lifted, there is no threat. When a bill passed and became law, it is law.
+- A step told in turns settles its matter until a later headline reports a new step. A market wrap, a commentary or a mention in passing that still speaks of the earlier state, even hours later, is no new step.
+- An ended matter may appear as something that happened, never as a risk that stands nor as a thing to watch.
 - Build the analysis on the company's own events, with their sums and months: results, orders, the order backlog, payouts, management. When its last two weeks were quiet, say so in a few words and rest on own_earlier. Never write that the company reported nothing lately when own_earlier holds its reports.
 - Use a general item only when you can say how it reaches this company's own sales, costs or financing. A chip-export rule says nothing about a maker of fuzes. With no such link, leave general news out.
 - key_figures: work in the ones that matter for the case (market value, profit multiple, analysts' target, the distance from the year's high, the next results date). price_stats are net of dividends: a dividend lowers the price on its ex-dividend day and is no loss. dividends lists the latest payouts, in percent of the price.
 - Every point must be one that would be wrong or odd for another company in the sector. "Benefits from high demand", "exposed to volatility" or "future contracts will tell" say nothing.
 - score: how far the facts lean beyond what the price already holds. News the market has known for weeks is in the price, and a list of good news alone is no reason for a high score. Most companies belong between -30 and 30; above 50 or below -50 only when results, orders and value tell one story and nothing weighty speaks against it.
 Reason like an analyst: what the company did recently, what that shows about its direction, what the price already reflects, and what could break the story. Weigh second-order effects (how a deal is financed, when contract revenue arrives, what a rate change does to margins and to credit losses).
-Return only JSON: {"score":<-100..100, overall lean>,"summary":<3-5 sentences>,"bull":[<2-4 specific points>],"bear":[<2-4 specific points>],"watch":[<2-4 concrete things that would change the view>]}"""
+First settle the state of things: for each matter that changed along the way (the head of the company, a deal, a dispute, a law, a probe), one line with how it stands by its newest headline and that headline's date. The rest must agree with these lines.
+Return only JSON: {"now":[<up to 6 such lines>],"score":<-100..100, overall lean>,"summary":<3-5 sentences>,"bull":[<2-4 specific points>],"bear":[<2-4 specific points>],"watch":[<2-4 concrete things that would change the view>]}"""
 
 
 READ_IDS = set()     # headlines the model read in this run (kept or judged irrelevant)
@@ -2340,44 +2345,72 @@ def mend(events, analysis, urgent, state, now):
     return any(json.dumps(h, ensure_ascii=False) != was[id(h)] for h, _, _ in about)
 
 
+# Headlines that tell how a matter ended or turned: a chief came back, a threat was lifted, a deal closed or fell through.
+TURN_RE = re.compile(
+    r"\b(?:returns? (?:as|to (?:the )?(?:helm|job|post|office))|(?:is|are|he.s|percent.?) back\b|back (?:as|at the helm|in charge)|reinstat\w*|revers(?:es|ed|al)|"
+    r"walks? back|backs? (?:down|off|out)|call(?:s|ed)? off|cancel(?:s|ed|led)?|scraps?|scrapped|withdraws?|withdrew|withdrawn|"
+    r"drops? (?:its |the )?(?:bid|suit|lawsuit|case|charges|plan)|halts?|halted|suspends?|suspended|averts?|averted|settles?|settled|settlement|"
+    r"dismiss(?:es|ed)|resolv(?:es|ed)|overturn\w*|cleared of|completes?|completed|closes? (?:its |the )?(?:deal|acquisition|merger|purchase|sale|financing|offering)|"
+    r"finali[sz]e[sd]?|becomes? law|takes effect|no longer|denies|denied)\b|"
+    r"הוסר|בוטל|ביטל|חוזר לתפקיד|חזר לתפקיד|חזרה לתפקיד|הושלמ|השלימ|הסתיימ|הסתיים|הושג הסכם|הגיעו להסכ|נסוג|מתקפל|התקפל|הכחיש|מכחיש|נדחתה|"
+    r"לא יהיו|לא יפוטרו|פשרה|נכנס לתוקף", re.I)
+TURNS_FIRST = ("management", "legal", "deal", "contract", "dilution", "statement")       # the matters a company's case turns on
+THESIS_ROWS, THESIS_KIND, THESIS_TURNS = 24, 7, (8, 4)       # headlines a list holds, of one kind at most, and ends of matters: lately, before
+
+
 def thesis_news(st, events, archive, stocks_by_id, now):
     """The headlines an analysis of one company rests on: its own of the last two weeks; its own weighty ones of the
-    four months before that, a story once; and of the general news only what pulls its sector one way.
+    four months before that, a story once; how its matters ended or turned, by any weight; and of the general news only
+    what pulls its sector one way.
     Until Dec 25 2026 it was two weeks of both together, up to 35. A small company with a quiet fortnight was then
     written about from the chip-export news: Aryt's analysis said the company had reported nothing lately, while the
-    archive held the halving of its third-quarter sales, four orders and a payout of 16% of its value."""
+    archive held the halving of its third-quarter sales, four orders and a payout of 16% of its value.
+    Until Dec 31 the lists held the 16 weightiest and nothing else, and a matter's end is told in fewer and lighter
+    headlines than its outbreak. That day's analyses said that Nvidia's founder had left (he was back since Nov 24, in a
+    headline of weight 3) and that Bank Hapoalim's workers threatened to strike (lifted on Dec 27, three headlines of
+    weight 2). An old story told again under a new date (past) is left out: what it tells is in the list by its own date."""
     sid, sector = st["id"], st.get("category")
     age = lambda e: (now - parse_iso(e["at"])).total_seconds() / 86400
     heft = lambda e: 4 if e["stockId"] == sid and big_dividend(sid, e["title"]) else e.get("weight", 1)
     order = lambda e: (heft(e), e.get("kind") not in ("opinion", "move", "recap"), e.get("quality", 0), e["at"])
 
-    def once(rows, most):
-        """The weightiest, each story once, the newest first."""
-        out, seen = [], []
-        for e in sorted(rows, key=order, reverse=True):
+    def once(rows, most, each=None, by=order):
+        """The first by an order, each story once and no more than `each` of one kind, the newest first."""
+        out, seen, kinds = [], [], {}
+        for e in sorted(rows, key=by, reverse=True):
             w = story_words(e, stocks_by_id)
-            if any((e.get("story") and e.get("story") == o.get("story"))
-                   or (abs((parse_iso(o["at"]) - parse_iso(e["at"])).days) <= 5 and same_story(w, x)) for o, x in seen):
+            if (each and kinds.get(e.get("rule"), 0) >= each) or any(
+                    (e.get("story") and e.get("story") == o.get("story"))
+                    or (abs((parse_iso(o["at"]) - parse_iso(e["at"])).days) <= 5 and same_story(w, x)) for o, x in seen):
                 continue
             seen.append((e, w))
             out.append(e)
+            kinds[e.get("rule")] = kinds.get(e.get("rule"), 0) + 1
             if len(out) >= most:
                 break
         return sorted(out, key=lambda e: e["at"], reverse=True)
 
     def row(e, d=None):
-        out = {"date": e["at"][:10], "headline": e["title"], "kind": TYPE_LABELS.get(e.get("rule"), e.get("label")),
+        at = parse_iso(e["at"]).astimezone(IL)
+        out = {"date": at.strftime("%Y-%m-%d %H:%M" if age(e) < THESIS_NEW_DAYS else "%Y-%m-%d"),
+               "headline": e["title"], "kind": TYPE_LABELS.get(e.get("rule"), e.get("label")),
                "dir": e.get("dir", 0) if d is None else d, "weight": heft(e), "note": e.get("summary"), "source": e.get("source")}
         return {k: v for k, v in out.items() if v not in (None, "")}
     have = {e["id"] for e in events}
     own = [e for e in [*events, *(e for e in archive if e["id"] not in have)]
-           if e["stockId"] == sid and e.get("subject") != 0 and heft(e) >= 2]
+           if e["stockId"] == sid and e.get("subject") != 0 and heft(e) >= 2 and not e.get("past")]
     lean = lambda e: macro_lean(e, sector)
-    return {"own_recent": [row(e) for e in once([e for e in own if age(e) < THESIS_NEW_DAYS], 16)],
-            "own_earlier": [row(e) for e in once([e for e in own if THESIS_NEW_DAYS <= age(e) < THESIS_OLD_DAYS
-                                                  and e.get("kind") != "move"], 16)],
-            "general": [row(e, lean(e)) for e in once([e for e in events if e["stockId"] == "macro" and lean(e)
-                                                       and e.get("weight", 1) >= 3 and age(e) < THESIS_NEW_DAYS], 4)]}
+    turned = [e for e in own if age(e) < THESIS_OLD_DAYS and e.get("subject") != 1 and e.get("kind") not in ("opinion", "move", "recap")
+              and TURN_RE.search(e["title"])]
+    new = lambda e: age(e) < THESIS_NEW_DAYS
+    first = lambda e: (e.get("rule") in TURNS_FIRST, e["at"])
+    return {"turns": [row(e) for part, most in zip(([e for e in turned if new(e)], [e for e in turned if not new(e)]), THESIS_TURNS)
+                      for e in once(part, most, by=first)],
+            "own_recent": [row(e) for e in once([e for e in own if new(e)], THESIS_ROWS, THESIS_KIND)],
+            "own_earlier": [row(e) for e in once([e for e in own if not new(e) and age(e) < THESIS_OLD_DAYS and e.get("kind") != "move"],
+                                                 THESIS_ROWS, THESIS_KIND)],
+            "general": [row(e, lean(e)) for e in once([e for e in events if e["stockId"] == "macro" and lean(e) and not e.get("past")
+                                                       and e.get("weight", 1) >= 3 and new(e)], 4)]}
 
 
 def thesis_figures(f, price, currency):
@@ -2407,7 +2440,8 @@ def daily_thesis(watch_stocks, stocks_out, events, forecasts, analysis, now, clo
     for st in watch_stocks:
         cur = analysis.get(st["id"]) or {}
         at = cur.get("updatedAt")
-        if at and parse_iso(at).astimezone(IL).date().isoformat() == today and cur.get("v", 1) >= THESIS_V:
+        redo = cur.get("v", 1) < (THESIS_V if st["id"] in THESIS_REDO else 1)          # 0: late_retell asked for it
+        if at and parse_iso(at).astimezone(IL).date().isoformat() == today and not redo:
             continue
         if cur.get("source") == "claude" and at and (now - parse_iso(at)) < timedelta(days=CLAUDE_THESIS_DAYS):
             continue
@@ -2435,7 +2469,7 @@ def daily_thesis(watch_stocks, stocks_out, events, forecasts, analysis, now, clo
                  "short_term_forecast": o.get("forecast"),
                  "forecast_track_record": {"checked": len(done), "correct": sum(f["outcome"] == "correct" for f in done)},
                  **thesis_news(st, events, kept, by_id, now)}
-        got = ask_model(THESIS_MODELS, THESIS_SYSTEM, json.dumps(facts, ensure_ascii=False), max_tokens=2200)
+        got = ask_model(THESIS_MODELS, THESIS_SYSTEM, json.dumps(facts, ensure_ascii=False), max_tokens=2800)
         if not got or not got.get("summary"):
             continue
         try:
@@ -2447,6 +2481,7 @@ def daily_thesis(watch_stocks, stocks_out, events, forecasts, analysis, now, clo
                               "bull": [clean_he(str(x))[:300] for x in (got.get("bull") or [])][:4],
                               "bear": [clean_he(str(x))[:300] for x in (got.get("bear") or [])][:4],
                               "watch": [clean_he(str(x))[:300] for x in (got.get("watch") or [])][:4],
+                              "now": [clean_he(str(x))[:200] for x in (got.get("now") if isinstance(got.get("now"), list) else [])][:6],
                               "updatedAt": iso(now), "source": "model", "v": THESIS_V}
         changed = True
     return changed

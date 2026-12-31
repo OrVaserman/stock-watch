@@ -396,12 +396,12 @@ fig = scan.thesis_figures({"marketCap": 1326848768, "pe": 5.27, "hi52": 72.99, "
 assert fig == {"profit_multiple": 5.3, "analysts_target": 22.44, "market_value": "1.33 ₪ billion", "target_vs_price_pct": 100, "below_year_high_pct": 85}, fig
 asked = []
 scan.ask_model = lambda models, system, user, **k: asked.append((system, json.loads(user))) or {"score": 10, "summary": "ניתוח.", "bull": [], "bear": [], "watch": []}
-analysis = {"aryt": {"summary": "ישן", "updatedAt": scan.iso(now), "source": "model"}}
+analysis = {"aryt": {"summary": "ישן", "updatedAt": scan.iso(now), "source": "model", "v": 0}}
 real, scan.llm_ready = scan.llm_ready, lambda: True
 out = [{"id": "aryt", "price": 11.22, "currency": "ILS", "changePct": 2.52, "history": [{"t": "", "p": 13.02}, {"t": "", "p": 11.22}],
         "divs": [{"d": "2026-12-25", "a": 2.076, "k": 0.84053}]}]
 ok = scan.daily_thesis(watch["stocks"][:1], out, events, [], analysis, now, {"aryt": ("ARYT.TA", [(t, c) for t, c in net])}, lambda: archive, {})
-assert ok and analysis["aryt"]["v"] == scan.THESIS_V and analysis["aryt"]["summary"] == "ניתוח.", "one written by the old rules is written again the same day"
+assert ok and analysis["aryt"]["v"] == scan.THESIS_V and analysis["aryt"]["summary"] == "ניתוח.", "one that late_retell asked for is written again the same day"
 user = asked[0][1]
 assert user["price_stats"]["change_1d_pct"] == 2.52 and user["price_stats"]["high_3m"] == 11.22, user["price_stats"]
 assert user["dividends"] == [{"ex_day": "2026-12-25", "pct_of_price": 15.9}] and user["own_earlier"] and "recent_headlines" not in user

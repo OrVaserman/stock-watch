@@ -197,17 +197,26 @@ def refresh_hours(book, tickers, today, hour, fetch=fetch_hours):
 
 
 ARCHIVE_FIELDS = ("id", "stockId", "at", "foundAt", "type", "rule", "dir", "weight", "size", "horizon", "quality",
-                  "source", "via", "classifiedBy", "effects", "label", "kind", "subject", "lag")
+                  "source", "via", "classifiedBy", "effects", "label", "kind", "subject", "lag", "past")
 
 
 def archive_events(archive, events):
     """Add events the archive has not seen. The live list forgets after a few hundred; this one does not,
-    so replays and event studies have real news to work with. Returns how many were added."""
+    so replays and event studies have real news to work with. A story found out to be an old one (past) is marked here
+    too, with the weight it has since, and set back when that was a mistake: an analysis reads four months of this, and
+    until Dec 31 2026 a second report of a resignation long undone kept its weight of 5 here. Returns how many were added
+    or changed."""
     rows = archive.setdefault("events", [])
     known = archive.get("_ids")
     if known is None:
         known = archive["_ids"] = {e["id"] for e in rows}
-    added = 0
+    live, added = {e["id"]: e for e in events}, 0
+    for row in rows:
+        e = live.get(row["id"])
+        if e and e.get("past") != row.get("past"):
+            for k in ("past", "weight", "kind"):
+                row.pop(k, None) if e.get(k) is None else row.update({k: e[k]})
+            added += 1
     for e in events:
         if e["id"] in known:
             continue
