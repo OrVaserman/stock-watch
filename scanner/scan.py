@@ -1674,12 +1674,13 @@ Hebrew style for "he", "why" and "effect":
   form is fine), and never the name of another company in its place.
 - Write only Hebrew letters, digits and these English names; never Arabic, Russian or other scripts.
 - Full sentences that end with a period; no sentence cut off in the middle."""
-CLASSIFY_SYSTEM = CLASSIFY_SYSTEM.replace("{glossary}", ", ".join(
+GLOSSARY = ", ".join(
     f"{en} = {he}" for en, he in {"Anthropic": "אנתרופיק", "Nvidia": "אנבידיה", "Palantir": "פלנטיר", "Kratos": "קרטוס",
                                   "Elbit Systems": "אלביט מערכות", "Israel Aerospace Industries": "התעשייה האווירית",
                                   "Rafael": "רפאל", "El Al": "אל על", "Bank Hapoalim": "בנק הפועלים",
                                   "Anduril": "אנדוריל", "Dario Amodei": "דריו אמודיי", "Jensen Huang": "ג'נסן הואנג",
-                                  "AeroVironment": "AeroVironment", "Nscale": "Nscale", "OpenAI": "OpenAI"}.items()))
+                                  "AeroVironment": "AeroVironment", "Nscale": "Nscale", "OpenAI": "OpenAI"}.items())
+CLASSIFY_SYSTEM = CLASSIFY_SYSTEM.replace("{glossary}", GLOSSARY)
 
 THESIS_SYSTEM = """You write a reasoned investment thesis for one company, for a private investor's personal tracker. Write in Hebrew. This is analysis, not advice: never tell the reader to buy or sell.
 Use the facts supplied (status, key figures, price statistics, classified headlines, sentiment, forecast track record) together with your general knowledge of the company's business. The supplied facts are newer than your knowledge and override it. Do not invent numbers or events; if the material is thin, say so.
@@ -1691,10 +1692,11 @@ The headlines come in four lists, each from the newest to the oldest, with the h
 - Use a general item only when you can say how it reaches this company's own sales, costs or financing. A chip-export rule says nothing about a maker of fuzes. With no such link, leave general news out.
 - key_figures: work in the ones that matter for the case (market value, profit multiple, analysts' target, the distance from the year's high, the next results date). last_report in them is the company's last published quarter as Yahoo Finance has it: take growth, margin, cash and debt from there rather than from a headline, and say which quarter. price_stats are net of dividends: a dividend lowers the price on its ex-dividend day and is no loss. dividends lists the latest payouts, in percent of the price.
 - Every point must be one that would be wrong or odd for another company in the sector. "Benefits from high demand", "exposed to volatility" or "future contracts will tell" say nothing.
+- Use these spellings: {glossary}. Any other foreign company, product or agency keeps its name in Latin letters (SpaceX, Samsung, Google, SEC), never spelled out in Hebrew ones. How a thing came about is part of the fact: a law that passed without the president's signature was not signed.
 - score: how far the facts lean beyond what the price already holds. News the market has known for weeks is in the price, and a list of good news alone is no reason for a high score. Most companies belong between -30 and 30; above 50 or below -50 only when results, orders and value tell one story and nothing weighty speaks against it.
 Reason like an analyst: what the company did recently, what that shows about its direction, what the price already reflects, and what could break the story. Weigh second-order effects (how a deal is financed, when contract revenue arrives, what a rate change does to margins and to credit losses).
 First settle the state of things: for each matter that changed along the way (the head of the company, a deal, a dispute, a law, a probe), one line with how it stands by its newest headline and that headline's date. The rest must agree with these lines.
-Return only JSON: {"now":[<up to 6 such lines>],"score":<-100..100, overall lean>,"summary":<3-5 sentences>,"bull":[<2-4 specific points>],"bear":[<2-4 specific points>],"watch":[<2-4 concrete things that would change the view>]}"""
+Return only JSON: {"now":[<up to 6 such lines>],"score":<-100..100, overall lean>,"summary":<3-5 sentences>,"bull":[<2-4 specific points>],"bear":[<2-4 specific points>],"watch":[<2-4 concrete things that would change the view>]}""".replace("{glossary}", GLOSSARY)
 
 
 READ_IDS = set()     # headlines the model read in this run (kept or judged irrelevant)
