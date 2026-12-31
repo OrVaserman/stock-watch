@@ -876,6 +876,10 @@ function renderDetailInner(){var box=clear($("detail")),s=stock(S.sel);
     if(XF)kv("דיבידנד קרוב",(XF.a!=null?divSum(s,XF.a)+" למניה, ":"")+"יום האקס "+fmtDay(XF.d+"T12:00:00")+(XF.n>1?" ("+inDays(XF.n)+")":""));
     if(XL&&isNum(XL.a))kv("דיבידנד אחרון",divSum(s,XL.a)+" למניה"+(isNum(XL.k)?" ("+((1-XL.k)*100).toFixed(1)+"% מהמחיר)":"")+", יום האקס "+shortDay(XL.d+"T12:00:00"));
     if(isNum(F.pe)||isNum(F.fpe))kv("מכפיל רווח",[isNum(F.pe)?fmtNum(F.pe,1)+" (12 חודשים אחרונים)":"",isNum(F.fpe)?fmtNum(F.fpe,1)+" (צפוי)":""].filter(Boolean).join(" · "));
+    var RP=F.report;if(RP&&RP.q){var cz=(F.finCurrency||s.currency)==="ILS"?" ₪":" $",grow=function(w,x){return isNum(x)?w+" \u2066"+(x>0?"+":"")+fmtNum(x,0)+"%\u2069":""},g1=[grow("הכנסות",RP.rev),grow("רווח",RP.eps)].filter(Boolean);
+      if(g1.length)kv("הרבעון האחרון",g1.join(", ")+" לעומת הרבעון המקביל אשתקד. הרבעון הסתיים ב-"+shortDay(RP.q+"T12:00:00"));
+      if(isNum(RP.net))kv("רווחיות",(RP.net<0?"הפסד":"רווח")+" נקי של "+fmtNum(Math.abs(RP.net),0)+"% מההכנסות ב-12 החודשים האחרונים");
+      if(isNum(RP.cash)&&isNum(RP.debt))kv("מזומן וחוב",bigNum(RP.cash)+cz+" במזומן · "+bigNum(RP.debt)+cz+" חוב")}
     if(V&&isNum(V.ratio))kv("מחזור מסחר עד עכשיו",(V.ratio>=1.8?"חריג: ":"")+"פי "+V.ratio.toFixed(1)+" מהממוצע של 20 ימים");
     if(isNum(F.target)){var t=fmtPrice({price:F.target,currency:s.currency});if(isNum(s.price)&&s.price>0)t+=" ("+(F.target>=s.price?"+":"")+Math.round((F.target/s.price-1)*100)+"% מהמחיר)";
       kv("יעד ממוצע של אנליסטים",t+(isNum(F.analysts)?", "+F.analysts+" אנליסטים":"")+(REC[F.rec]?" · המלצה: "+REC[F.rec]:""))}

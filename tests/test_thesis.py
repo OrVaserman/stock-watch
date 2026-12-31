@@ -85,4 +85,22 @@ assert research.archive_events(arch, [marked]) == 1 and arch["events"][0]["weigh
 assert research.archive_events(arch, [marked]) == 0, "said once"
 assert research.archive_events(arch, [first]) == 1 and arch["events"][0]["weight"] == 5 and "past" not in arch["events"][0] and arch["events"][0]["kind"] == "fact"
 print("4 ok: the archive knows an old story")
+# ---- 5. the last published quarter, from Yahoo's facts
+info = {"mostRecentQuarter": int(datetime(2026, 10, 25, tzinfo=UTC).timestamp()), "revenueGrowth": 1.031, "earningsQuarterlyGrowth": 1.2,
+        "profitMargins": 0.557, "totalRevenue": 350e9, "netIncomeToCommon": 195e9, "totalCash": 60e9, "totalDebt": 11e9, "financialCurrency": "USD", "currency": "USD", "marketCap": 3.2e12, "industry": "Semiconductors"}
+r = scan.last_report(info, now)
+assert r == {"rev": 103.1, "eps": 120.0, "net": 55.7, "cash": 60e9, "debt": 11e9, "q": "2026-10-25"}, r
+assert scan.last_report(dict(info, mostRecentQuarter=int(datetime(2026, 3, 31, tzinfo=UTC).timestamp())), now) == {}, "nine months old: not the last quarter"
+assert scan.last_report({}, now) == {} and scan.last_report(dict(info, mostRecentQuarter="?"), now) == {}
+odd = scan.last_report(dict(info, revenueGrowth="Infinity", profitMargins=0.31, totalCash=9e15), now)
+assert "rev" not in odd and "net" not in odd and "cash" not in odd and odd["eps"] == 120.0, "a margin that its own sums do not bear out is not shown"
+assert scan.last_report(dict(info, profitMargins=-2.4, netIncomeToCommon=-841e9), now)["net"] == -240.0, "a loss of more than the sales"
+bank = scan.last_report(dict(info, industry="Banks - Regional", financialCurrency="ILS", currency="ILA"), now)
+assert "debt" not in bank and "cash" not in bank and bank["rev"] == 103.1, "a bank's deposits are debt"
+assert "cash" not in scan.last_report(dict(info, currency="ILA"), now), "books in dollars, a share in agorot: no sum in the wrong currency"
+fig = scan.thesis_figures({"report": r, "finCurrency": "USD"}, 135.0, "USD")["last_report"]
+assert fig == {"quarter_ended": "2026-10-25", "sales_growth_from_a_year_before_pct": 103.1, "profit_growth_from_a_year_before_pct": 120.0,
+               "net_profit_pct_of_sales_12m": 55.7, "cash": "$60 billion", "debt": "$11 billion"}, fig
+assert "last_report" not in scan.thesis_figures({"pe": 10}, 1.0, "USD")
+print("5 ok: the last quarter's figures")
 print("ALL OK")

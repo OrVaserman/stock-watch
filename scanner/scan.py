@@ -425,9 +425,40 @@ def tidy_facts(f):
     return f
 
 
+FUND_V = 2                   # of the key facts kept a day: one higher and they are read again
+
+
+def last_report(info, now=None):
+    """The last quarter a company published, from Yahoo's facts: {"q": the day it ended, "rev", "eps": how much its sales and its
+    profit grew against the same quarter a year before (Yahoo's "Quarterly Revenue / Earnings Growth (yoy)"), "net": the net
+    profit of its last twelve months in percent of the sales, only where it agrees with the two sums it is made of, "cash",
+    "debt"}. What is missing, out of any reason or older than seven months is left out. Cash and debt only where the books are
+    kept in the currency of the share, so that a sum is never shown in the wrong one, and not for a bank, whose deposits are
+    debt. Until Dec 31 2026 an analysis knew the last results only from headlines, and of Nvidia's quarter of October the
+    archive held none."""
+    num_ = lambda k, lo, hi: info[k] if isinstance(info.get(k), (int, float)) and lo <= info[k] <= hi else None
+    try:
+        ended = datetime.fromtimestamp(int(info["mostRecentQuarter"]), timezone.utc).date()
+    except (KeyError, TypeError, ValueError, OverflowError, OSError):
+        return {}
+    if not timedelta(0) <= (now or datetime.now(timezone.utc)).date() - ended <= timedelta(days=215):
+        return {}
+    pc = lambda x: None if x is None else round(100 * x, 1)
+    net, sales, profit = num_("profitMargins", -20, 1), num_("totalRevenue", 1, 1e15), num_("netIncomeToCommon", -1e15, 1e15)
+    if None in (net, sales, profit) or abs(profit / sales - net) > max(0.02, 0.1 * abs(net)):
+        net = None
+    out = {"rev": pc(num_("revenueGrowth", -1, 20)), "eps": pc(num_("earningsQuarterlyGrowth", -1, 20)), "net": pc(net)}
+    same = (str(info.get("financialCurrency")).upper(), str(info.get("currency")).upper()) in (("USD", "USD"), ("ILS", "ILA"), ("ILS", "ILS"))
+    if same and "bank" not in str(info.get("industry") or "").lower():
+        cap = info.get("marketCap") or 0
+        out.update(cash=num_("totalCash", 0, 3 * cap), debt=num_("totalDebt", 0, 20 * cap))
+    out = {k: v for k, v in out.items() if v is not None}
+    return dict(out, q=ended.isoformat()) if out else {}
+
+
 def fetch_fundamentals(ticker):
     """Slow-changing facts about a listed company, read once a day: size, valuation, yearly range,
-    analyst targets and the next earnings date."""
+    analyst targets, its last published quarter and the next earnings date."""
     import yfinance as yf
     tk = yf.Ticker(ticker)
     info = tk.info or {}
@@ -441,6 +472,9 @@ def fetch_fundamentals(ticker):
     div = dividends.announced(info, last / (100 if str(info.get("currency")).upper() == "ILA" else 1) if last else None)
     if div:
         out["div"] = div
+    quarter = safe(last_report, info)
+    if quarter:
+        out["report"] = quarter
     try:
         cal = tk.calendar or {}
         dates = cal.get("Earnings Date") if isinstance(cal, dict) else None
@@ -1646,7 +1680,7 @@ The headlines come in four lists, each from the newest to the oldest, with the h
 - An ended matter may appear as something that happened, never as a risk that stands nor as a thing to watch.
 - Build the analysis on the company's own events, with their sums and months: results, orders, the order backlog, payouts, management. When its last two weeks were quiet, say so in a few words and rest on own_earlier. Never write that the company reported nothing lately when own_earlier holds its reports.
 - Use a general item only when you can say how it reaches this company's own sales, costs or financing. A chip-export rule says nothing about a maker of fuzes. With no such link, leave general news out.
-- key_figures: work in the ones that matter for the case (market value, profit multiple, analysts' target, the distance from the year's high, the next results date). price_stats are net of dividends: a dividend lowers the price on its ex-dividend day and is no loss. dividends lists the latest payouts, in percent of the price.
+- key_figures: work in the ones that matter for the case (market value, profit multiple, analysts' target, the distance from the year's high, the next results date). last_report in them is the company's last published quarter as Yahoo Finance has it: take growth, margin, cash and debt from there rather than from a headline, and say which quarter. price_stats are net of dividends: a dividend lowers the price on its ex-dividend day and is no loss. dividends lists the latest payouts, in percent of the price.
 - Every point must be one that would be wrong or odd for another company in the sector. "Benefits from high demand", "exposed to volatility" or "future contracts will tell" say nothing.
 - score: how far the facts lean beyond what the price already holds. News the market has known for weeks is in the price, and a list of good news alone is no reason for a high score. Most companies belong between -30 and 30; above 50 or below -50 only when results, orders and value tell one story and nothing weighty speaks against it.
 Reason like an analyst: what the company did recently, what that shows about its direction, what the price already reflects, and what could break the story. Weigh second-order effects (how a deal is financed, when contract revenue arrives, what a rate change does to margins and to credit losses).
@@ -2422,6 +2456,12 @@ def thesis_figures(f, price, currency):
            "analysts_target": f.get("target"), "analysts_say": f.get("rec"), "next_results": f.get("earnings")}
     if f.get("marketCap"):
         out["market_value"] = sign(f["marketCap"] / 1e9).replace(LRM, "") + " billion"
+    r, fin = f.get("report") or {}, money_of("ILS" if str(f.get("finCurrency")).upper() == "ILS" else "USD")
+    if r:
+        big = lambda k: None if r.get(k) is None else fin(r[k] / 1e9).replace(LRM, "") + " billion"
+        report = {"quarter_ended": r.get("q"), "sales_growth_from_a_year_before_pct": r.get("rev"), "profit_growth_from_a_year_before_pct": r.get("eps"),
+                  "net_profit_pct_of_sales_12m": r.get("net"), "cash": big("cash"), "debt": big("debt")}
+        out["last_report"] = {k: v for k, v in report.items() if v is not None}
     if price and f.get("target"):
         out["target_vs_price_pct"] = round(100 * (f["target"] / price - 1))
     if price and f.get("hi52"):
@@ -5208,17 +5248,17 @@ def run(now=None):
                     if avg > 0:
                         out["volume"] = {"today": int(volumes[-1]), "avg20": int(avg), "ratio": round(volumes[-1] / avg, 2)}
                 f0 = fund.get(st["id"]) or {}
-                if f0.get("day") != today_il and full and fund_budget > 0:
+                if (f0.get("day") != today_il or f0.get("v") != FUND_V) and full and fund_budget > 0:
                     fund_budget -= 1
                     got_f = safe(fetch_fundamentals, st["ticker"])
                     if got_f:
                         for k in ("hi52", "lo52", "target", "targetHi", "targetLo"):
                             if isinstance(got_f.get(k), (int, float)):
                                 got_f[k] = round(got_f[k] / div, 2)
-                        f0 = dict(got_f, day=today_il)
+                        f0 = dict(got_f, day=today_il, v=FUND_V)
                         fund[st["id"]] = f0
                 if f0:
-                    out["fund"] = {k: v for k, v in f0.items() if k != "day"}
+                    out["fund"] = {k: v for k, v in f0.items() if k not in ("day", "v")}
                 if st["id"] in reddit_now and reddit_now[st["id"]].get("count") is not None:
                     out["reddit"] = reddit_now[st["id"]]
             elif st["id"] in prev:   # price source failed: keep the last known numbers
