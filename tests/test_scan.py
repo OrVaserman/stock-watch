@@ -1489,3 +1489,61 @@ scan.mark_redated([story_of("nvda", "Small news", weight=2)], lambda: asked_.app
 assert asked_ == [], "the archive is opened only when a weighty headline came"
 scan.mark_redated([story_of("nvda", "Nvidia wins", rule="contract")], lambda: None)
 print("re-dated story checks passed")
+
+# ---- a story that comes round again after more than the told list's three days ----
+shelf = [story_of("krmn", t, rule="contract", id=f"k{i}", at=f"2026-12-21T{12 + i}:00:00Z", source=src) for i, (t, src) in enumerate([
+    ("Karman Space & Defense secures four long-term agreements worth about USD 950m in 2026", "Reuters"), ("Karman Holdings Jumps 8.6% After Securing $950 Million in Multiyear Defense Agreements", "Barron's"),
+    ("Karman Space & Defense Secures Four Long-Term Agreements Valued at Approximately $950 Million", "GlobeNewswire")])]
+shelf += [story_of("macro", t, rule="geopolitics", id=f"h{i}", at="2026-12-22T09:00:00Z", source=src) for i, (t, src) in enumerate([
+    ("US House passes chip export control bill 331-0, sending it to Trump", "AP"), ("House Passes China Chip Export Bill 331-0, Sending It to President Trump", "Nikkei")])]
+shelf += [story_of("ant", t, rule="deal", id=f"l{i}", at="2026-12-16T18:00:00Z", source=src) for i, (t, src) in enumerate([
+    ("Anthropic in talks for $17 billion financing to buy Nvidia chips", "Bloomberg"), ("Anthropic seeks US$17 billion debt deal to buy Nvidia chips", "FT"), ("Goldman, Apollo Weigh $17 Billion Chip Debt Deal for Anthropic", "WSJ")])]
+shelf += [story_of("macro", t, rule="macro", id=f"f{i}", at="2026-12-14T19:00:00Z", source=src) for i, (t, src) in enumerate([
+    ("Fed raises interest rates in 10-2 vote", "Reuters"), ("Fed Raises Interest Rates in 10-2 Vote", "CNBC")])]
+shelf += [story_of("pltr", "Palantir raises 2026 revenue forecast after sales nearly double", rule="earnings", id="p1", at="2026-11-02T21:40:00Z", source="Investing.com")]
+names_ = {w for x in shelf for w in [x["stockId"]]}
+again_ = lambda sid, title, rule, at="2026-12-29T06:00:00Z", **k: story_of(sid, title, rule=rule, id="new", at=at, **k)
+def retold_day(e, rows=shelf, more=()):
+    e = dict(e)
+    scan.mark_retold([e, *more], lambda: rows, by_t, dates)
+    return (e.get("first") or e.get("guided") or "")[:10]
+assert retold_day(again_("krmn", "Karman Space & Defense Secures US$950 Million in Long-Term Agreements", "contract")) == "2026-12-21"
+assert retold_day(again_("macro", "House Passes Chip Export Bill 331-0, Sending It to Trump", "geopolitics", "2026-12-30T16:18:00Z")) == "2026-12-22"
+assert retold_day(again_("ant", "Anthropic in talks for $17 billion in debt to buy Nvidia chips", "deal")) == "2026-12-16"
+for e, why in ((again_("ant", "Anthropic closes $17 billion debt deal to buy Nvidia chips", "deal"), "the next step"),
+               (again_("ant", "Anthropic signs $17 billion debt deal for Nvidia chips", "deal"), "the next step"),
+               (again_("ant", "Anthropic drops $17 billion debt deal to buy Nvidia chips as rates climb", "deal"), "how it ended"),
+               (again_("ant", "Anthropic in talks for $25 billion financing to buy Nvidia chips", "deal"), "another sum"),
+               (again_("krmn", "Karman Space & Defense Secures US$950 Million in Long-Term Agreements", "contract", "2026-12-23T06:00:00Z"), "within three days the told list speaks"),
+               (again_("krmn", "Karman secures long-term agreements", "contract"), "without a figure nothing binds it to one event"),
+               (again_("ant", "Anthropic not in talks for $17 billion debt deal to buy Nvidia chips", "deal"), "a denial"),
+               (again_("krmn", "Karman Space & Defense Secures US$950 Million in Long-Term Agreements", "contract", dir=-1), "the reader finds it bad where it was good"),
+               (again_("krmn", "Karman wins $950 million Navy contract for hypersonic boosters", "contract"), "another contract of the same size"),
+               (again_("macro", "Fed raises interest rates in 10-2 vote", "macro", "2027-01-27T19:00:00Z"), "a vote like the last one is another meeting"),
+               (again_("macro", "House passes defense bill 331-0", "geopolitics"), "the same count, another bill"),
+               (again_("krmn", "Karman Space & Defense Secures US$950 Million in Long-Term Agreements", "contract", weight=2), "it would not ring")):
+    assert not retold_day(e), (why, e["title"])
+assert not retold_day(again_("krmn", "Karman Space & Defense Secures US$950 Million in Long-Term Agreements", "contract"), shelf[:1]), "one outlet is not enough"
+# a change of guidance that was told with the last results
+lifted = again_("pltr", "Palantir Lifts 2026 Guidance After 95.9% Revenue Jump", "earnings", "2026-12-30T21:38:00Z", source="JournalArta")
+bull = again_("pltr", "Why the bull case for Palantir could change following guidance raise", "earnings", "2026-12-30T21:09:00Z", source="Yahoo Finance")
+assert retold_day(lifted) == "2026-11-02" and retold_day(lifted, more=[dict(bull, id="b")]) == "2026-11-02", "two outlets in one evening told the old one"
+assert not retold_day(lifted, more=[dict(bull, id="b"), dict(bull, id="c", source="Reuters")]), "three at once: it may be a second change"
+assert not retold_day(again_("pltr", "Palantir cuts 2026 revenue guidance", "earnings", "2026-12-30T21:38:00Z")), "the other way: news"
+assert not retold_day(again_("pltr", "Palantir raises 2026 guidance", "earnings", "2026-11-05T21:38:00Z")), "days after its results: news still"
+assert not retold_day(lifted, [x for x in shelf if x["stockId"] != "pltr"]), "nobody told of a raise then"
+one = dict(lifted)
+scan.mark_retold([one], lambda: shelf, by_t, dates)
+assert scan.mark_old_news([one], by_t, dates) == 1 and one["past"] == "2026-11-02" and one["weight"] == 2 and not one["important"] and one["noAlert"] == "past", one
+assert scan.mark_old_news([one], by_t, dates, {"pltr": ["2026-12-30T21:30:00Z"]}) == 0 and one["important"] and "past" not in one, "a filing beside it: it is a second one after all"
+two = again_("krmn", "Karman Space & Defense Secures US$950 Million in Long-Term Agreements", "contract")
+scan.mark_retold([two], lambda: shelf, by_t, dates)
+assert scan.mark_old_news([two], by_t, dates) == 1 and two["past"] == "2026-12-21" and scan.mark_old_news([two], by_t, dates) == 0
+said = "\n".join(scan.old_lines([two, one, again_("krmn", "Karman opens a plant", "product")], [{"id": "krmn", "name": "Karman"}]))
+assert "ידיעות ישנות שחזרו לכותרות" in said and "Karman" in said and "(מ-21.12 או קודם)" in said and said.count("•") == 1, said
+assert scan.old_lines([one], []) == [], "one that came back is no old story"
+opened = []
+scan.mark_retold([story_of("nvda", "Nvidia wins a contract", rule="contract")], lambda: opened.append(1), by_t, dates)
+assert opened == [], "the archive is opened only for a figure or a change of guidance"
+scan.mark_retold([dict(two)], lambda: None, by_t, dates)
+print("retold story checks passed")

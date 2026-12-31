@@ -1889,6 +1889,8 @@ def told_long_ago(e, dates, filed, results_on=None, names=()):
     if (e["stockId"] == "macro" or e.get("source", "").startswith("SEC") or e.get("kind") in ("opinion", "plan")
             or e.get("classifiedBy") != "model" or e.get("subject") != 2 or any(abs(at - x) <= timedelta(days=RESULTS_FRESH) for x in filed)):
         return ""
+    if e.get("guided"):                      # see mark_retold
+        return e["guided"][:10]
     first = min((k for k in (title.lower().find(w.lower()) for w in names if w) if k >= 0), default=99)
     if (e.get("rule") == "earnings" and dates.get("last") and dates.get("due") and not NEW_FIGURES_RE.search(title)
             and (first <= 30 or not names)):         # "Oracle reports strong demand, boosting Nvidia" is about Oracle's results
@@ -1920,6 +1922,52 @@ def mark_redated(new_events, archive):
     for e in asked:
         if e["id"] in seen and parse_iso(e["at"]) - parse_iso(seen[e["id"]]) > timedelta(days=REDATED_DAYS):
             e["first"] = seen[e["id"]]
+
+
+RETOLD_FROM, RETOLD_BACK = timedelta(hours=notify.TOLD_HOURS), timedelta(days=60)
+RETOLD_V = 1              # of the rule below: one higher and it goes once over every headline kept, not only the new ones
+GUIDE_RE = re.compile(r"\bguidance\b|\b(?:out ?look|forecasts?)\b|תחזית", re.I)
+GUIDE_UP_RE = re.compile(r"\b(?:rais\w+|hik\w+|lift\w*|boost\w*|increas\w+|ups)\b|מעל[הת]|העל[הת]", re.I)
+GUIDE_DOWN_RE = re.compile(r"\b(?:cut\w*|lower\w*|slash\w*|trim\w*|reduc\w+)\b|מוריד|הוריד|חתכ|מקצצ", re.I)
+GUIDE_DAYS, GUIDE_OUTLETS = 10, 3     # days after results in which the change of guidance told with them is reported; outlets at once: it is new
+
+
+def guided(title):
+    """Which way a headline says a company changed its guidance: 1, -1, or 0."""
+    return bool(GUIDE_UP_RE.search(title)) - bool(GUIDE_DOWN_RE.search(title)) if GUIDE_RE.search(title) else 0
+
+
+def mark_retold(new_events, archive, stocks_by_id, dates):
+    """Remember on a new headline that would ring the day its story was first told, when the archive shows that it was told
+    more than three days ago (the told list's reach) and the headline adds nothing. Two kinds, both without the model:
+    - a sum of money or a vote, all of whose telling was done before (notify.nothing_new);
+    - a change of guidance in the direction already reported with the last results. told_long_ago leaves every change of
+      guidance alone, since one may come ahead of its filing; on Dec 30 2026 "Palantir lifts 2026 guidance after 95.9%
+      revenue jump" and another like it rang for the results of Nov 2. When three outlets report it within a day it may
+      be a second change, and rings; and a filing beside it brings it back (mark_old_news)."""
+    asked = [e for e in new_events if e.get("weight", 1) >= 3 and e.get("kind") not in ("move", "opinion", "recap") and not e.get("first")]
+    figure = lambda e: any(notify.FIGURE_RE.fullmatch(w) for w in notify.gist(bare_title(e["title"], e.get("source", "")), own_words(stocks_by_id.get(e["stockId"]))))
+    asked = [e for e in asked if (e.get("rule") == "earnings" and guided(e["title"])) or figure(e)]
+    kept = (archive() or []) if asked else []
+    weigh = None
+    for e in asked:
+        sid, at, title = e["stockId"], parse_iso(e["at"]), bare_title(e["title"], e.get("source", ""))
+        own = [x for x in kept if x["stockId"] == sid and x["id"] != e["id"] and not x.get("past")]
+        way, last = guided(title), (dates.get((stocks_by_id.get(sid) or {}).get("ticker")) or {}).get("last")
+        if e.get("rule") == "earnings" and way and last and at - parse_iso(last) > timedelta(days=GUIDE_DAYS):
+            since = parse_iso(last) - timedelta(days=1)
+            then = [x for x in own if since <= parse_iso(x["at"]) <= since + timedelta(days=GUIDE_DAYS + 1) and guided(x["title"]) == way]
+            today = {x.get("source") for x in [*own, *new_events] if x["stockId"] == sid and guided(x["title"]) == way
+                     and x.get("rule") == "earnings" and abs(at - parse_iso(x["at"])) <= timedelta(days=1)}
+            if then and len(today | {e.get("source")}) < GUIDE_OUTLETS:
+                e["guided"] = min(x["at"] for x in then)
+                continue
+        older = [x for x in own if RETOLD_FROM < at - parse_iso(x["at"]) < RETOLD_BACK and (x.get("dir") or 0) * (e.get("dir") or 0) >= 0]
+        if older:
+            weigh = weigh or notify.term_weights(x["title"] for x in kept)
+            hit = notify.nothing_new(title, [(bare_title(x["title"], x.get("source", "")), x.get("source")) for x in older], own_words(stocks_by_id.get(sid)), weigh)
+            if hit:
+                e["first"] = min(older[i]["at"] for i in hit)
 
 
 def mark_old_news(events, stocks_by_id, dates, filed=None, results_on=None):
@@ -3373,7 +3421,7 @@ def digest(stocks_out, events, now, markets=()):
             out += [f"• <b>{esc(r.get('stock', ''))}</b>: {esc(clip(clean_he(r['text']), 240))}" for r in rows]
         elif got.get("text"):
             out.append(esc(clip(clean_he(got["text"]), 2500)))
-        return "\n".join(out + held_lines(since, stocks_out) + again_line(since, stocks_out))
+        return "\n".join(out + held_lines(since, stocks_out) + old_lines(since, stocks_out) + again_line(since, stocks_out))
     out = [head]
     any_today = any(is_today(s) for s in stocks_out if "changePct" in s)
     if not any_today and now.astimezone(IL).weekday() < 5:       # said once, instead of on every line
@@ -3397,7 +3445,7 @@ def digest(stocks_out, events, now, markets=()):
                       else " · לפי המחיר בניו יורק" if fc.get("basis") == "newyork"
                       else " · לפי המסחר מחוץ לשעות" if fc.get("basis") == "outside" else ""))
     out.append(f"\n<i>{len(since)} כותרות חדשות ב-{hours} השעות האחרונות</i>")
-    return "\n".join(out + held_lines(since, stocks_out) + again_line(since, stocks_out))
+    return "\n".join(out + held_lines(since, stocks_out) + old_lines(since, stocks_out) + again_line(since, stocks_out))
 
 
 def held_lines(since, stocks_out):
@@ -3411,6 +3459,18 @@ def held_lines(since, stocks_out):
         out.append(f"• {esc(names.get(e['stockId'], e['stockId']))}: {esc(clip(e.get('titleHe') or e['title'], 110))}")
     more = [f"• ועוד {len(out) - 5}, באתר"] if len(out) > 5 else []
     return ["", "🔕 <b>נמצאו ולא נשלחו כהתראה</b>, כי הן חוזרות על מה שכבר נשלח:", *out[:5], *more] if out else []
+
+
+def old_lines(since, stocks_out):
+    """The old stories that came round again and would have rung, by name and with the day they are from: should one of
+    them be news after all, the owner sees it in the next summary."""
+    names, seen, out = dict({s["id"]: s["name"] for s in stocks_out}, macro="מאקרו"), set(), []
+    for e in sorted((e for e in since if e.get("past") and (e.get("was") or {}).get("important")), key=lambda e: -(e["was"].get("weight") or 1)):
+        if (e["stockId"], e["past"]) in seen:
+            continue
+        seen.add((e["stockId"], e["past"]))
+        out.append(f"• {esc(names.get(e['stockId'], e['stockId']))}: {esc(clip(e.get('titleHe') or e['title'], 110))} (מ-{int(e['past'][8:10])}.{int(e['past'][5:7])} או קודם)")
+    return ["", "🕰 <b>ידיעות ישנות שחזרו לכותרות</b>, ולכן בלי התראה:", *out[:4]] if out else []
 
 
 def again_line(since, stocks_out):
@@ -5082,8 +5142,11 @@ def run(now=None):
             results_on[sid] = parse_iso((x.get("fund") or {}).get("earnings") + "T21:00:00Z")
         except (TypeError, ValueError):
             pass
-    safe(mark_redated, new_events, lambda: (research.load(research.ARCHIVE, {}) or {}).get("events"))
-    mark_old_news(events + new_events, stocks_by_id, (state.get("study") or {}).get("results") or {}, filed_at, results_on)
+    filed_dates, shelf = (state.get("study") or {}).get("results") or {}, []
+    kept_rows = lambda: shelf or shelf.extend((research.load(research.ARCHIVE, {}) or {}).get("events") or []) or shelf      # read once a scan, and only when asked
+    safe(mark_redated, new_events, kept_rows)
+    safe(mark_retold, new_events if state.get("retoldV") == RETOLD_V else events + new_events, kept_rows, stocks_by_id, filed_dates)
+    mark_old_news(events + new_events, stocks_by_id, filed_dates, filed_at, results_on)
     in_memory = events
     events = retain_events(events + new_events, now)
     shown = still_shown(in_memory + shown, events, state.get("toldLog"), now)
@@ -5889,7 +5952,7 @@ def run(now=None):
                "push": state.get("push") or [], "lastPush": state.get("lastPush"),
                "toldStories": state.get("toldStories"), "paper": paper_state, "paperAvoid": avoid, "tuesday": tue, "fx": fx,
                "bars": seen_bars, "divs": {k: v for k, v in known_divs.items() if k in stocks_by_id},
-               "divLog": {k: v for k, v in div_log.items() if v and k in stocks_by_id}, "judgeV": state.get("judgeV"), "memV": state.get("memV"), "alertV": 2,
+               "divLog": {k: v for k, v in div_log.items() if v and k in stocks_by_id}, "judgeV": state.get("judgeV"), "memV": state.get("memV"), "retoldV": RETOLD_V, "alertV": 2,
                "waiting": state.get("waiting") or [],
                "quiet": state.get("quiet"), "held": held, "toldLog": told_log, "sharp": sharp_log, "unsent": unsent,
                "future": future, "filedAt": state.get("filedAt"),

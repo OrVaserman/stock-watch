@@ -211,6 +211,43 @@ def next_step(title, told):
     return bool(new & DONE) and bool(old & TALKED) and not old & DONE
 
 
+# In a gist: a sum of money, or the count of a vote in a full house ("331-0"; "10-2" comes back at every meeting of the Fed)
+FIGURE_RE = re.compile(r"\d+(?:\.\d+)?[mbt]|\d{3}-\d{1,3}")
+# Words that add nothing to a story when no older report used them: how much, more or less, and who tells it
+FILLER = frozenset("""worth roughly approximately nearly around almost some total totaling totalling valued value via per exclusive update updated
+    breaking live watch video sources source according bloomberg reuters times nikkei cnbc wsj journal barron barrons ap ft axios yahoo post
+    big huge massive major record largest biggest""".split())
+NOT_RE = re.compile(r"\b(?:not?|never|without|nor)\b|n[’']t\b", re.I)          # a gist leaves these out
+SAID_OUTLETS, SAID_CLOSE = 2, 0.45
+
+
+def nothing_new(title, older, names, weigh):
+    """The older reports, [(title, outlet)] on the same company, that already told all that a headline says, by their places in
+    the list; or [] when it may say something new, which is what it takes to be in doubt.
+    Only for a headline with a sum of money or the count of a vote, which binds it to one event: at least two outlets had the
+    same figure in much the same words, and between them they said every word of it that means something ("House passes
+    defense bill 331-0" is another bill, "signs" after "in talks" another step).
+    The told list goes back three days, and a story comes round again later: on Dec 29 2026 "Karman secures US$950 million
+    in long-term agreements" rang eight days after the first time, on Dec 30 "House passes chip export bill 331-0" eight
+    days after the vote, on Dec 27 Elbit's German contract of Dec 17. Of 3,863 headlines of weight 3 and up kept from Dec
+    10 to 31 it finds six, read by hand all of them old."""
+    g = gist(title, names)
+    figures = {w for w in g if FIGURE_RE.fullmatch(w)}
+    if not figures or len(g) < 3:
+        return []
+    total = lambda ws: sum(max(0.1, weigh(w)) for w in ws)
+    same, said = [], set()
+    for i, (t, _) in enumerate(older):
+        h = gist(t, names)
+        both = g & h
+        if both & figures and len(both) >= 2 and total(both) / min(total(g), total(h)) >= SAID_CLOSE and not next_step(title, t):
+            same.append(i)
+            said |= h
+    if len({older[i][1] for i in same}) < SAID_OUTLETS or g - said - FILLER:
+        return []
+    return same if not NOT_RE.search(title) or any(NOT_RE.search(older[i][0]) for i in same) else []
+
+
 def borne_out(title, told, names, weigh):
     """Do their own words bear out that a headline repeats an alert, once the model has said so? Two words in common that
     carry a quarter of what they say, no different sums, and not the next step. On the 292 headlines of Dec 10 to 23,
