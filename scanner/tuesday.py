@@ -12,6 +12,8 @@ So it is followed through 2027 with pretend money, by a rule and a bar that were
 - Beside it: the same sum held in the share all along.
 - NEED Tuesdays, about a year of them, before anything is said about it. It holds if Tuesdays gained at least BAR more a
   day than the other sessions did.
+- That is read once, at the close of the last of them, on the sessions up to it, and it stands. Read again every week
+  after, a bar that luck passes one time in twenty would be passed by luck far more often.
 
 Here is only the changes of the settled sessions, by date, and what follows from them. Nothing is booked as it happens, so
 a scan that was missed, or run twice, changes nothing, and a close the source corrects later corrects the account too.
@@ -27,7 +29,7 @@ CASH = 10_000.0
 NEED = 48                   # Tuesdays before a verdict
 BAR = 0.45                  # percent a day. The share moves 1.7 a day (2026), so the difference between 48 Tuesdays and the
                             # year's other sessions is known to 0.27: with no habit at all it passes this one time in twenty,
-                            # and with one as strong as 2026's three times in four
+                            # and with one as strong as 2026's three times in four. In a wilder year luck passes it more often
 LOOK = ("2025-12-31", "2026-12-31")      # the year the idea comes from: shown beside the trial, never counted in it
 
 
@@ -100,15 +102,24 @@ def look_back(state, bars, today):
     return state
 
 
+def verdict(rows):
+    """What is said of it, and from the NEED-th Tuesday on the day and the figure it was said by."""
+    seen = 0
+    for i, (day, _) in enumerate(rows):
+        seen += i > 0 and is_tuesday(day)
+        if seen == NEED:
+            gap = split(rows[:i + 1])["gap"]
+            return {"verdict": "yes" if gap >= BAR else "no" if gap <= 0 else "open", "judged": {"d": day, "gap": gap}}
+    return {"verdict": "early" if seen else "wait"}
+
+
 def summary(state):
     """What the page shows."""
     state = state or {}
     rows = list((state.get("r") or {}).items())
     if rows and rows[0][0] > START:           # the source has no price for the first day: how it was is not known
         rows.insert(0, (START, 0.0))
-    out = dict(result(rows), stock=STOCK, start=START, cash=round(CASH), need=NEED, bar=BAR, past=state.get("past"))
-    n = out["tue"]["n"]
-    out["verdict"] = ("wait" if not n else "early" if n < NEED else "yes" if out["gap"] >= BAR else "no" if out["gap"] <= 0 else "open")
+    out = dict(result(rows), **verdict(rows), stock=STOCK, start=START, cash=round(CASH), need=NEED, bar=BAR, past=state.get("past"))
     points, t, h = [], CASH, CASH
     for day, r in rows[1:]:
         h *= 1 + r / 100
@@ -121,7 +132,7 @@ def summary(state):
 
 VERDICT = {"yes": "הרף שנקבע מראש הושג: יום שלישי היה חזק משאר הימים.",
            "no": "הדפוס לא חזר: יום שלישי לא היה טוב משאר הימים.",
-           "open": "יום שלישי היה חזק יותר, אבל מתחת לרף שנקבע מראש. זה יכול להיות מקרה."}
+           "open": "יום שלישי היה חזק יותר, אבל מתחת לרף שנקבע מראש. זה יכול להיות מקרה."}      # said on the day it is read
 
 
 def evening(s, today, pct):
@@ -136,4 +147,4 @@ def evening(s, today, pct):
     return (f"🧪 <b>ניסוי יום שלישי בבנק הפועלים</b>\nהמניה היום: {pct(points[-1]['r'])}. {far}\n"
             f"{money(CASH)} מדומים שווים עכשיו {money(w['plain']['tue'])} לפני עמלות, ו-{money(w['bank']['tue'])} אחרי עמלות המחירון של הבנק. "
             f"מי שהחזיק במניה כל הזמן: {money(w['plain']['hold'])} לפני עמלות."
-            + (f"\n{VERDICT[s['verdict']]}" if s["verdict"] in VERDICT else ""))
+            + (f"\n{VERDICT[s['verdict']]}" if (s.get("judged") or {}).get("d") == today else ""))

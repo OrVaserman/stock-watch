@@ -1135,8 +1135,9 @@ function renderKpi(){var K=S.kpi||[],kp=clear($("kpiPanel")),last=K[K.length-1];
 /* the owner's own idea, followed with pretend money: is Tuesday Bank Hapoalim's better day? */
 function tuesdayPanel(T){var P=T.past,W=T.worth,n=T.tue.n,p=panel("ניסוי: האם יום שלישי חזק יותר?"),day=shortDay(T.start+"T12:00:00Z");
   if(P)p.appendChild(el("p",null,"ב-2026 המניה עשתה בימי שלישי "+fpi(P.tue.avg)+" בממוצע, ובשאר הימים "+fpi(P.rest.avg)+". ב-2027 הבוט בודק אם זה חוזר: הוא קונה בכסף מדומה בסגירה שלפני כל יום שלישי, ומוכר בסגירה של יום שלישי."));
-  var v=el("p","goal");v.appendChild(el("b",null,n?"עברו "+n+(n<T.need?" מתוך "+T.need:"")+" ימי שלישי, "+T.tue.up+" מהם בעלייה. ":"הניסוי מתחיל בסגירה של יום שני, "+day+". "));
-  v.appendChild(document.createTextNode(T.verdict==="yes"?"הרף שנקבע מראש הושג: יום שלישי היה חזק משאר הימים ב-"+T.gap+"% בממוצע.":T.verdict==="no"?"הדפוס לא חזר: יום שלישי לא היה טוב משאר הימים.":T.verdict==="open"?"יום שלישי היה חזק יותר ב-"+T.gap+"% בממוצע, מתחת לרף שנקבע מראש. זה יכול להיות מקרה.":n?"עוד מוקדם לשפוט.":"אפשר יהיה לשפוט אחרי "+T.need+" ימי שלישי, בערך שנה."));p.appendChild(v);
+  var v=el("p","goal");v.appendChild(el("b",null,n===1?"עבר יום שלישי אחד מתוך "+T.need+", והמניה "+(T.tue.avg>0?"עלתה":T.tue.avg<0?"ירדה":"לא זזה")+" בו. ":n?"עברו "+n+(n<T.need?" מתוך "+T.need:"")+" ימי שלישי, "+T.tue.up+" מהם בעלייה. ":"הניסוי מתחיל בסגירה של יום שני, "+day+". "));
+  var J=T.judged,on=J?"ההכרעה ב-"+shortDay(J.d+"T12:00:00Z")+", אחרי "+T.need+" ימי שלישי: ":"";
+  v.appendChild(document.createTextNode(T.verdict==="yes"?on+"הרף שנקבע מראש הושג. יום שלישי היה חזק משאר הימים ב-"+J.gap+"% בממוצע.":T.verdict==="no"?on+"הדפוס לא חזר. יום שלישי לא היה טוב משאר הימים.":T.verdict==="open"?on+"יום שלישי היה חזק יותר ב-"+J.gap+"% בממוצע, מתחת לרף שנקבע מראש. זה יכול להיות מקרה.":n?"עוד מוקדם לשפוט.":"אפשר יהיה לשפוט אחרי "+T.need+" ימי שלישי, בערך שנה."));p.appendChild(v);
   var tab=function(head,rows){var t=el("table","ptab"),h=el("tr");[[head,""],["2026","n"],["2027","n"]].forEach(function(x){h.appendChild(el("th",x[1]||null,x[0]))});t.appendChild(h);
     rows.forEach(function(r){var tr=el("tr"),c=el("td",null,r[0]);if(r[1])c.appendChild(el("small",null,r[1]));add(tr,c,r[2],r[3]);t.appendChild(tr)});return t};
   var sum=function(w,k,f){var c=el("td","n");c.appendChild(w&&(w!==W||n)?el("span","num "+tone(Math.round(w[f][k]-T.cash)),ils(w[f][k])):el("span","mute","–"));return c};
@@ -1151,10 +1152,10 @@ function tuesdayPanel(T){var P=T.past,W=T.worth,n=T.tue.n,p=panel("ניסוי: �
   p.appendChild(toggle("tue",S.open.tue?"להציג פחות":"האם זה היום, או מה שקרה יום קודם?"));
   var L=T.points||[];if(L.length>=2){var ser=[{name:"רק ימי שלישי",col:"var(--accent)",pts:L.map(function(x){return(x.t/T.cash-1)*100})},{name:"להחזיק כל הזמן",col:"var(--mute)",dash:"5 4",w:1.8,pts:L.map(function(x){return(x.h/T.cash-1)*100})}];
     p.appendChild(mchart(ser,{base:0,f:function(x){return x.toFixed(1)+"%"}}));p.appendChild(legend(ser));p.appendChild(el("p","note","רווח או הפסד באחוזים, לפני עמלות, נקודה לכל יום שלישי של הניסוי."))}
-  p.appendChild(el("p","note","הרף, שנקבע לפני העסקה הראשונה: יום שלישי צריך לעשות בממוצע לפחות "+T.bar+"% יותר משאר הימים. בלי שום דפוס זה קורה במקרה בערך פעם ב-20."));
+  p.appendChild(el("p","note","הרף, שנקבע לפני העסקה הראשונה: אחרי "+T.need+" ימי שלישי בודקים פעם אחת אם הם עשו בממוצע לפחות "+T.bar+"% יותר משאר הימים. בשנה תנודתית כמו 2026, בלי שום דפוס זה קורה במקרה בערך פעם ב-20."));
   p.appendChild(el("p","note","המספרים של 2026 חושבו לאחור, והרעיון נולד מהם, ולכן הם לא הוכחה. המחירים הם מחירי סגירה כולל דיבידנדים, לפני מס. אין כאן כסף אמיתי, וזה לא ייעוץ השקעות."));return p}
 function tuesdayRow(T){var b=el("button","trow"),t=el("span");b.type="button";t.appendChild(el("b",null,"ניסוי: יום שלישי בבנק הפועלים"));t.appendChild(el("br"));
-  t.appendChild(document.createTextNode(T.tue.n?T.tue.n+" ימי שלישי, "+T.tue.up+" בעלייה. "+ils(T.cash).replace(/[\u2066\u2069]/g,"")+" שווים עכשיו "+ils(T.worth.plain.tue).replace(/[\u2066\u2069]/g,"")+" לפני עמלות. ":"מתחיל בסגירה של יום שני, "+shortDay(T.start+"T12:00:00Z")+". "));
+  t.appendChild(document.createTextNode(T.tue.n?(T.tue.n===1?"יום שלישי אחד עד עכשיו. ":T.tue.n+" ימי שלישי, "+T.tue.up+" בעלייה. ")+ils(T.cash).replace(/[\u2066\u2069]/g,"")+" שווים עכשיו "+ils(T.worth.plain.tue).replace(/[\u2066\u2069]/g,"")+" לפני עמלות. ":"מתחיל בסגירה של יום שני, "+shortDay(T.start+"T12:00:00Z")+". "));
   var go=el("span",null,"לפרטים");go.style.color="var(--accent)";t.appendChild(go);b.style.padding="0";b.appendChild(t);b.onclick=function(){openStock(T.stock)};
   var w=el("div","panel");w.appendChild(b);return w}
 function tuesdayOn(id){var T=S.tuesday;return T&&T.tue&&T.worth&&T.stock===(id||T.stock)&&stock(T.stock)&&!stock(T.stock).archived?T:null}

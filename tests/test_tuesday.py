@@ -75,6 +75,18 @@ def year(tue, rest, n):
 assert year(1.0, 0.0, 47)["verdict"] == "early" and year(1.0, 0.0, 48)["verdict"] == "yes"
 assert year(0.5, 0.1, 48)["verdict"] == "open" and year(0.1, 0.1, 48)["verdict"] == "no" and year(-0.3, 0.1, 48)["gap"] == -0.4
 assert len(year(0.1, 0.1, 80)["points"]) == tuesday.NEED + 4 and year(0.1, 0.1, 80)["tue"]["n"] == 80
+# it is read once: what comes after the 48th Tuesday moves the averages and not the verdict
+first = year(1.0, 0.0, 48)
+last = datetime.fromisoformat(first["judged"]["d"]).replace(tzinfo=IL)
+d_, c_, seq = datetime(2027, 1, 4, tzinfo=IL), 100.0, [(datetime(2027, 1, 4, tzinfo=IL), 100.0)]
+while sum(x.weekday() == 1 for x, _ in seq) < 60:
+    d_ += timedelta(days=1)
+    if d_.weekday() < 5:
+        c_ *= 1 + ((1.0 if d_ <= last else -5.0) if d_.weekday() == 1 else 0.0) / 100
+        seq.append((d_, c_))
+after = tuesday.summary(tuesday.record(None, seq))
+assert after["tue"]["n"] == 60 and after["gap"] < 0 and after["verdict"] == "yes" and after["judged"] == {"d": first["judged"]["d"], "gap": 1.0}, after
+assert "judged" not in year(1.0, 0.0, 47)
 print("3 ok: the verdict")
 
 # 4. The year it is compared with: once a day, from the daily prices, and never part of the trial
@@ -99,6 +111,7 @@ assert "+2.0%" in say and "הראשון מתוך 48" in say and "10,200 ₪ לפ
 assert tuesday.evening(s, "2027-01-06", scan.pct) == "" and tuesday.evening(empty, "2027-01-05", scan.pct) == "" and tuesday.evening(None, "x", scan.pct) == ""
 won = year(1.0, 0.0, 48)
 assert tuesday.VERDICT["yes"] in tuesday.evening(won, won["points"][-1]["d"], scan.pct) and "מתוך" not in tuesday.evening(won, won["points"][-1]["d"], scan.pct)
+assert "הרף" not in tuesday.evening(after, after["points"][-1]["d"], scan.pct) and "עברו 60 ימי שלישי" in tuesday.evening(after, after["points"][-1]["d"], scan.pct)
 print("5 ok: the evening line")
 
 # 6. Through the scans: Monday's close is waited for, a restart in between, Tuesday's evening summary, and the days after
