@@ -2096,7 +2096,11 @@ For every item give three answers:
 Examples. Told "Acme's credit rating cut by S&P over controls": "S&P downgrades Acme to A" is the same; "Acme sinks 4% as rating is cut" is the same; "Moody's also cuts Acme" is another event. Told "Acme in talks for a $2 billion loan": "Acme seeks $2B" is the same; "Acme secures $2 billion loan" is another event.
 Return only JSON: {"items":[{"i":0,"same":0,"of":-1,"news":1}]}, one entry for every item."""
 JUDGE_TOLD, JUDGE_ITEMS, JUDGED_KEEP = 40, 12, 250
-LOOK_LIVE = False         # does its answer decide what rings? Not before a second sitting of the exam (exam_step)
+# Does its answer, when the words bear it out, decide what rings? Since Dec 31 2026, after the third week of the exam, marked
+# by hand before it answered. Replayed through all the rules, without it and with it: Dec 10-17: 88 alerts and 74, events told
+# 58 and 57 of 60, repeats 27 and 14. Dec 17-23: 82 and 68, 45 and 46 of 50, 27 and 13. Dec 23-28: 96 and 81, 33 and 33 of 35, 43
+# and 30; there one first report came 90 minutes late (Trump lets the chip law pass unsigned, called a repeat of its passing).
+LOOK_LIVE = True
 RECORD_DAILY = 0 if LOOK_LIVE else JUDGE_DAILY       # calls for the same look at what did not wait for the answer, for the record
 LOOK_WAIT_HOURS = 12      # how long headlines may wait for a scan that has time for a second look at them
 
