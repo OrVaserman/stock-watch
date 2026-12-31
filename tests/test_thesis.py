@@ -91,6 +91,14 @@ info = {"mostRecentQuarter": int(datetime(2026, 10, 25, tzinfo=UTC).timestamp())
 r = scan.last_report(info, now)
 assert r == {"rev": 103.1, "eps": 120.0, "net": 55.7, "cash": 60e9, "debt": 11e9, "q": "2026-10-25"}, r
 assert scan.last_report(dict(info, mostRecentQuarter=int(datetime(2026, 3, 31, tzinfo=UTC).timestamp())), now) == {}, "nine months old: not the last quarter"
+ended = lambda *d: scan.last_report(dict(info, mostRecentQuarter=int(datetime(*d, tzinfo=UTC).timestamp())), now)
+assert ended(2026, 6, 30) == {} and ended(2026, 9, 30)["q"] == "2026-09-30", "September's results are out by the end of November"
+on = lambda q, day, year_end=None: bool(scan.last_report(dict(info, mostRecentQuarter=int(datetime(*q, tzinfo=UTC).timestamp()), **({"lastFiscalYearEnd": int(datetime(*year_end, tzinfo=UTC).timestamp())} if year_end else {})),
+                                                         datetime(*day, tzinfo=UTC)))
+assert on((2026, 6, 30), (2026, 11, 28)) and not on((2026, 6, 30), (2026, 12, 10)), "two months for a quarter"
+assert on((2026, 9, 30), (2027, 3, 28)) and not on((2026, 9, 30), (2027, 4, 20)), "three for the year's end"
+assert on((2026, 10, 25), (2027, 4, 25), (2026, 1, 25)) and not on((2026, 10, 25), (2027, 5, 5), (2026, 1, 25)), "a year that ends in January"
+assert not on((2026, 1, 25), (2026, 7, 10), (2026, 1, 25)), "and its first quarter is out in two"
 assert scan.last_report({}, now) == {} and scan.last_report(dict(info, mostRecentQuarter="?"), now) == {}
 odd = scan.last_report(dict(info, revenueGrowth="Infinity", profitMargins=0.31, totalCash=9e15), now)
 assert "rev" not in odd and "net" not in odd and "cash" not in odd and odd["eps"] == 120.0, "a margin that its own sums do not bear out is not shown"

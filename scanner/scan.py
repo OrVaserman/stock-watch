@@ -426,14 +426,14 @@ def tidy_facts(f):
     return f
 
 
-FUND_V = 2                   # of the key facts kept a day: one higher and they are read again
+FUND_V = 3                   # of the key facts kept a day: one higher and they are read again
 
 
 def last_report(info, now=None):
     """The last quarter a company published, from Yahoo's facts: {"q": the day it ended, "rev", "eps": how much its sales and its
     profit grew against the same quarter a year before (Yahoo's "Quarterly Revenue / Earnings Growth (yoy)"), "net": the net
     profit of its last twelve months in percent of the sales, only where it agrees with the two sums it is made of, "cash",
-    "debt"}. What is missing, out of any reason or older than seven months is left out. Cash and debt only where the books are
+    "debt"}. What is missing, out of any reason or not the last any more is left out. Cash and debt only where the books are
     kept in the currency of the share, so that a sum is never shown in the wrong one, and not for a bank, whose deposits are
     debt. Until Dec 31 2026 an analysis knew the last results only from headlines, and of Nvidia's quarter of October the
     archive held none."""
@@ -442,7 +442,15 @@ def last_report(info, now=None):
         ended = datetime.fromtimestamp(int(info["mostRecentQuarter"]), timezone.utc).date()
     except (KeyError, TypeError, ValueError, OverflowError, OSError):
         return {}
-    if not timedelta(0) <= (now or datetime.now(timezone.utc)).date() - ended <= timedelta(days=215):
+    # the quarter after it: when its results had to be out by now (within two months, three at the end of the books' year), this
+    # one is not the last. On its first day the page had Aryt's June quarter for the last, a month after September's was out.
+    try:
+        year_end = datetime.fromtimestamp(int(info["lastFiscalYearEnd"]), timezone.utc).month
+    except (KeyError, TypeError, ValueError, OverflowError, OSError):
+        year_end = 12
+    after = ended + timedelta(days=91)
+    due = after + timedelta(days=95 if (after - timedelta(days=10)).month == year_end or (after + timedelta(days=5)).month == year_end else 65)
+    if not ended <= (now or datetime.now(timezone.utc)).date() <= due:
         return {}
     pc = lambda x: None if x is None else round(100 * x, 1)
     net, sales, profit = num_("profitMargins", -20, 1), num_("totalRevenue", 1, 1e15), num_("netIncomeToCommon", -1e15, 1e15)
