@@ -33,6 +33,7 @@ import sources
 warnings.filterwarnings("ignore", message=".*fast_info.*")
 import notify
 import outside
+import tuesday
 import webpush
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -4434,6 +4435,14 @@ def improvement_report(kpis, lessons, paper_sum, now, study=None, research_info=
     return "\n".join(out)
 
 
+def follow_tuesdays(tue, hist_by_id, now):
+    """tuesday.record with what this scan knows of the stock: its closes, without the one that is not final yet."""
+    _, closes = hist_by_id.get(tuesday.STOCK) or (None, [])
+    if closes and now < _settled_time(closes[-1][0], ".TA"):
+        closes = closes[:-1]
+    return tuesday.record(tue, closes)
+
+
 def paper_lessons(paper_sum, lessons, avoid, now):
     """Stocks where following the forecasts keeps losing money stop being traded by the simulator, and the
     reverse. Needs enough closed trades before it decides anything."""
@@ -5422,6 +5431,11 @@ def run(now=None):
             state["memory"] = mem                 # the full memory stays in the state; the site gets its test
             res_info["memory"] = {"stories": mem.get("stories"), "test": mem.get("test")}
         state["research"] = res_info
+    # the owner's own idea, that Bank Hapoalim rises on Tuesdays, followed through 2027 beside all this (tuesday.py)
+    tue = safe(follow_tuesdays, state.get("tuesday"), hist_by_id, now, default=state.get("tuesday"))
+    if (tue or {}).get("pastOn") != today_il:
+        tue = safe(lambda: tuesday.look_back(tue, ((research.load(research.BARS, {}) or {}).get("t") or {}).get(tuesday.TICKER), today_il), default=tue)
+    tue_sum = safe(tuesday.summary, tue)
     study = safe(study_step, state.get("study"), res_info, watch["stocks"], today_il, hour_il)
     if study:
         state["study"] = study
@@ -5693,6 +5707,7 @@ def run(now=None):
                 report = safe(improvement_report, kpis, lessons, paper_sum, now, state.get("study"), state.get("research"))
                 if report:
                     summary.append(report)
+                summary += [x for x in [safe(tuesday.evening, tue_sum, today_il, pct)] if x]
         if not quiet:
             parts_msg, summary = parts_msg + summary, []
     message = "\n\n".join(parts_msg + summary) or None
@@ -5783,7 +5798,7 @@ def run(now=None):
                                   "sp500": day_change(bench.get("^GSPC")), "ta125": day_change(bench.get("^TA125.TA"))}},
               "stocks": stocks_out, "updates": [{k: v for k, v in e.items() if k != "snippet"} for e in sorted(events + shown, key=lambda e: e["at"], reverse=True)], "forecasts": forecasts, "weights": weights, "model": model,
               "reactions": reactions, "lessons": trim_lessons(lessons), "adjust": ADJ,
-              "search": search_info, "paper": paper_sum, "kpi": kpis[-60:], "research": state.get("research"), "study": state.get("study"),
+              "search": search_info, "paper": paper_sum, "tuesday": tue_sum, "kpi": kpis[-60:], "research": state.get("research"), "study": state.get("study"),
               "backfill": {k: v for k, v in (state.get("backfill") or {}).items() if k != "queue"}}
     private = {"unexplained": unexplained[-60:], "learnedQueries": learned, "alerted": alerted,
                "lastDigest": state.get("lastDigest"), "seen": seen, "tgOffset": state.get("tgOffset", 0),
@@ -5797,7 +5812,7 @@ def run(now=None):
                "reddit": state.get("reddit"), "earn": state.get("earn"), "weeklySent": state.get("weeklySent"),
                "weeklyText": state.get("weeklyText"), "tgBot": state.get("tgBot"), "lastAlert": state.get("lastAlert"),
                "push": state.get("push") or [], "lastPush": state.get("lastPush"),
-               "toldStories": state.get("toldStories"), "paper": paper_state, "paperAvoid": avoid, "fx": fx,
+               "toldStories": state.get("toldStories"), "paper": paper_state, "paperAvoid": avoid, "tuesday": tue, "fx": fx,
                "bars": seen_bars, "divs": {k: v for k, v in known_divs.items() if k in stocks_by_id},
                "divLog": {k: v for k, v in div_log.items() if v and k in stocks_by_id}, "judgeV": state.get("judgeV"), "memV": state.get("memV"), "alertV": 2,
                "waiting": state.get("waiting") or [],

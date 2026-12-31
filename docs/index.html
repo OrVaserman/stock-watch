@@ -839,6 +839,7 @@ function renderDetailInner(){var box=clear($("detail")),s=stock(S.sel);
       past.forEach(function(x){var rw=el("div","fh"),dd=dirOf(x.dir),o=x.outcome==="correct"?["pill up","פגעה"]:x.outcome==="wrong"?["pill down","החטיאה"]:["pill","ממתינה"];
         add(rw,el("span","num mute",fmtTime(x.at)),el("span",null,DIR[dd]+(isNum(x.horizonDays)?(x.horizonDays===1?" · ליום מסחר":" · ל-"+x.horizonDays+" ימי מסחר"):"")),el("span",o[0],o[1]));fp.appendChild(rw)})}
     main.appendChild(fp)}
+  if(tuesdayOn(s.id))main.appendChild(tuesdayPanel(S.tuesday));
 
   var M=s.memory;
   if(M&&isNum(M.n)){var mp=panel("ידיעות דומות מהעבר"),MT=((S.research||{}).memory||{}).test||{};
@@ -1131,7 +1132,33 @@ function renderKpi(){var K=S.kpi||[],kp=clear($("kpiPanel")),last=K[K.length-1];
   if(isNum(last.trust)){var tr=el("p","goal");tr.appendChild(el("b",null,"ביטחון בתחזית לפי חדשות: "+last.trust+"%. "));tr.appendChild(document.createTextNode("זה מה שהרקורד תומך בו כרגע. החדשות יקבעו את התחזית הרשמית רק אחרי 30 תחזיות שנבדקו, ורק אם גם בקצה הנמוך של הטווח הן פוגעות יותר מההרגל של המניה. עד אז ההרגל קובע, והחדשות נבדקות ברקע."+(last.trdN?" מה שאפשר היה לתפוס בפועל, מהמחיר הראשון אחרי התחזית עד הסגירה: "+fpi(last.trdAvg)+" בממוצע ב-"+last.trdN+" תחזיות.":"")));kp.appendChild(tr)}
   var bits=[];if(isNum(last.calGap))bits.push("ביטחון ממוצע "+last.confAvg+"% מול פגיעה של "+last.dirHit+"% בתחזיות כיוון");if(isNum(last.lag))bits.push("חדשות נמצאות בתוך "+last.lag+" שעות (חציון)");
   if(bits.length)kp.appendChild(el("p","note",bits.join(". ")+". הסיכום היומי נשלח בטלגרם ב-22:00."))}
-function renderPaper(){var P=S.paper,root=clear($("paperRoot"));
+/* the owner's own idea, followed with pretend money: is Tuesday Bank Hapoalim's better day? */
+function tuesdayPanel(T){var P=T.past,W=T.worth,n=T.tue.n,p=panel("ניסוי: האם יום שלישי חזק יותר?"),day=shortDay(T.start+"T12:00:00Z");
+  if(P)p.appendChild(el("p",null,"ב-2026 המניה עשתה בימי שלישי "+fpi(P.tue.avg)+" בממוצע, ובשאר הימים "+fpi(P.rest.avg)+". ב-2027 הבוט בודק אם זה חוזר: הוא קונה בכסף מדומה בסגירה שלפני כל יום שלישי, ומוכר בסגירה של יום שלישי."));
+  var v=el("p","goal");v.appendChild(el("b",null,n?"עברו "+n+(n<T.need?" מתוך "+T.need:"")+" ימי שלישי, "+T.tue.up+" מהם בעלייה. ":"הניסוי מתחיל בסגירה של יום שני, "+day+". "));
+  v.appendChild(document.createTextNode(T.verdict==="yes"?"הרף שנקבע מראש הושג: יום שלישי היה חזק משאר הימים ב-"+T.gap+"% בממוצע.":T.verdict==="no"?"הדפוס לא חזר: יום שלישי לא היה טוב משאר הימים.":T.verdict==="open"?"יום שלישי היה חזק יותר ב-"+T.gap+"% בממוצע, מתחת לרף שנקבע מראש. זה יכול להיות מקרה.":n?"עוד מוקדם לשפוט.":"אפשר יהיה לשפוט אחרי "+T.need+" ימי שלישי, בערך שנה."));p.appendChild(v);
+  var tab=function(head,rows){var t=el("table","ptab"),h=el("tr");[[head,""],["2026","n"],["2027","n"]].forEach(function(x){h.appendChild(el("th",x[1]||null,x[0]))});t.appendChild(h);
+    rows.forEach(function(r){var tr=el("tr"),c=el("td",null,r[0]);if(r[1])c.appendChild(el("small",null,r[1]));add(tr,c,r[2],r[3]);t.appendChild(tr)});return t};
+  var sum=function(w,k,f){var c=el("td","n");c.appendChild(w&&(w!==W||n)?el("span","num "+tone(Math.round(w[f][k]-T.cash)),ils(w[f][k])):el("span","mute","–"));return c};
+  var avg=function(R,k){var c=el("td","n"),x=R&&R[k];if(x&&x.n){add(c,el("span","num "+tone(x.avg),fpi(x.avg)),el("span","mute",x.up+" מ-"+x.n+" עלו"))}else c.appendChild(el("span","mute","–"));return c};
+  var pw=P&&P.worth;
+  p.appendChild(tab("שינוי ממוצע ביום",[["יום שלישי","",avg(P,"tue"),avg(T,"tue")],["שאר הימים","",avg(P,"rest"),avg(T,"rest")]]));
+  p.appendChild(tab("מה קרה ל-"+ils(T.cash).replace(/[\u2066\u2069]/g,"")+" מדומים",[["רק ימי שלישי","לפני עמלות",sum(pw,"tue","plain"),sum(W,"tue","plain")],["רק ימי שלישי","אצל ברוקר זול",sum(pw,"tue","cheap"),sum(W,"tue","cheap")],
+    ["רק ימי שלישי","בעמלות המחירון של הבנק",sum(pw,"tue","bank"),sum(W,"tue","bank")],["להחזיק כל הזמן","לפני עמלות",sum(pw,"hold","plain"),sum(W,"hold","plain")]]));
+  if(S.open.tue){p.appendChild(el("p","sub","ב-2026 כל היתרון הגיע מימי שלישי שבאו אחרי יום של ירידה. לכן נבדק גם אם זה יום שלישי עצמו, או פשוט תיקון אחרי ירידה:"));
+    p.appendChild(tab("שינוי ממוצע ביום",[["יום שלישי אחרי ירידה","",avg(P,"tueFall"),avg(T,"tueFall")],["יום שלישי אחרי עלייה","",avg(P,"tueRise"),avg(T,"tueRise")],
+      ["יום אחר אחרי ירידה","",avg(P,"restFall"),avg(T,"restFall")],["יום אחר אחרי עלייה","",avg(P,"restRise"),avg(T,"restRise")]]))}
+  p.appendChild(toggle("tue",S.open.tue?"להציג פחות":"האם זה היום, או מה שקרה יום קודם?"));
+  var L=T.points||[];if(L.length>=2){var ser=[{name:"רק ימי שלישי",col:"var(--accent)",pts:L.map(function(x){return(x.t/T.cash-1)*100})},{name:"להחזיק כל הזמן",col:"var(--mute)",dash:"5 4",w:1.8,pts:L.map(function(x){return(x.h/T.cash-1)*100})}];
+    p.appendChild(mchart(ser,{base:0,f:function(x){return x.toFixed(1)+"%"}}));p.appendChild(legend(ser));p.appendChild(el("p","note","רווח או הפסד באחוזים, לפני עמלות, נקודה לכל יום שלישי של הניסוי."))}
+  p.appendChild(el("p","note","הרף, שנקבע לפני העסקה הראשונה: יום שלישי צריך לעשות בממוצע לפחות "+T.bar+"% יותר משאר הימים. בלי שום דפוס זה קורה במקרה בערך פעם ב-20."));
+  p.appendChild(el("p","note","המספרים של 2026 חושבו לאחור, והרעיון נולד מהם, ולכן הם לא הוכחה. המחירים הם מחירי סגירה כולל דיבידנדים, לפני מס. אין כאן כסף אמיתי, וזה לא ייעוץ השקעות."));return p}
+function tuesdayRow(T){var b=el("button","trow"),t=el("span");b.type="button";t.appendChild(el("b",null,"ניסוי: יום שלישי בבנק הפועלים"));t.appendChild(el("br"));
+  t.appendChild(document.createTextNode(T.tue.n?T.tue.n+" ימי שלישי, "+T.tue.up+" בעלייה. "+ils(T.cash).replace(/[\u2066\u2069]/g,"")+" שווים עכשיו "+ils(T.worth.plain.tue).replace(/[\u2066\u2069]/g,"")+" לפני עמלות. ":"מתחיל בסגירה של יום שני, "+shortDay(T.start+"T12:00:00Z")+". "));
+  var go=el("span",null,"לפרטים");go.style.color="var(--accent)";t.appendChild(go);b.style.padding="0";b.appendChild(t);b.onclick=function(){openStock(T.stock)};
+  var w=el("div","panel");w.appendChild(b);return w}
+function tuesdayOn(id){var T=S.tuesday;return T&&T.tue&&T.worth&&T.stock===(id||T.stock)&&stock(T.stock)&&!stock(T.stock).archived?T:null}
+function renderPaper(){var P=S.paper,root=clear($("paperRoot"));if(tuesdayOn())root.appendChild(tuesdayRow(S.tuesday));
   if(!P||!P.strategies||!P.strategies[P.primary||"follow"]||!isNum(P.strategies[P.primary||"follow"].cash)){var e0=el("div","panel");e0.appendChild(el("p",null,"החשבון ייפתח בסריקה הבאה."));root.appendChild(e0);return}
   var keys=["follow","confident","every","longshort","hold"].filter(function(k){return P.strategies[k]}),sel=S.pacct&&P.strategies[S.pacct]?S.pacct:P.primary,A=P.strategies[sel],H=P.strategies.hold;
   var ch=el("div","chips");keys.forEach(function(k){var b=el("button","chip",P.strategies[k].name+(k===P.primary?" (ראשי)":""));b.type="button";b.setAttribute("aria-pressed",String(k===sel));b.onclick=function(){S.pacct=k;S.pled=false;renderPaper()};ch.appendChild(b)});root.appendChild(ch);
@@ -1350,7 +1377,7 @@ function staticLoad(first){
     if(!first&&nl&&ol&&nl<ol){return}        /* an older copy from a slower source: keep what is shown */
     var objs=function(x){return Array.isArray(x)?x.filter(function(o){return o&&typeof o==="object"&&!Array.isArray(o)}):[]},obj=function(x){return x&&typeof x==="object"&&!Array.isArray(x)?x:null};
     S.mode="static";S.stocks=objs(d.stocks).filter(function(o){return typeof o.id==="string"});S.updates=objs(d.updates).sort(byAt);S.forecasts=objs(d.forecasts).sort(byAt);
-    S.lessons=objs(d.lessons).sort(byAt);S.weights=obj(d.weights);S.model=obj(d.model);S.method=obj(d.method);S.meta=obj(d.meta);S.reactions=obj(d.reactions);S.search=obj(d.search);S.paper=obj(d.paper);S.study=obj(d.study);S.research=obj(d.research);S.backfill=obj(d.backfill);S.kpi=objs(d.kpi);S.requests=[];if(LN.items.length){mergeLive()}loadedNow();renderAll();if(S.view==="manage")renderConn();liveStart();
+    S.lessons=objs(d.lessons).sort(byAt);S.weights=obj(d.weights);S.model=obj(d.model);S.method=obj(d.method);S.meta=obj(d.meta);S.reactions=obj(d.reactions);S.search=obj(d.search);S.paper=obj(d.paper);S.tuesday=obj(d.tuesday);S.study=obj(d.study);S.research=obj(d.research);S.backfill=obj(d.backfill);S.kpi=objs(d.kpi);S.requests=[];if(LN.items.length){mergeLive()}loadedNow();renderAll();if(S.view==="manage")renderConn();liveStart();
     if(first)setInterval(function(){staticLoad(false)},30000)
   }).catch(function(){if(first){clearTimeout(timer);setStatus("bad","לא ניתן לטעון נתונים כרגע.");var b=clear($("stockList"));b.appendChild(el("div","empty","הנתונים לא זמינים. אם זו האפליקציה שב-Claude, צריך להיות מחוברים לחשבון."))}})}
 function dbLoad(db){S.mode="db";S.db=db;var bad=function(){clearTimeout(timer);setStatus("bad","החיבור לנתונים נותק. אפשר לפתוח את העמוד מחדש.")};
