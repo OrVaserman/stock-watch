@@ -4497,7 +4497,7 @@ def handle_commands(watch, state):
             pairs = amend.which(state.get("toldLog"), state.get("updates") or [], said[2], sid, at) if sid or said[2] else []
             if len(pairs) == 1:
                 state["marks"] = amend.mark(pairs, said[0], state.get("marks"), iso(at))
-                if said[0] != "he":
+                if said[0] == "wrong":              # the true report of it may still come, and is to ring
                     state["toldStories"] = [x for x in state.get("toldStories") or [] if x != pairs[0][1].get("story")]
             back = amend.answer(pairs, said[0], state.get("marks"), at, names)
             if back:
@@ -5207,7 +5207,7 @@ def run(now=None):
     today_il = now.astimezone(IL).date().isoformat()
     hour_il = now.astimezone(IL).hour
     BUDGET["used"] = (state.get("modelCalls") or {}).get(today_il, 0)
-    TAUGHT["he"] = amend.taught(state.get("marks"))
+    TAUGHT["he"] = amend.taught(state.get("marks"), now)
     CALLS.clear()
     MENDED.clear()
     if (state.get("calls") or {}).get("day") == today_il:
@@ -6073,15 +6073,14 @@ def run(now=None):
                                    reason_from(why, st["id"], names))
         heavy[block] = 5
         alerts.append(block)
-    # alerts of the last day that are known by now to have been old stories: said once, and no longer counted as told
+    # alerts of the last day that are known by now to have been old stories: said once
     back = safe(amend.take_back, told_log, events + shown, iso(now)) or []
     if amend.recent(back, now):
         block = amend.message(amend.recent(back, now), dict({s["id"]: s["name"] for s in watch["stocks"]}, macro="מאקרו"), esc, old_day)
         heavy[block] = 4
         alerts.append(block)
     # one alert per story: when several outlets report the same thing, the best report speaks for all of them
-    withdrawn = {e.get("story") for _, e in back}
-    told = [x for x in state.get("toldStories") or [] if x not in withdrawn]
+    told = list(state.get("toldStories") or [])
     late_why = {e["id"]: (e, mv) for e, mv in found_why if not mv.get("exDiv")}
     by_story = {}
     for e in new_events:

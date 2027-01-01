@@ -1,9 +1,10 @@
 """What the bot takes back, and what the owner tells it about its alerts.
 
 An alert that went out may turn out to be an old story: a rule finds it a scan later, when more of the same outlet's articles
-have come in, or a new rule does. Until Jan 2 2027 the headline was then marked on the page and nothing more: the owner was
-not told, and the false alert stayed for three days on the list of what he has heard, where it could silence a true one.
-Now it leaves that list, and he gets one message that says which alerts were old.
+have come in, or a new rule does. Until Jan 2 2027 the headline was then marked on the page and nothing more, and the owner was
+not told. Now he gets one message that says which alerts were old. They stay on the list of what he has heard: an old story is
+old whoever tells it, and its next teller must not ring either. Only an alert he calls wrong leaves that list, for then the
+true report may still come.
 
 And he sees mistakes that no rule does. A reply to an alert with the word "ישן" (old) or "שגוי" (wrong) takes its headline
 out of the forecast and the analyses; an outlet whose headlines he has twice called old rings only when another one tells the
@@ -17,7 +18,8 @@ BACK_HOURS = 30            # an alert older than this is not worth a message of 
 REPLY_HOURS = 24 * 7       # how far back an alert may be marked by its stock's name alone
 MARK_DAYS, MARKS = 90, 2   # so many old stories of an outlet in so many days, and it needs a second voice
 TRUSTED = 0.9              # but not one of the big ones: what was wrong there is how the bot read it
-TAUGHT = 6                 # so many of the wordings he sent back are shown to the reader
+TAUGHT = 6                 # so many of the wordings he sent back are shown to the reader, each with the new one,
+TAUGHT_HOURS = 12          # once he has had it for so long and has not sent that back too: of 37 such second tries 21 were better and 8 worse
 KEEP = 200
 WORDS = {"ישן": "old", "ישנה": "old", "old": "old", "שגוי": "wrong", "שגויה": "wrong", "טעות": "wrong", "wrong": "wrong",
          "תרגום": "he", "translation": "he"}
@@ -28,12 +30,13 @@ _flat = lambda t: re.sub(r"[\s\u200e\u200f\u2066-\u2069]+", " ", str(t or "")).s
 
 
 def standing(told):
-    """The alerts that still count as told: all but the ones taken back."""
-    return [t for t in told or [] if not t.get("x")]
+    """The alerts that count as told: all but the ones he called wrong."""
+    return [t for t in told or [] if not t.get("gone")]
 
 
 def take_back(told, events, now_iso):
-    """The alerts whose headline is marked old by now and that were not taken back yet: [(log entry, event)]. Marks the entries."""
+    """The alerts whose headline is marked old by now and of which that was not said yet: [(log entry, event)]. Marks the
+    entries ("x": when it was said)."""
     past = {(e["stockId"], (e.get("title") or "")[:140]): e for e in events if e.get("past")}
     out = []
     for t in told or []:
@@ -85,14 +88,29 @@ def which(told, events, reply, sid, now):
     return rows[-1:] if sid else []
 
 
+def restore(e):
+    """A headline he called wrong is right after all: back to what it was (scan.mark_old_news kept that)."""
+    was = e.pop("was", None) or {}
+    for k in ("wrong", "past"):
+        e.pop(k, None)
+    for k, v in was.items():
+        e.pop(k, None) if v is None else e.update({k: v})
+
+
 def mark(pairs, verdict, marks, now_iso):
-    """Mark their headlines, and write the marks down. Returns the marks to keep. One whose Hebrew alone is wrong stays told."""
+    """Mark their headlines, and write the marks down. Returns the marks to keep. One whose Hebrew alone is wrong is true news: it
+    stays told, and an earlier "wrong" on it is taken back."""
     for t, e in pairs:
         if verdict == "he":
             e["redo"] = True
+            if e.get("wrong"):
+                restore(e)
+                t.pop("x", None), t.pop("gone", None)
         else:
             t["x"] = now_iso
             e["undated" if verdict == "old" else "wrong"] = True
+            if verdict == "wrong":
+                t["gone"] = 1
         marks = [m for m in marks or [] if m["id"] != e["id"]] + [{"at": now_iso, "id": e["id"], "s": t["s"], "v": verdict, "source": e.get("source", ""), "title": e["title"][:140]}]
     return (marks or [])[-KEEP:]
 
@@ -111,9 +129,9 @@ def rewritten(marks, e, was):
             m.update(was=was, he=e["titleHe"])
 
 
-def taught(marks):
+def taught(marks, now):
     """What the reader of the headlines is told of the wordings he sent back, or ""."""
-    rows = [m for m in marks or [] if m.get("v") == "he" and m.get("he")][-TAUGHT:]
+    rows = [m for m in marks or [] if m.get("v") == "he" and m.get("he") and now - _at(m["at"]) >= timedelta(hours=TAUGHT_HOURS)][-TAUGHT:]
     return ("\nThe reader sent back these Hebrew headlines as wrong or unclear. Do not repeat such mistakes:\n"
             + "\n".join(f"- {m['title']} | sent back: {m['was']} | right: {m['he']}" for m in rows)) if rows else ""
 

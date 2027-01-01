@@ -20,7 +20,7 @@ log = [told("amd", "AMD spikes after CFO claims", 12), told("nvda", "Nvidia warn
 evs = [event("amd", "AMD spikes after CFO claims", past="2026-09-08"), event("nvda", "Nvidia warns", past="?"), event("ant", "Anthropic signs")]
 back = amend.take_back(log, evs, ago(0))
 assert [t["s"] for t, _ in back] == ["amd", "nvda"] and [t["s"] for t, _ in amend.recent(back, NOW)] == ["amd"] and amend.take_back(log, evs, ago(0)) == []
-assert [t["s"] for t in amend.standing(log)] == ["ant"], "what was taken back no longer counts as told"
+assert len(amend.standing(log)) == 3, "an old story is old whoever tells it: it still counts as told"
 text = amend.message(back, {"amd": "AMD", "nvda": "NVIDIA"}, scan.esc, scan.old_day)
 assert "2 התראות שנשלחו היו ידיעות ישנות" in text and "(מ-8.9 או קודם)" in text and "כתבה ישנה שקיבלה תאריך חדש" in text and text.count("•") == 2, text
 assert "התראה שנשלחה הייתה ידיעה ישנה" in amend.message(back[:1], {}, scan.esc, scan.old_day)
@@ -51,9 +51,19 @@ assert "סומנה כשגויה" in said and "הכותרת המקורית: AMD s
 # the Hebrew alone: it stays told and stays in the forecast, and the reader learns from it
 he_row = (told("amd", "AMD sued", 4), event("amd", "AMD sued"))
 taught = amend.mark([he_row], "he", [], ago(0))
-assert he_row[1]["redo"] and "x" not in he_row[0] and "wrong" not in he_row[1] and amend.answer([he_row], "he", taught, NOW, {}) == "" and amend.taught(taught) == "" == amend.taught(None)
+later = NOW + timedelta(hours=13)
+assert he_row[1]["redo"] and "x" not in he_row[0] and "wrong" not in he_row[1] and amend.answer([he_row], "he", taught, NOW, {}) == "" and amend.taught(taught, later) == "" == amend.taught(None, NOW)
 amend.rewritten(taught, dict(he_row[1], titleHe="תביעה נגד AMD"), "AMD תבעה")
-assert "AMD sued | sent back: AMD תבעה | right: תביעה נגד AMD" in amend.taught(taught) and amend.taught(taught * 9).count("sent back:") == amend.TAUGHT
+assert amend.taught(taught, NOW) == "", "he may still send this one back too"
+assert "AMD sued | sent back: AMD תבעה | right: תביעה נגד AMD" in amend.taught(taught, later) and amend.taught(taught * 9, later).count("sent back:") == amend.TAUGHT
+assert amend.taught(amend.mark([he_row], "he", taught, ago(-10)), later) == "", "sent back again: nothing to learn from it"
+# first "wrong", then "only the Hebrew": the news is back where it was
+sid_ = event("amd", "AMD sued", weight=4, kind="fact", important=True, rule="legal")
+pair = (told("amd", "AMD sued", 4), sid_)
+amend.mark([pair], "wrong", [], ago(0))
+assert scan.mark_old_news([sid_], {}, {}) == 1 and sid_["weight"] == 2 and not amend.standing([pair[0]])
+amend.mark([pair], "he", [], ago(0))
+assert (sid_["weight"], sid_["kind"], sid_["important"], sid_["redo"]) == (4, "fact", True, True) and not {"wrong", "past", "was", "noAlert"} & set(sid_) and amend.standing([pair[0]]) and "x" not in pair[0], sid_
 assert "סומן כבר פעמיים" in amend.answer(one, "old", marks, NOW, {}) and "כמה התראות: AMD, NVIDIA" in amend.answer([(log[1], evs[1]), (log[2], evs[2])], "old", marks, NOW, {"amd": "AMD", "nvda": "NVIDIA"})
 assert "ישן AMD" in amend.answer([], "old", [], NOW, {})
 rows = [dict(evs[1], weight=4, kind="fact", important=True, rule="legal"), dict(evs[2], undated=True, weight=4, kind="fact", important=True, rule="legal")]
@@ -107,15 +117,17 @@ inbox.append((7, "ישן" + amend.REPLY + text))
 res, text = go()
 e = next(u for u in res["updates"] if "Lumora" in u["title"])
 assert "סומנה כישנה" in answers[0] and e["past"] == "?" and e["weight"] == 2 and not text, (answers, e, text)
-assert private()["marks"][0]["source"] == "Some Blog" and private()["toldLog"][-1]["x"] and not private()["toldStories"]
-# the same news from another outlet is free to ring again: the false alert no longer silences it
-assert "Lumora" in go("Nvidia awarded $4 billion contract for Lumora photonic racks by Poland", "Market Wire")[1]
+assert private()["marks"][0]["source"] == "Some Blog" and private()["toldLog"][-1]["x"] and private()["toldStories"]
+# an old story is old whoever tells it: the next outlet does not ring either
+assert "Lumora" not in go("Nvidia awarded $4 billion contract for Lumora photonic racks by Poland", "Market Wire")[1]
 # one marked as wrong leaves the forecast, and says nothing of the outlet
 res, text = go("NVIDIA sued for $7 billion by European publishers over training data")
 assert "publishers" in text
 inbox.append((8, "שגוי NVIDIA"))
 res, text = go()
 assert "סומנה כשגויה" in answers[0] and "פעמיים" not in answers[0] and next(u for u in res["updates"] if "publishers" in u["title"])["past"] == "!"
+# the true report of it may still come, and rings
+assert "publishers" in go("European publishers sue NVIDIA for $7 billion over AI training data, lawsuit says", "Market Wire")[1]
 # only the Hebrew is bad: the model writes it again, now or when it answers, and the reader of the headlines is told
 res, text = go("NVIDIA misses estimates and cuts guidance by $5 billion on Ordovia delay")
 assert "Ordovia" in text
@@ -128,6 +140,9 @@ res, text = go()
 e = next(u for u in res["updates"] if "Ordovia" in u["title"])
 assert e["titleHe"] == "אנבידיה הורידה את התחזית ב-5 מיליארד דולר" and "redo" not in e and "heBy" not in e and not e.get("past") and not text, e
 assert answers[0].startswith("ניסחתי מחדש: אנבידיה הורידה") and "במקור: NVIDIA misses estimates" in answers[0] and len([a for a in asked if a[0] == scan.REDO_SYSTEM]) == 1, answers
+assert not any("sent back:" in a[0] for a in asked)
+t_ = go.__defaults__[2]
+t_[0] += timedelta(hours=22)          # the next morning
 res, text = go("NVIDIA recalls Ferrani chips after fire in Oslo")
 assert any("sent back: עברית: " in a[0] and "right: אנבידיה הורידה" in a[0] for a in asked if a[0].startswith(scan.CLASSIFY_SYSTEM)), [a[0][-200:] for a in asked]
 scan.ask_model = lambda *a, **k: None
