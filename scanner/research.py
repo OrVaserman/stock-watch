@@ -12,6 +12,7 @@ broker or changes a forecast by itself.
 """
 import bisect
 import json
+import math
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -61,8 +62,37 @@ def load(path, default):
         return default
 
 
+def plain(o):
+    """What json does not know how to write, as something it does: numpy's values as Python's own, a set as a list, anything else
+    as its text."""
+    if hasattr(o, "tolist"):
+        return o.tolist()
+    return sorted(o, key=str) if isinstance(o, (set, frozenset)) else str(o)
+
+
+def finite(o):
+    """The same object with null in place of every number that is not one (NaN, infinity)."""
+    if isinstance(o, dict):
+        return {k: finite(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [finite(v) for v in o]
+    o = o.tolist() if hasattr(o, "tolist") else o
+    return finite(o) if isinstance(o, list) else None if isinstance(o, float) and not math.isfinite(o) else o
+
+
+def to_json(obj, **how):
+    """The text of a file. One value of an odd type must not keep a scan from saving what it did: unsaved, every scan after it
+    would read the same headlines and send the same messages again (found on Jan 2 2027 in the nightly study, a yes or no of
+    numpy's, hours before it would have happened). And the page cannot read NaN, which Python writes without a word."""
+    how = {"ensure_ascii": False, "separators": (",", ":"), **how}
+    try:
+        return json.dumps(obj, default=plain, allow_nan=False, **how)
+    except ValueError:
+        return json.dumps(finite(obj), default=plain, **how)
+
+
 def save(path, obj):
-    Path(path).write_text(json.dumps(obj, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    Path(path).write_text(to_json(obj), encoding="utf-8")
 
 
 def universe(stocks):

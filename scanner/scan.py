@@ -5817,7 +5817,7 @@ def run(now=None):
     may_ring = {e["id"] for e in new_events if e.get("important") and not (stocks_by_id.get(e["stockId"]) or {}).get("muted")}
     read_over = safe(proof_theses, state, analysis, now)
     if (MEND_LIVE and safe(mend, events, analysis, may_ring, state, now)) or fresh_thesis or read_over:
-        ANALYSIS.write_text(json.dumps(analysis, ensure_ascii=False, indent=1), encoding="utf-8")
+        ANALYSIS.write_text(research.to_json(analysis, indent=1, separators=(",", ": ")), encoding="utf-8")
     for out in stocks_out:
         if out["id"] in analysis:
             out["thesis"] = analysis[out["id"]]
@@ -6209,8 +6209,8 @@ def run(now=None):
     elif flag.exists():
         flag.unlink()
     DATA.parent.mkdir(parents=True, exist_ok=True)
-    DATA.write_text(json.dumps(public, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
-    STATE.write_text(json.dumps(private, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    DATA.write_text(research.to_json(public), encoding="utf-8")
+    STATE.write_text(research.to_json(private), encoding="utf-8")
     result = dict(public, **private)
     # alerts: built by this scan, whether sent or held; held: waiting for the end of the quiet hours; night: released
     print(f"stocks={len(stocks_out)} new_events={len(new_events)} alerts={built} held={len(held)} night={len(night)} "

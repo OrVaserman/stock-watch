@@ -585,9 +585,11 @@ OUT_BINS = (0.20, 0.35, 0.60)           # sizes of the expected move, each with 
 OUT_BIN_MIN = 40                        # graded calls a size needs before its record is quoted
 # A stock listed a few weeks ago (Anthropic, on Nov 19 2026) was left out: it has no long record to grade. But the rule needs of
 # a stock only its usual day, and on the six old ones it was as good when only their last 22 to 29 sessions were known (Jan 2
-# 2027: right on 66 to 67 of 100 before the open, against 67). So a young one follows it from OUT_YOUNG sessions on, until its
-# own calls, once there are OUT_YOUNG_JUDGE of them, fall behind its habit. XTEND's did at once: 46 against 54 of 24.
-OUT_YOUNG, OUT_YOUNG_JUDGE = 20, 12
+# 2027: right on 66 to 67 of 100 before the open, against 67). So a young one follows it from OUT_YOUNG sessions on, as long as
+# its own calls, once there are OUT_YOUNG_JUDGE days of them, are no worse than its habit. The morning of New York is judged as
+# one, all its hours together: hour by hour the same few days would let a stock in at one hour and out at the next (XTEND on
+# Jan 2: 15 against 14 by eight o'clock, 11 against 13 by nine, 61 against 67 of 130 in all: out). The night is judged alone.
+OUT_YOUNG, OUT_YOUNG_JUDGE = 20, 5
 
 
 def _last(prices):
@@ -729,12 +731,14 @@ def outside_study(bars, hours, seed=17):
                   "on": bool(dlo > 0 and pct(ok[late]) > pct(hok[late]) and pct(ok[w]) > pct(hok[w]) and np.mean(seen) >= OUT_SEEN),
                   "fit": {"beta": [round(float(v), 4) for v in beta], "q": [round(float(v), 4) for v in res]}}
         out[m]["young"] = young_calls(book, hours, fut, m, out[m])
+    judge_young(out)
     return out
 
 
 def young_calls(book, hours, fut, m, rec):
     """The rule of one moment on the days of the watched stocks that are too young to be in the study: {ticker: {"n": calls it
-    would have made, "hit", "habit", "on"}}. The fit is the old stocks' own; only the usual day is read from the young one."""
+    would have made, "ok" of them right, "hok" right for its habit}}, and in percent. The fit is the old stocks' own; only the
+    usual day is read from the young one. judge_young says from it whether the stock follows the rule."""
     out = {}
     for t, x in (hours.get("s") or {}).items():
         b = book.get(t) or {}
@@ -751,10 +755,21 @@ def young_calls(book, hours, fut, m, rec):
             if got:
                 ok.append(judged(np.array([("up", "down", "flat").index(got["call"])]), r[i:i + 1])[0])
                 hok.append(judged(np.array([habit_one(r[1:i][-HABIT_DAYS:])]), r[i:i + 1])[0])
-        n = len(ok)
-        out[t] = {"n": n, "hit": round(100 * float(np.mean(ok)), 1) if n else None, "habit": round(100 * float(np.mean(hok)), 1) if n else None,
-                  "on": n < OUT_YOUNG_JUDGE or sum(ok) > sum(hok)}
+        n, a, h = len(ok), int(sum(ok)), int(sum(hok))
+        out[t] = {"n": n, "ok": a, "hok": h, "hit": round(100 * a / n, 1) if n else None, "habit": round(100 * h / n, 1) if n else None}
     return out
+
+
+def judge_young(study):
+    """Sets "on" in every moment's record of every young stock: one answer for the whole morning of New York, and one for the
+    night. Off when the rule was right on fewer of the stock's own days than its habit."""
+    for group in (("night",), tuple(m for m in OUT_MOMENTS if m != "night")):
+        rows = [study[m].get("young") or {} for m in group if m in study]
+        for t in {t for r in rows for t in r}:
+            mine = [r[t] for r in rows if t in r]
+            on = bool(max(x["n"] for x in mine) < OUT_YOUNG_JUDGE or sum(x["ok"] for x in mine) >= sum(x["hok"] for x in mine))
+            for x in mine:
+                x["on"] = on
 
 
 # ---- official filings: what prices did in the session that reacted to each kind -------------------------

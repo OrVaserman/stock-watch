@@ -19,7 +19,23 @@ def bars(n=60):
             "l": [1.0] * n, "c": [1.0] * n, "v": [5] * n}
 
 
+def files():
+    """Whatever a scan puts in them, the files are written, and the page can read them."""
+    import json
+    import numpy as np
+    odd = {"yes": np.bool_(True), "n": np.int64(7), "x": np.float32(1.5), "no": float("nan"), "far": np.float64("inf"), "row": np.array([1.0, np.nan]),
+           "set": {"b", "a"}, "day": datetime(2027, 1, 2).date(), "deep": [{"t": (1, float("-inf"))}], "he": "מניה"}
+    research.save(tmp / "odd.json", odd)
+    text = (tmp / "odd.json").read_text(encoding="utf-8")
+    strict = json.loads(text, parse_constant=lambda c: (_ for _ in ()).throw(AssertionError(c)))      # a browser refuses NaN and Infinity
+    assert strict == {"yes": True, "n": 7, "x": 1.5, "no": None, "far": None, "row": [1.0, None], "set": ["a", "b"], "day": "2027-01-02", "deep": [{"t": [1, None]}], "he": "מניה"}, strict
+    plain = {"a": [1, 2.5, None, True, "ש"], "b": {"c": {}}}
+    assert research.to_json(plain) == json.dumps(plain, ensure_ascii=False, separators=(",", ":")) and "מניה" in text
+    print("files: whatever is in them, they are saved")
+
+
 def main():
+    files()
     uni = research.universe(STOCKS)
     names = [t for t, _ in uni]
     assert names[:2] == ["AMD", "POLI.TA"] and "^GSPC" in names and "LMT" in names and len(names) == len(set(names))

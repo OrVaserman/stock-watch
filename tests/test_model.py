@@ -70,6 +70,7 @@ def main():
     # a real, learnable effect is found, graded as better than habit out of sample, and promoted
     bars2, _ = make(signal=0.5, seed=5)
     m = model.train(bars2, sectors, "2026-12-12")
+    json.dumps(m)
     g = [g for g in m["grades"] if g["variant"] == "morning"][0]
     beta = dict(zip(m["fits"]["us:morning"]["features"], m["fits"]["us:morning"]["beta"]))
     assert beta["sector"] > 0.3 and g["devEdge"] >= model.PROMOTE_EDGE and g["devLow"] > 0 and g["holdEdge"] > 0 and g["promote"], (beta, g)
@@ -108,6 +109,7 @@ def test_rates():
     book = {f"T{i}": {"d": days, "c": [float(x) for x in 100 * np.cumprod(1 + rng.normal(0, v, 900) / 100)], "role": "watch" if i < 5 else "peer"}
             for i, v in enumerate(vols)}
     got = model.rate_study({"t": book})
+    json.dumps(got)
     assert got["1"]["n"] == 10 * (900 - 61) and got["5"]["n"] == 10 * (900 - 65), got
     for b, hit in got["1"]["flat"].items():       # a steady stock stays within 1.5% about as often as its rate says
         assert abs(hit - (int(b) + 2.5)) < 9, (b, hit)
@@ -171,6 +173,7 @@ def test_filings():
     assert model.reacting_session(ords, days[jan].isoformat() + "T21:05:00Z") == jan + 1
     assert model.reacting_session(ords, days[jan].isoformat() + "T20:05:00Z") == jan, "15:05 in New York: the same session"
     f = model.filing_study(bars, sec)
+    json.dumps(f)
     e, o = f["kinds"]["earnings"], f["ordinary"]
     assert e["n"] == 3 * 43 and e["stocks"] == 3 and e["flat"] == 0.0 and e["medianAbs"] == 7.0 and 40 < e["up"] < 60, e
     assert o["flat"] > 80 and "management" not in f["kinds"], "too few cases of a kind are not reported"
@@ -216,6 +219,7 @@ def test_dual():
     n = len(h["d"])
     assert model.dual_gaps(h, cut(a, n - 1), fx)[-1] is None and model.dual_now(h, cut(a, n - 1), fx, None, 100.0) is None
     st = model.dual_study(bars)["ESLT.TA"]
+    json.dumps(st)
     assert st["on"] and st["gain"] > 8 and st["devLow"] > 0 and st["usedHit"] > st["usedHabit"] + 10, {k: v for k, v in st.items() if k != "fit"}
     assert st["toOpen"] > 0.7 and abs(st["afterOpen"]) < 0.2 * st["toOpen"], ("in this world all of it is gone at the opening price", st["toOpen"], st["afterOpen"])
     assert abs(st["said"] - st["usedHit"]) < 6, ("the stated chance is the measured one", st["said"], st["usedHit"])
@@ -294,10 +298,17 @@ def test_outside():
     wrong = {d: [v[0], [None, None, None, round(v[0] * 2 - v[1][3], 4)], v[2]] for d, v in hours_["s"][old_]["x"].items() if d in last}       # its evenings point the other way
     bars_["t"]["BAD"], hours_["s"]["BAD"] = cut(old_), {"x": wrong}
     bars_["t"]["TINY"], hours_["s"]["TINY"] = {k: (v[-15:] if isinstance(v, list) else v) for k, v in cut(old_).items()}, hours_["s"]["NEW"]
-    with_young = model.outside_study(bars_, hours_)["night"]
+    whole = model.outside_study(bars_, hours_)
+    json.dumps(whole)                                # the state is saved with it: a yes or no of numpy's would keep it from being saved
+    with_young = whole["night"]
     y = with_young["young"]
     assert set(y) == {"NEW", "BAD"} and y["NEW"]["on"] and y["NEW"]["n"] >= 5, y
     assert y["BAD"]["hit"] < y["NEW"]["hit"] and (not y["BAD"]["on"] or y["BAD"]["n"] < model.OUT_YOUNG_JUDGE), y
+    row = lambda n, ok, hok: {"n": n, "ok": ok, "hok": hok}
+    st_ = {"night": {"young": {"A": row(6, 3, 6), "B": row(4, 0, 4)}}, "7": {"young": {"A": row(12, 9, 8), "X": row(28, 15, 14)}}, "8": {"young": {"A": row(12, 10, 8), "X": row(24, 11, 13)}}, "9": {}}
+    model.judge_young(st_)
+    assert [st_[m]["young"]["X"]["on"] for m in "78"] == [False, False], "one answer for the whole morning"
+    assert [st_[m]["young"]["A"]["on"] for m in ("night", "7", "8")] == [False, True, True] and st_["night"]["young"]["B"]["on"] is True, st_
     assert with_young["fit"] == st["fit"] and with_young["of"] == st["of"], "they are graded, and teach the rule nothing"
     off = model.outside_study(*evenings(False)).get("night") or {"on": False}
     assert not off["on"], {k: v for k, v in off.items() if k != "fit"}
