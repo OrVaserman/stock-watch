@@ -1895,6 +1895,11 @@ NEW_FIGURES_RE = re.compile(r"\b(?:cuts?|cutting|lowers?|lowered|slash\w*|trims?
 IPO_SELF_RE = re.compile(r"\b(?:prices?|priced|pricing|sets?|announces?|upsizes?|files?|filed|launch(?:es)?)\b[^.;|]{0,40}\bIPO\b|"
                          r"\bdebut(?:s|ed)?\b|\bpre-IPO\b|\bIPO (?:filing|prospectus|registration)\b|\bS-1\b|\bprospectus\b|\bfiles? to go public\b|תשקיף", re.I)
 IPO_LATER_RE = re.compile(r"lock-?up|unlock|secondary|follow-on|nasdaq[- ]100|futures|חסומ|מדד", re.I)
+# An article written before the company was listed, by its own words: "Anthropic Hits $16.8B Revenue Ahead Of Planned Holiday Listing"
+# rang on Jan 1 2027, six weeks after the listing. Not "before" and "pre-IPO": what the SEC asked before it came out on Dec 30.
+AHEAD_IPO_RE = re.compile(r"\bahead of (?:[\w$.'’-]+ ){0,4}?(IPOs?|listing|debut|public offering)\b", re.I)
+EYES_IPO_RE = re.compile(r"\b(?:prepar(?:es|ing) for|eyes|eyeing|nears|readies|seeks|weighs|considers|plans(?: for)?|set for) (?:(?!since|after|as)[\w$.'’-]+ ){0,3}?IPO\b", re.I)
+STILL_PRIVATE_RE = re.compile(r"\b(?:openai|spacex|xai|databricks|stripe|cerebras|mistral|perplexity|revolut|deepseek|bytedance)\b", re.I)
 RES_V = 2                 # of filing_dates: a study made by an older one is made again
 FIGURES = ("10-Q", "10-K", "20-F", "6-K")            # with an 8-K on results (item 2.02), the filings that publish figures
 
@@ -1927,6 +1932,17 @@ def results_hours(sec):
     return out
 
 
+def before_listing(title, names):
+    """Does the headline speak of this company's listing as still to come? One that names a company that is private yet may
+    mean that one's, unless it speaks of "IPOs", of both."""
+    got = AHEAD_IPO_RE.search(title or "")
+    if got:
+        return not IPO_LATER_RE.search(title) and (got.group(1).lower() == "ipos" or not STILL_PRIVATE_RE.search(title))
+    got = EYES_IPO_RE.search(title or "")
+    return bool(got) and not STILL_PRIVATE_RE.search(title) and not IPO_LATER_RE.search(title) and any(
+        0 <= title.lower().find(w.lower()) < got.start() for w in names if w)
+
+
 def told_long_ago(e, dates, filed, results_on=None, names=()):
     """Is this headline about results, a listing or a change of chief that the company's own filings date to long before it? Returns that
     day, or "". From Christmas Eve to Dec 26 four of eighteen alerts were such: "Palantir Q2 2026: Revenue $1.935B" on
@@ -1945,6 +1961,8 @@ def told_long_ago(e, dates, filed, results_on=None, names=()):
     if e.get("first"):
         return e["first"][:10]
     at, title = parse_iso(e["at"]), e.get("title") or ""
+    if dates.get("listed") and at - parse_iso(dates["listed"]) > timedelta(days=RESULTS_FRESH) and before_listing(title, names):
+        return dates["listed"][:10]
     if (e["stockId"] == "macro" or e.get("source", "").startswith("SEC") or e.get("kind") in ("opinion", "plan")
             or e.get("classifiedBy") != "model" or e.get("subject") != 2 or any(abs(at - x) <= timedelta(days=RESULTS_FRESH) for x in filed)):
         return ""
@@ -2156,7 +2174,9 @@ def mark_old_news(events, stocks_by_id, dates, filed=None, results_on=None):
     for e in events:
         sid = e["stockId"]
         d = dates.get((stocks_by_id.get(sid) or {}).get("ticker"))
-        if not e.get("first") and not e.get("undated") and not e.get("wrong") and (not d or (e.get("rule") not in ("earnings", "ipo", "management") and not e.get("past"))):
+        if not e.get("first") and not e.get("undated") and not e.get("wrong") and (
+                not d or (e.get("rule") not in ("earnings", "ipo", "management") and not e.get("past")
+                          and not (d.get("listed") and before_listing(e.get("title"), own_words(stocks_by_id.get(sid)))))):
             continue
         d = d or {}
         was = e.get("was") or {}

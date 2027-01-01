@@ -1481,6 +1481,19 @@ news = [story_of("pltr", "Palantir raises guidance", at="2026-11-04T10:00:00Z"),
         story_of("poli", "Bank Hapoalim posts results"), story_of("macro", "Inflation report", rule="earnings")]
 assert scan.mark_old_news(news, by_t, dates) == 0 and all(e["important"] for e in news), [e["title"] for e in news if e.get("past")]
 assert scan.mark_old_news([dict(before_old[0])], by_t, {}) == 0, "without the dates nothing is called old"
+# an article that speaks of the listing as still to come was written before it, whatever kind of news it was read as
+to_come = ["Anthropic Hits $16.8B Revenue Ahead Of Planned Holiday Listing: Report", "Robinhood Battles Rival Brokers To Secure Retail Allocations Ahead Of Anthropic IPO",
+           "Anthropic and OpenAI sketch plans to share their wealth ahead of IPOs", "Anthropic Eyes IPO Price Above $80 Per Share On Strong Demand: Report",
+           "Anthropic Prepares for Landmark IPO: A Test of AI\u2019s Financial Viability"]
+aged = [story_of("ant", x, rule=r, kind=k, at="2027-01-01T07:33:00Z") for x in to_come for r, k in (("other", "plan"), ("deal", "fact"))]
+assert scan.mark_old_news(aged, by_t, dates) == 10 and {e["past"] for e in aged} == {"2026-11-19"}, [e["title"] for e in aged if not e.get("past")]
+after = ["DeepSeek Plans a $250 Billion Shanghai IPO. It\u2019s No Reason for Anthropic Stock Investors to Panic.", "Here\u2019s How Anthropic Holders Are Getting OpenAI Exposure Ahead Of Its 2027 IPO",
+         "Anthropic Eyes Worst Drop Since IPO, Snaps Six-Day Win Streak", "SEC Asked Extensive Questions Around Anthropic\u2019s Compute Deals Before IPO",
+         "SEC pressed Anthropic on $900B compute bill in all six pre-IPO letters", "Analysts set Anthropic price targets of $140 to $185 after IPO quiet period ends",
+         "OpenAI Eyes Early 2027 IPO After Anthropic's Successful Debut", "Anthropic shares fall ahead of IPO lock-up expiry"]
+later = [story_of("ant", x, rule="deal", at="2027-01-01T07:33:00Z") for x in after]
+assert scan.mark_old_news(later, by_t, dates) == 0, [e["title"] for e in later if e.get("past")]
+assert scan.mark_old_news([story_of("ant", to_come[0], rule="deal", at="2026-11-18T07:00:00Z")], by_t, dates) == 0 == scan.mark_old_news([story_of("nvda", "Nvidia backs Crusoe ahead of IPO", rule="deal")], by_t, dates)
 # a title that says the shares went the other way is no reason for a move
 up8 = {"at": "2026-12-23T15:05:00Z", "changePct": 8.1, "id": "x"}
 slip = story_of("ant", "Anthropic Shares Slip Below IPO Price, Raising Questions", at="2026-12-23T03:57:44Z", rule="ipo", dir=0, kind=None)
