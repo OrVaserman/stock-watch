@@ -1542,6 +1542,26 @@ assert scan.mark_old_news([two], by_t, dates) == 1 and two["past"] == "2026-12-2
 said = "\n".join(scan.old_lines([two, one, again_("krmn", "Karman opens a plant", "product")], [{"id": "krmn", "name": "Karman"}]))
 assert "ידיעות ישנות שחזרו לכותרות" in said and "Karman" in said and "(מ-21.12 או קודם)" in said and said.count("•") == 1, said
 assert scan.old_lines([one], []) == [], "one that came back is no old story"
+# a chief who is back in office cannot come back again, unless he left in between
+home = [story_of("nvda", t, rule="management", id=f"b{i}", at=at, source=src, dir=1) for i, (at, t, src) in enumerate([
+    ("2026-11-24T08:00:00Z", "Huang returns as Nvidia CEO after Trump intervention in abrupt board reversal", "Reuters"),
+    ("2026-12-20T08:00:00Z", "Jensen Huang Returns as CEO 11 Days After Resigning — Assurance Proved Decisive", "BigGo Finance")])]
+# three reports of December, each half a day old when found, of what was undone in November
+ghosts = [story_of("nvda", t, rule="management", id=f"g{i}", at="2026-12-25T10:00:00Z", foundAt="2026-12-27T00:30:00Z", source=src, dir=-1, weight=5) for i, (t, src) in enumerate([
+    ("Nvidia CEO Jensen Huang Resigns Amid Allegations", "DD News"), ("Jensen Huang resigns in blow to AI boom he helped foster", "Asahi")])]
+came = lambda title="Nvidia Reinstates Jensen Huang as CEO 11 Days After Sudden Leadership Exit", at="2027-01-01T09:00:00Z", **k: again_("nvda", title, "management", at, **k)
+back_ = came()
+scan.mark_retold([back_], lambda: home + ghosts, by_t, d_n)
+assert back_.get("first") == "2026-11-24T08:00:00Z", "reports of December that he resigned, told long ago themselves, do not count"
+assert retold_day(came(), home) == "2026-11-24" and retold_day(came("Jensen Huang returns as Nvidia CEO"), home) == "2026-11-24"
+assert retold_day(came("אנבידיה מחזירה את ג'נסן הואנג לתפקיד המנכ\"ל"), home) == "2026-11-24"
+left = [story_of("nvda", "Nvidia CEO Jensen Huang resigns", rule="management", id=f"r{i}", at="2026-12-29T10:00:00Z", foundAt="2026-12-29T10:05:00Z", source=src, dir=-1, weight=5) for i, src in enumerate(("Reuters", "CNBC"))]
+for e, rows, why in ((came(), home[:1], "one outlet is not enough"), (came(at="2026-11-25T09:00:00Z"), home[:1] * 2, "a day after it happened"), (came(), home + left, "he left again three days before"),
+                     (came("Jensen Huang Returns to Post One Month Later: NVIDIA Faces Rising GPU Order Cancellations"), home, "the news is in the other half"),
+                     (came("Nvidia's board tells US Congress it had to reinstate Jensen Huang as CEO"), home, "the news is the letter"),
+                     (again_("nvda", "Nvidia returns as most valuable company", "other", "2027-01-01T09:00:00Z"), home, "not about a chief")):
+    assert not retold_day(e, rows), (why, e["title"])
+assert retold_day(came(), home + left[:1]) == "2026-11-24", "one voice alone says that he left"
 opened = []
 scan.mark_retold([story_of("nvda", "Nvidia wins a contract", rule="contract")], lambda: opened.append(1), by_t, dates)
 assert opened == [], "the archive is opened only for a figure or a change of guidance"

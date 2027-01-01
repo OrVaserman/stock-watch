@@ -232,6 +232,22 @@ def archive_events(archive, events):
     return added
 
 
+def mark_old(archive, old):
+    """Mark the rows that the live list no longer holds and that tell, under a new date, what is long known: old(row) gives its
+    day, or "". The live list marks such a story only from the day the rule for it exists, and forgets within twelve days: on
+    Jan 1 2027 three reports of December that Nvidia's chief resigned, back in office for a month by then, stood here as the
+    weightiest facts there are. Returns how many."""
+    n = 0
+    for row in archive.get("events") or []:
+        if row.get("past") or row.get("weight", 1) < 3 or row.get("rule") not in ("earnings", "ipo", "management"):
+            continue
+        day = old(row)
+        if day:
+            row.update(past=day, kind="recap", weight=2)
+            n += 1
+    return n
+
+
 def sec_rows(recent):
     """The filings worth keeping from EDGAR's list: [[acceptance time, form, items]], oldest first."""
     out = []
@@ -470,8 +486,8 @@ def event_memory(events, book, ticker_of, seed=5):
     return out
 
 
-def step(stocks, events, ciks, now, fetch_bars=fetch_daily, fetch_recent=None, il_date=None, fetch_hourly=None):
-    """One scan's share of the collecting. Returns a short status for the site and the log."""
+def step(stocks, events, ciks, now, fetch_bars=fetch_daily, fetch_recent=None, il_date=None, fetch_hourly=None, old=None):
+    """One scan's share of the collecting. Returns a short status for the site and the log. old: see mark_old."""
     today = il_date or now.date().isoformat()
     bars = load(BARS, {"v": 1, "t": {}})
     archive = load(ARCHIVE, {"v": 1, "events": []})
@@ -480,7 +496,7 @@ def step(stocks, events, ciks, now, fetch_bars=fetch_daily, fetch_recent=None, i
     hours = load(HOURS, {}) if fetch_hourly else {}
     if fetch_hourly and not n_bars and refresh_hours(hours, tickers, today, now.astimezone(MARKET_CLOSE["ta"][0]).hour, fetch_hourly):
         save(HOURS, hours)                    # after the daily bars, so that one scan never carries both
-    n_ev = archive_events(archive, [e for e in events if e.get("classifiedBy")])
+    n_ev = archive_events(archive, [e for e in events if e.get("classifiedBy")]) + (mark_old(archive, old) if old else 0)
     n_sec = refresh_sec(archive, ciks or {}, today, fetch_recent) if fetch_recent else 0
     archive.pop("_ids", None)
     if n_bars or not BARS.exists():

@@ -85,6 +85,13 @@ marked = dict(first, past="2026-12-09", weight=2, kind="recap")
 assert research.archive_events(arch, [marked]) == 1 and arch["events"][0]["weight"] == 2 and arch["events"][0]["past"] == "2026-12-09"
 assert research.archive_events(arch, [marked]) == 0, "said once"
 assert research.archive_events(arch, [first]) == 1 and arch["events"][0]["weight"] == 5 and "past" not in arch["events"][0] and arch["events"][0]["kind"] == "fact"
+# what the live list has forgotten is marked in the archive itself, once
+long_gone = [{"id": "x", "stockId": "nvda", "rule": "management", "weight": 5, "kind": "fact", "title": "Huang resigns"}, {"id": "y", "stockId": "nvda", "rule": "deal", "weight": 5, "kind": "fact"},
+             {"id": "z", "stockId": "nvda", "rule": "management", "weight": 2, "kind": "fact"}]
+seen_ = []
+assert research.mark_old({"events": long_gone}, lambda e: seen_.append(e["id"]) or "2026-11-12") == 1 and seen_ == ["x"]
+assert (long_gone[0]["past"], long_gone[0]["weight"], long_gone[0]["kind"]) == ("2026-11-12", 2, "recap") and long_gone[1]["weight"] == 5
+assert research.mark_old({"events": long_gone}, lambda e: "2026-11-12") == 0 and research.mark_old({"events": [dict(long_gone[1], rule="ipo")]}, lambda e: "") == 0
 print("4 ok: the archive knows an old story")
 # ---- 5. the last published quarter, from Yahoo's facts
 info = {"mostRecentQuarter": int(datetime(2026, 10, 25, tzinfo=UTC).timestamp()), "revenueGrowth": 1.031, "earningsQuarterlyGrowth": 1.2,
