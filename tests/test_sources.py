@@ -144,6 +144,24 @@ assert sum("twz.com" in u for u in asked) == scan.FEED_TRIES and st_["twz"] == {
 _, _, book_, st_ = scan.extra_sources(STOCKS, set(), NOW + timedelta(hours=8), book_, "2026-12-12", 5, lambda url, **kw: R(content=rss([])))
 assert st_["twz"]["s"] == "ok" and "twz" not in book_["rest"], "it answers again"
 
+# a feed whose answer drips holds its own thread, and not the scan: the others are read, and it counts as two refusals
+import threading, time
+hold, limit, scan.FEED_SECONDS = threading.Event(), scan.FEED_SECONDS, 0.4
+def dripping(url, **kw):
+    if "maariv" in url:
+        hold.wait(20)
+    return R(content=rss([("Kratos wins a big order", "", NOW - timedelta(minutes=5), "")] if "cnbc" in url else []))
+t0 = time.monotonic()
+got_, _, slow_, st_ = scan.extra_sources(STOCKS, set(), NOW, {"started": {"cnbc": "2026-12-01"}}, "2026-12-11", 23, dripping)
+assert time.monotonic() - t0 < 5 and st_["maariv"]["why"] == "slow" and slow_["rest"]["maariv"] == {"n": 2} and [e["via"] for e in got_] == ["cnbc"] and st_["ynet"]["s"] == "ok", st_
+_, _, slow_, st_ = scan.extra_sources(STOCKS, set(), NOW, slow_, "2026-12-11", 23, dripping)
+assert slow_["rest"]["maariv"]["until"] > scan.iso(NOW + timedelta(hours=5)), "twice in a row: it is left alone for six hours"
+hold.set()
+scan.FEED_SECONDS = limit
+# a page in place of a feed is no empty feed
+_, _, _, st_ = scan.extra_sources(STOCKS, set(), NOW, None, "2026-12-11", 23, lambda url, **kw: R(content=b"<html><body>Are you human?</body></html>" if "ynet" in url else rss([])))
+assert st_["ynet"] == {"s": "error", "why": "not a feed"} and st_["maariv"] == {"s": "ok", "items": 0, "new": 0}, st_
+
 # the press: a stock named in the headline; a trade paper may name it in its opening; general news by its own rules; a namesake is left out
 press = {"cnbc": rss([("Kratos shares jump as drone orders grow", "", NOW - timedelta(minutes=5), ""), ("Fed raises rates by a quarter point", "", NOW - timedelta(minutes=5), ""),
                       ("A day at the market", "Kratos is mentioned here only", NOW - timedelta(minutes=5), "")]),

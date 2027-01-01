@@ -13,6 +13,8 @@ Every function takes the HTTP getter as an argument, so the tests can feed it ca
 """
 import html
 import re
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 
 # A search finds an article when the search engine has indexed it and ranks it high enough. Of the headlines of Dec 11 to Jan 1,
@@ -95,8 +97,10 @@ def tickers_in(text):
 def parse_feed(content):
     """Items of an RSS or Atom feed, newest as given: {title, summary, raw, url, at, tickers}."""
     import feedparser
-    out = []
-    for e in feedparser.parse(content).entries[:120]:
+    out, got = [], feedparser.parse(content)
+    if not got.entries and not got.get("version"):       # a page that says "not here" or "are you human" with a 200
+        raise SourceError("not a feed")
+    for e in got.entries[:120]:
         pp = e.get("published_parsed") or e.get("updated_parsed")
         raw = e.get("summary") or ""
         if e.get("content"):
@@ -192,6 +196,27 @@ def halts(get):
             out.append({"ticker": ticker, "at": at, "why": (e.get("ndaq_reasoncode") or "").strip().upper(),
                         "back": moment((e.get("ndaq_resumptiondate") or "").strip(), (e.get("ndaq_resumptiontradetime") or "").strip())})
     return sorted(out, key=lambda h: h["at"], reverse=True)
+
+
+def side_by_side(jobs, seconds):
+    """Run the jobs at once, each in a thread of its own: {key: (result, None or its error, seconds)}. One that has not ended by
+    then is left out and left alone: it may hold its thread, and not the scan. The time limit of a request does not see to that,
+    for it counts only the silence between two pieces of an answer: on Jan 2 2027 a site that refused the scanner let its answer
+    drip and held one scan for fourteen minutes."""
+    out, start = {}, time.monotonic()
+
+    def work(key, job):
+        try:
+            got = (job(), None)
+        except Exception as exc:
+            got = (None, exc)
+        out[key] = (*got, round(time.monotonic() - start, 1))
+    threads = [threading.Thread(target=work, args=kv, daemon=True) for kv in jobs.items()]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(max(0.0, start + seconds - time.monotonic()))
+    return dict(out)
 
 
 def call(get, url, **kw):

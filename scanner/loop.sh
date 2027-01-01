@@ -5,7 +5,9 @@
 # chain continues; the hourly schedule in scan.yml restarts it if a run ever dies.
 set -u
 LOOP_MINUTES=${LOOP_MINUTES:-330}
-SCAN_CMD=${SCAN_CMD:-"python -u scanner/scan.py"}
+# a scan takes one to four minutes. One that hangs on a site's answer is ended after twelve, before it has sent or saved
+# anything, and the next round starts anew
+SCAN_CMD=${SCAN_CMD:-"timeout -k 20 720 python -u scanner/scan.py"}
 PUBLISH_CMD=${PUBLISH_CMD:-"sh scanner/pages.sh publish"}
 DISPATCH_CMD=${DISPATCH_CMD:-"gh api -X POST repos/${GITHUB_REPOSITORY:-x/y}/actions/workflows/scan.yml/dispatches -f ref=main"}
 

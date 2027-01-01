@@ -14,7 +14,6 @@ import random
 import re
 import time
 import warnings
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote_plus
@@ -2773,6 +2772,8 @@ SOURCE_CAP = 10              # new items one extra source may add in one scan; t
 SOURCE_FIRST_HOURS = 3       # a source read for the first time brings only what is this fresh, not days of backlog
 SOURCE_NAMES = dict({f["id"]: f["name"] for f in sources.FEEDS}, finnhub="Finnhub", x="X")
 FEED_TRIES, FEED_REST = 4, 6          # after so many refusals in a row a feed is asked again only every so many hours
+SLOW_SCAN = 240                       # seconds: a scan that took longer is written down, with the sources that were slow in it
+FEED_SECONDS = 30                     # and all of them together have so long to answer; one that does not counts as two refusals
 
 
 def cap_text(sid):
@@ -2835,38 +2836,40 @@ def extra_sources(stocks, known, now, book, today, hour, get=None, macro=None):
         return out_ + ([macro] if macro and feed.get("macro") and match_rule(it["title"], MACRO_RULES) else [])
     rest = book.setdefault("rest", {})                # feeds that refuse: {"n": times in a row, "until": when to ask again}
     awake = [f for f in sources.FEEDS if (rest.get(f["id"]) or {}).get("until", "") <= iso(now)]
-    with ThreadPoolExecutor(6) as pool:               # side by side: one that hangs must not hold up the scan
-        answers = {f["id"]: pool.submit(sources.fetch_feed, f, get) for f in awake}
+    key = secret("FINNHUB_API_KEY")
+
+    def finnhub():
+        return [(s, it) for s in stocks if s["id"] in us
+                for it in sources.finnhub_news(us[s["id"]], key, (now - timedelta(days=2)).date().isoformat(), now.date().isoformat(), get)
+                if fresh(it) and sources.mentions(it["title"] + " " + it["summary"][:200], terms[s["id"]])]
+    code = lambda exc: str(exc) if isinstance(exc, sources.SourceError) else type(exc).__name__
+    answers = sources.side_by_side({**{f["id"]: lambda f=f: sources.fetch_feed(f, get) for f in awake}, **({"finnhub": finnhub} if key else {})}, FEED_SECONDS)
     for feed in sources.FEEDS:
         fid, tired = feed["id"], rest.get(feed["id"]) or {}
-        if fid not in answers:
+        if feed not in awake:
             status[fid] = dict((book.get("status") or {}).get(fid) or {"s": "error"}, rest=True)
             continue
+        found, bad, took = answers.get(fid) or (None, sources.SourceError("slow"), FEED_SECONDS)
         try:
-            items = [it for it in answers[fid].result() if fresh(it)]
+            if bad:
+                raise bad
+            items = [it for it in found if fresh(it)]
             pairs = [(s, dict(it, source=feed["source"])) for it in items for s in about(feed, it)]
             status[fid] = {"s": "ok", "items": len(items), "new": take(fid, pairs, feed.get("quality"))}
             rest.pop(fid, None)
         except Exception as exc:                      # a feed that moved or refuses us is reported, not fatal
-            status[fid] = {"s": "error", "why": str(exc) if isinstance(exc, sources.SourceError) else type(exc).__name__}
-            k = tired.get("n", 0) + 1
+            status[fid] = {"s": "error", "why": code(exc)}
+            k = tired.get("n", 0) + (1 if fid in answers else 2)
             rest[fid] = dict({"n": k}, **({"until": iso(now + timedelta(hours=FEED_REST))} if k >= FEED_TRIES else {}))
-    key = secret("FINNHUB_API_KEY")
+        if took >= 5:
+            status[fid]["sec"] = took
     if not key:
         status["finnhub"] = {"s": "no-key"}
     else:
-        try:
-            pairs = []
-            for s in stocks:
-                if s["id"] in us:
-                    pairs += [(s, it) for it in sources.finnhub_news(us[s["id"]], key, (now - timedelta(days=2)).date().isoformat(),
-                                                                     now.date().isoformat(), get)
-                              if fresh(it) and sources.mentions(it["title"] + " " + it["summary"][:200], terms[s["id"]])]
-            status["finnhub"] = {"s": "ok", "items": len(pairs), "new": take("finnhub", pairs)}
-        except sources.SourceError as exc:
-            status["finnhub"] = {"s": "error", "why": str(exc)}
-        except Exception as exc:
-            status["finnhub"] = {"s": "error", "why": type(exc).__name__}
+        pairs, bad, took = answers.get("finnhub") or (None, sources.SourceError("slow"), FEED_SECONDS)
+        status["finnhub"] = {"s": "error", "why": code(bad)} if bad else {"s": "ok", "items": len(pairs), "new": take("finnhub", pairs)}
+        if took >= 5:
+            status["finnhub"]["sec"] = took
     token = secret("X_BEARER_TOKEN")
     xb = book.setdefault("x", {})
     if not token:
@@ -2896,7 +2899,11 @@ def extra_sources(stocks, known, now, book, today, hour, get=None, macro=None):
 
 
 def fetch_halts():
-    return sources.halts(lambda url, headers=None, **kw: requests.get(url, headers=dict(UA, **(headers or {})), timeout=15, **kw))
+    get = lambda url, headers=None, **kw: requests.get(url, headers=dict(UA, **(headers or {})), timeout=15, **kw)
+    rows, bad, _ = sources.side_by_side({"halts": lambda: sources.halts(get)}, 20).get("halts") or (None, sources.SourceError("slow"), 20)
+    if bad:
+        raise bad
+    return rows
 
 
 HALT_FRESH = timedelta(hours=2)       # a halt first seen later than this is no alert
@@ -6163,7 +6170,10 @@ def run(now=None):
     top_sources = dict(sorted((REACT.get("bySource") or {}).items(), key=lambda kv: -kv[1]["n"])[:15])
     reactions = {k: REACT.get(k) or {} for k in ("byType", "byType3", "byTypeC", "byStock", "byReader")}
     reactions["bySource"] = top_sources
-    public = {"meta": {"lastRun": iso(now), "newEvents": len(new_events), "alertSent": sent,
+    took = round(time.monotonic() - CLOCK["start"])
+    if took >= SLOW_SCAN:
+        state["slowScans"] = ((state.get("slowScans") or []) + [{"at": iso(now), "sec": took, "on": {k: v["sec"] for k, v in ((sources_state or {}).get("more") or {}).items() if (v or {}).get("sec")}}])[-30:]
+    public = {"meta": {"lastRun": iso(now), "took": took, "newEvents": len(new_events), "alertSent": sent,
                        "telegram": telegram_state(), "newsPaused": NEWS["paused"], "sources": sources_state,
                        "newYork": {s["ticker"]: {"got": (dual.get(s["ticker"]) or {}).get("got"),
                                                  "day": ((dual.get(s["ticker"]) or {}).get("away") or {}).get("d", [None])[-1]}
@@ -6200,7 +6210,7 @@ def run(now=None):
                "outside": {k: v for k, v in outs.items() if k in stocks_by_id},
                "outsideLog": {k: v for k, v in out_log.items() if k in stocks_by_id},
                "kpi": kpis, "research": state.get("research"), "study": state.get("study"), "dual": dual,
-               "backfill": state.get("backfill"), "more": state.get("more")}
+               "backfill": state.get("backfill"), "more": state.get("more"), "slowScans": state.get("slowScans") or []}
     # a refused key can only be fixed in GitHub's secrets, which a running job does not see: ask the loop
     # to hand over to a fresh run soon, so a corrected key takes effect within about 20 minutes
     flag = Path(os.environ.get("RESTART_FLAG", "/tmp/stock-watch-restart"))
