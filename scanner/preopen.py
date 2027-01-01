@@ -40,9 +40,9 @@ def enough(calls):
 
 def record(state, day, calls, now_iso):
     """Take the calls in: {stock id: {"dir", "conf", "basis", "pc" (percent since the close, before the open), "am" (the
-    direction called in the morning, or None)}}."""
+    direction called in the morning, or None), and "lo", "hi": the range of the close as it looks now (ranges.py)}}."""
     rows = list((state or {}).get("rows") or [])
-    rows += [{"d": day, "s": sid, "at": now_iso, **{k: c.get(k) for k in ("dir", "conf", "basis", "pc", "am")}} for sid, c in calls.items()]
+    rows += [{"d": day, "s": sid, "at": now_iso, **{k: c.get(k) for k in ("dir", "conf", "basis", "pc", "am")}, **{k: c[k] for k in ("lo", "hi") if k in c}} for sid, c in calls.items()]
     return dict(state or {}, day=day, rows=rows[-KEEP:])
 
 
@@ -61,6 +61,8 @@ def grade(state, sid, closes, first, settled):
             continue
         r["c"] = round((closes[i][1] / closes[i - 1][1] - 1) * 100, 2)
         r["ok"] = right(r["dir"], r["c"])
+        if "lo" in r:
+            r["in"] = bool(r["lo"] <= r["c"] <= r["hi"])
         if r.get("am"):
             r["amOk"] = right(r["am"], r["c"])
         if first.get(r["d"]):
@@ -71,13 +73,14 @@ def grade(state, sid, closes, first, settled):
 
 def score(rows):
     """How the graded calls did: {"n", "ok"}, the morning's on the same sessions {"amN", "amOk", "both": ok of the late ones
-    there}, and of the calls with a direction how many had the way from the first price to the close on their side."""
+    there}, of the calls with a direction how many had the way from the first price to the close on their side, and of the ranges
+    how many held the close {"inN", "in"}."""
     done = [r for r in rows if "ok" in r]
     pair = [r for r in done if "amOk" in r]
     way = [r for r in done if r["dir"] != "flat" and r.get("left")]
     return {"n": len(done), "ok": sum(r["ok"] for r in done), "amN": len(pair), "amOk": sum(r["amOk"] for r in pair), "both": sum(r["ok"] for r in pair),
             "wayN": len(way), "way": sum((r["left"] > 0) == (r["dir"] == "up") for r in way),
-            "changed": sum(r["dir"] != r["am"] for r in pair)}
+            "changed": sum(r["dir"] != r["am"] for r in pair), "inN": sum("in" in r for r in done), "in": sum(bool(r.get("in")) for r in done)}
 
 
 def worth(study):
@@ -102,6 +105,7 @@ def message(calls, names, now, study, rows, pct):
         c = calls[sid]
         out.append(f"{ICON[c['dir']]} <b>{names.get(sid, sid)}</b> · {WORD[c['dir']]} ({c['conf']}%)"
                    + (f" · לפני הפתיחה {pct(c['pc'])}" if c.get("pc") is not None else "")
+                   + (f" · סגירה צפויה בין ${c['pLo']:,.2f} ל-${c['pHi']:,.2f}" if c.get("pLo") else "")
                    + (f" · בבוקר: {WORD[c['am']]}" if c.get("am") and c["am"] != c["dir"] else ""))
     quiet = [s for s in order if s not in spoke]        # the early trading says nothing of these: the stock's habit, in one line
     if quiet:
@@ -126,7 +130,8 @@ def morning(state):
     state["said"] = day
     s, d = score([r for r in rows if r["d"] == day]), date.fromisoformat(day)
     return (f"🔔 התחזית שלפני הפתיחה בניו יורק ({d.day}.{d.month}): {s['ok']} מתוך {s['n']} נכונות"
-            + (f", ותחזית הבוקר של אותו יום: {s['amOk']} מתוך {s['amN']}" if s["amN"] else ""))
+            + (f", ותחזית הבוקר של אותו יום: {s['amOk']} מתוך {s['amN']}" if s["amN"] else "")
+            + (f". בתוך הטווח שנמסר אז: {s['in']} מתוך {s['inN']} סגירות" if s["inN"] else ""))
 
 
 def summary(state, study):

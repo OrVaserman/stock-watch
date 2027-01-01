@@ -5895,6 +5895,8 @@ def run(now=None):
                 moved = mine_r.get("p") and future.get("after") == mine_r.get("after") and now - parse_iso(future["t"]) < timedelta(hours=3)
                 reach = safe(reach_now, st["ticker"], hist_by_id[st["id"]][1], now, state.get("study"), told_r, mine_r.get("pc") if moved else None,
                              future.get("pc") if moved else None, (ny or {}).get("gap"))
+            if reach and st["id"] in open_calls and reach["d"] == open_day:       # with the prices of this minute, before the morning's takes its place below
+                open_calls[st["id"]].update({k: reach[k] for k in ("lo", "hi", "pLo", "pHi")})
             # on a holiday in New York nothing is recorded: the call of the day after is about the same session, and
             # one session would be graded twice
             weekday = now.astimezone(IL).weekday() < 5 and not ("." not in (st.get("ticker") or ".") and outside.closed_today(now))

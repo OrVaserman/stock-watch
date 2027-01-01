@@ -22,7 +22,7 @@ call = lambda d="up", pc=2.0, am="flat", conf=66, **k: dict({"dir": d, "conf": c
 assert preopen.enough({"a": call(), "b": call(), "c": call()}) and not preopen.enough({"a": call(), "b": call(), "c": call(pc=None), "d": call(pc=None)})
 
 # 2. Judged from the close before to the close after, and the way that was left from the first price
-state = preopen.record(None, "2027-01-04", {"a": call("up"), "b": call("down", -3.0, None), "c": call("flat", 0.1, "up")}, "2027-01-04T14:10:00Z")
+state = preopen.record(None, "2027-01-04", {"a": call("up", lo=-1.0, hi=2.5, pLo=99.0, pHi=102.5), "b": call("down", -3.0, None, lo=-6.0, hi=3.5, pLo=94.0, pHi=103.5), "c": call("flat", 0.1, "up")}, "2027-01-04T14:10:00Z")
 bars = [(ny(12, 31, 0, y=2026), 100.0), (ny(1, 4, 0), 103.0)]
 assert preopen.grade(state, "a", bars, {"2027-01-04": 102.0}, lambda d: False) == 0, "the close is not settled"
 assert preopen.grade(state, "a", bars, {"2027-01-04": 102.0}, lambda d: True) == 1 and preopen.grade(state, "a", bars, {}, lambda d: True) == 0
@@ -32,8 +32,9 @@ preopen.grade(state, "b", bars, {"2027-01-04": 105.0}, lambda d: True)
 assert state["rows"][1]["ok"] is False and "amOk" not in state["rows"][1] and state["rows"][1]["left"] == -1.9
 assert preopen.morning(state) == "", "one of them is still open"
 preopen.grade(state, "c", [(bars[0][0], 100.0), (bars[1][0], 101.0)], {}, lambda d: True)
-assert preopen.score(state["rows"]) == {"n": 3, "ok": 2, "amN": 2, "amOk": 1, "both": 2, "wayN": 2, "way": 2, "changed": 2}, preopen.score(state["rows"])
+assert preopen.score(state["rows"]) == {"n": 3, "ok": 2, "amN": 2, "amOk": 1, "both": 2, "wayN": 2, "way": 2, "changed": 2, "inN": 2, "in": 1}, preopen.score(state["rows"])
 line = preopen.morning(state)
+assert "בתוך הטווח שנמסר אז: 1 מתוך 2 סגירות" in line and "pLo" not in state["rows"][0] and "lo" not in state["rows"][2], line
 assert "(4.1)" in line and "2 מתוך 3 נכונות" in line and "תחזית הבוקר של אותו יום: 1 מתוך 2" in line and preopen.morning(state) == "", line
 many = None
 for i in range(200):
@@ -45,10 +46,11 @@ assert preopen.grade(late, "a", bars, {}, lambda d: True) == 0 and "ok" not in l
 
 # 3. What the owner reads
 study = {"outside": {"8": {"hitAll": 59.9, "left": {"n": 1171, "share": 49.8, "avg": 0.1}}, "night": {"hitAll": 49.6}}}
-text = preopen.message({"amd": call("up", 2.1, "flat", 76), "nvda": call("flat", 0.1, "flat", 55, basis="base"), "pltr": call("down", None, "down", 58, basis="filing"), "ktos": call("up", 0.2, "up", 47, basis="base")},
+text = preopen.message({"amd": call("up", 2.1, "flat", 76, lo=-1.0, hi=4.0, pLo=443.5, pHi=1489.25), "nvda": call("flat", 0.1, "flat", 55, basis="base"), "pltr": call("down", None, "down", 58, basis="filing"), "ktos": call("up", 0.2, "up", 47, basis="base")},
                        {"amd": "AMD", "nvda": "NVIDIA", "pltr": "פלנטיר", "ktos": "קרטוס"}, ny(1, 4, 9, 10), study, [], scan.pct)
 rows = text.split("\n")
 assert "עוד 20 דקות" in rows[0] and "AMD" in rows[2] and "עלייה (76%)" in rows[2] and "בבוקר: ללא כיוון" in rows[2] and "+2.1%" in rows[2], rows
+assert "סגירה צפויה בין $443.50 ל-$1,489.25" in rows[2] and "סגירה צפויה" not in rows[3], rows
 assert "פלנטיר" in rows[3] and "לפני הפתיחה" not in rows[3] and "בבוקר" not in rows[3], rows
 assert rows[4].startswith("בשאר המניות אין סימן") and "קרטוס 🟢 47%, NVIDIA ⚪ 55%" in rows[4], rows
 assert preopen.worth(study) == (60, 50, 50) and "המשיכה באותו כיוון רק ב-50% מהימים" in rows[5] and "חלק מהתנועה כבר קרה" in preopen.message({"amd": call()}, {}, ny(1, 4, 9, 20), None, [], scan.pct)
@@ -118,7 +120,10 @@ private = lambda: json.loads(scan.STATE.read_text(encoding="utf-8"))
 spread = [round(-3 + 6 * i / 100, 3) for i in range(101)]
 rec = lambda hit: {"on": True, "of": ["AMD", "NVDA", "PLTR", "AVAV", "KTOS", "KRMN"], "fit": {"beta": [0.95, 0.5], "q": spread}, "used": 1272, "usedHit": 67.1, "usedHabit": 44.1, "hitAll": hit, "habitAll": 47.0, "over": 0.0,
                    "bins": [], "young": {"ANT": {"n": 12, "hit": 83.3, "habit": 66.7, "on": True}, "XTND": {"n": 24, "hit": 45.8, "habit": 54.2, "on": False}}}
-STUDY = {"outside": {"night": rec(49.6), "8": rec(59.9)}, "dual": {}, "filings": None, "rates": {}, "resV": scan.RES_V, "trainedOn": "2027-01-04"}
+STUDY = {"outside": {"night": rec(49.6), "8": rec(59.9)}, "dual": {}, "filings": None, "rates": {}, "resV": scan.RES_V, "trainedOn": "2027-01-04",
+         "reach": {"kinds": {"day": [-1.1, 1.2, 30000], "weekend": [-1.4, 1.4, 900], "results": [-4.0, 7.0, 106]}}}
+for moment in STUDY["outside"].values():
+    moment.update(ends=[[0.0, -1.0, 1.0, 900], [0.2, -1.1, 1.1, 800], [1.0, -1.5, 2.0, 90]], endsResults=[-2.5, 3.0, 49])
 scan.STATE.write_text(json.dumps({"seen": ["earlier"], "scanN": 0, "study": STUDY}))
 
 
@@ -148,6 +153,10 @@ late_calls = {r["s"]: r for r in st["rows"]}
 assert st["day"] == "2027-01-04" and set(late_calls) == {"amd", "nvda", "pltr", "avav", "ktos", "krmn", "ant", "xtnd"}, late_calls.keys()
 assert late_calls["amd"]["dir"] == "up" and late_calls["nvda"]["dir"] == "down" and late_calls["ant"]["dir"] == "down" and late_calls["ant"]["basis"] == "outside", late_calls
 assert late_calls["xtnd"]["basis"] == "base" and late_calls["xtnd"]["pc"] == 6.0, "its own record with the rule is behind its habit"
+# its range stands around the price of this minute, and the morning's stays with the morning's call
+early_r, late_r = mine()["amd"], late_calls["amd"]
+assert early_r["rw"] == "day" and early_r["lo"] < 0 < early_r["hi"] and late_r["lo"] > early_r["lo"] and late_r["hi"] > early_r["hi"] and "סגירה צפויה בין $" in text, (early_r, late_r)
+assert late_calls["xtnd"]["lo"] == mine()["xtnd"]["lo"] and next(s for s in public()["stocks"] if s["id"] == "amd")["reach"]["lo"] == early_r["lo"]
 assert {k: v["am"] for k, v in late_calls.items()} == {k: morning_calls[k] for k in late_calls} and "AMD" in text and "בבוקר" in text
 assert {k: v["dir"] for k, v in mine().items()} == morning_calls, "the morning's calls stay as they were"
 assert "דקות נפתח" not in go(datetime(2027, 1, 4, 16, 15, tzinfo=IL), 2) and len(private()["preopen"]["rows"]) == 8, "once a day"
@@ -160,10 +169,11 @@ go(datetime(2027, 1, 4, 23, 50, tzinfo=IL), 0)
 done = {r["s"]: r for r in private()["preopen"]["rows"]}
 assert all("ok" in r for r in done.values()) and done["amd"]["ok"] and done["nvda"]["ok"] and done["ant"]["ok"] and not done["pltr"]["ok"] and done["amd"]["c"] == 5.0, done
 assert done["amd"]["left"] == 1.01, "from the first quarter of an hour to the close"
+assert all(r["in"] is (r["lo"] <= r["c"] <= r["hi"]) for r in done.values()) and public()["preopen"]["total"]["inN"] == 8 and "in" in mine()["amd"]
 total = public()["preopen"]["total"]
 assert total["n"] == 8 and total["amN"] == 8 and len(public()["preopen"]["last"]) == 8 and public()["preopen"]["test"] == {"late": 60, "morning": 50, "left": None}, public()["preopen"]
 text = go(datetime(2027, 1, 5, 9, 1, tzinfo=IL), 0)
-assert f"התחזית שלפני הפתיחה בניו יורק (4.1): {total['ok']} מתוך 8 נכונות" in text, text[:600]
+assert f"התחזית שלפני הפתיחה בניו יורק (4.1): {total['ok']} מתוך 8 נכונות" in text and f"בתוך הטווח שנמסר אז: {total['in']} מתוך 8 סגירות" in text, text[:600]
 assert "התחזית שלפני הפתיחה בניו יורק (4.1)" not in go(datetime(2027, 1, 5, 13, 1, tzinfo=IL), 0)
 # switched off: no message, the calls are still made and judged
 commands.append((5, "/open off"))
