@@ -3362,7 +3362,7 @@ def grade_extras(f, ref, price, h):
     official call), and how far the price went from where one could actually have bought to the close."""
     if "newsDir" in f and f["newsDir"]:
         f["newsOk"] = bool(_outcome(f["newsDir"], (price / ref - 1) * 100, h))
-    if h == 1 and "lo" in f:                       # the range it was given with (ranges.py): did the close fall inside?
+    if "lo" in f:                                  # the range it was given with (ranges.py): did the close fall inside?
         f["in"] = bool(f["lo"] <= round((price / ref - 1) * 100, 2) <= f["hi"])
     if f.get("fillPrice"):
         k = dividends.factor(EXDIV.get(f["stockId"], ()), f["fillAt"][:10]) if f.get("fillAt") else 1.0
@@ -3798,7 +3798,7 @@ def reach_block(stocks_out, forecasts, now):
             rows.append(f"• {esc(s['name'])}: בין {money(r['pLo'])} ל-{money(r['pHi'])} ({pct(r['lo'])} עד {pct(r['hi'])}{note})")
     if not rows:
         return ""
-    done = [f for f in forecasts if "in" in f]
+    done = ranges.graded(forecasts)
     last = max((f.get("targetDate") or "" for f in done), default="")
     mine = [f for f in done if f.get("targetDate") == last]
     said = f"ב-{int(last[8:10])}.{int(last[5:7])} נפלו בתוך הטווח {sum(f['in'] for f in mine)} מתוך {len(mine)} סגירות. " if last else ""
@@ -4309,20 +4309,39 @@ def coming_session(ticker, now):
     known for both markets, holidays for New York's alone."""
     suffix = ".TA" if ticker.endswith(".TA") else ""
     d = now.astimezone(MARKET_CLOSE[suffix][0])
-    shut = lambda x: x.weekday() > 4 or (not suffix and x.date() in outside.calendar(x.year)[0])
-    if not shut(d) and now >= _settled_time(d, suffix):
+    if not no_session(d.date(), suffix) and now >= _settled_time(d, suffix):
         d += timedelta(days=1)
-    while shut(d):
+    while no_session(d.date(), suffix):
         d += timedelta(days=1)
     return d.date()
 
 
-def reach_now(ticker, closes, now, study, results="", own=None, future=None, gap=None):
+def no_session(d, suffix):
+    return d.weekday() > 4 or (not suffix and d in outside.calendar(d.year)[0])
+
+
+def results_within(suffix, day, due):
+    """Does one of the five sessions from day on react to the company's next results? due: (their date, "before" or "after": the
+    open or the close, or None). None: it does, and of a company in Tel Aviv nothing was measured on such a week."""
+    if not due or not due[0]:
+        return False
+    last, left = day, ranges.WEEK_DAYS - 1
+    while left:
+        last += timedelta(days=1)
+        left -= not no_session(last, suffix)
+    told = datetime.fromisoformat(due[0][:10]).date()
+    if told < day or told > last or (told == last and due[1] == "after"):
+        return False
+    return None if suffix else True
+
+
+def reach_now(ticker, closes, now, study, results="", own=None, future=None, gap=None, due=None):
     """Between which two prices the coming session is expected to close, 80 times of 100 (ranges.py): {"d": its day, "ref": the
     close before it, "lo", "hi": percent from there, "pLo", "pHi": the prices, "why"}, or None. closes: the daily ones,
     dividends taken out. results: "out" when that session reacts to results already published, "due" when they come before it, "" on
-    any other day, None when that is not known. own, future: the moves outside regular hours since that close; gap: Elbit's from
-    its price in New York, as dual_now measured it."""
+    any other day, None when that is not known; due: when the next ones come (results_within), for "week", the range of the fifth
+    close from then. own, future: the moves outside regular hours since that close; gap: Elbit's from its price in New York, as
+    dual_now measured it."""
     st = (study or {}).get("reach") or {}
     suffix, day = ".TA" if ticker.endswith(".TA") else "", coming_session(ticker, now)
     past = [(t, c) for t, c in closes if t.date() < day]
@@ -4335,7 +4354,10 @@ def reach_now(ticker, closes, now, study, results="", own=None, future=None, gap
     watched = ticker in rec.get("of", ()) or ((rec.get("young") or {}).get(ticker) or {}).get("on")       # a young one whose price outside hours says nothing goes by its days
     got = ranges.expected(st, vol, ranges.kind_of(ticker, (day - last).days, results), rec if watched and results != "due" else None, own, future,
                           ((study or {}).get("dual") or {}).get(ticker), None if gap is None else 100 * math.log1p(gap / 100))
-    return got and dict(got, d=day.isoformat(), ref=round(ref, 2), pLo=round(ref * (1 + got["lo"] / 100), 2), pHi=round(ref * (1 + got["hi"] / 100), 2))
+    priced = lambda g: dict(g, pLo=round(ref * (1 + g["lo"] / 100), 2), pHi=round(ref * (1 + g["hi"] / 100), 2))
+    told = results == "out" or results_within(suffix, day, due)
+    far = None if told is None or (told and suffix) else ranges.expected_week(st, vol, told)
+    return got and dict(priced(got), d=day.isoformat(), ref=round(ref, 2), **({"week": priced(far)} if far else {}))
 
 
 def daily_book(closes):
@@ -4934,7 +4956,7 @@ def news_lines(research_info):
 
 def reach_line(forecasts, now):
     """How many of the closes judged in the last day fell inside the range they were given with, and how many in all."""
-    done = [f for f in forecasts if "in" in f]
+    done = ranges.graded(forecasts)
     late = [f for f in done if f.get("resolvedAt") and now - parse_iso(f["resolvedAt"]) < timedelta(hours=24)]
     if not late:
         return []
@@ -5272,7 +5294,7 @@ def study_step(prev, res_info, stocks, today, hour):
     if not res_info or res_info.get("tickers", 0) < 0.9 * max(1, res_info.get("wanted", 1)):
         return None                                   # the bars are still being collected
     if (prev and (prev.get("trainedOn") == today or hour < STUDY_HOUR) and prev.get("tickers") == res_info.get("tickers")
-            and "filings" in prev and "dual" in prev and "rates" in prev and "ranges" in prev and "reach" in prev and prev.get("resV") == RES_V and (prev.get("outside") is not None or not OUT_LIVE)):
+            and "filings" in prev and "dual" in prev and "rates" in prev and "ranges" in prev and "reach" in prev and "week" in (prev["reach"] or {"week": 0}) and prev.get("resV") == RES_V and (prev.get("outside") is not None or not OUT_LIVE)):
         return None
     bars = research.load(research.BARS, None)
     if not bars:
@@ -5894,7 +5916,7 @@ def run(now=None):
                 mine_r = (outs.get(st["id"]) or {}) if us else {}
                 moved = mine_r.get("p") and future.get("after") == mine_r.get("after") and now - parse_iso(future["t"]) < timedelta(hours=3)
                 reach = safe(reach_now, st["ticker"], hist_by_id[st["id"]][1], now, state.get("study"), told_r, mine_r.get("pc") if moved else None,
-                             future.get("pc") if moved else None, (ny or {}).get("gap"))
+                             future.get("pc") if moved else None, (ny or {}).get("gap"), None if e_in is None else (e_date, hour_r))
             if reach and st["id"] in open_calls and reach["d"] == open_day:       # with the prices of this minute, before the morning's takes its place below
                 open_calls[st["id"]].update({k: reach[k] for k in ("lo", "hi", "pLo", "pHi")})
             # on a holiday in New York nothing is recorded: the call of the day after is about the same session, and
@@ -5911,7 +5933,8 @@ def run(now=None):
                                       "chg": round(change, 2) if change is not None else None,
                                       "basis": fc["basis"], "newsDir": fc.get("newsDir"),
                                       **({"without": without} if fc["basis"] in PRICE_BASES else {}),
-                                      **({"lo": reach["lo"], "hi": reach["hi"], "rw": reach["why"]} if reach and h == 1 else {})})
+                                      **({"lo": reach["lo"], "hi": reach["hi"], "rw": reach["why"]} if reach and h == 1 else {}),
+                                      **({"lo": reach["week"]["lo"], "hi": reach["week"]["hi"]} if reach and h == 5 and reach.get("week") else {})})
             if reach:          # on the page: the range the call was given with, until its session closes
                 said = next((f for f in forecasts if f["id"] == fid and "lo" in f and not f.get("outcome")), None)
                 if said:

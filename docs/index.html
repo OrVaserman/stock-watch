@@ -543,6 +543,7 @@ function reachBox(s){var R=s.reach,bx=el("div","reach"),T=((S.study||{}).reach)|
   var lab=el("div","r52l");add(lab,el("span",null,fpi(R.lo)),el("span",null,"הקו: המחיר עכשיו, "+P(now)),el("span",null,fpi(R.hi)));bx.appendChild(lab);
   var W={weekend:"אחרי סוף שבוע המניות בתל אביב זזות יותר, ולכן הטווח רחב יותר. ",results:"המניה מגיבה לדוחות, ולכן הטווח רחב פי כמה מביום רגיל. ",outside:"הטווח סביב המחיר שלה מחוץ לשעות המסחר. ",newyork:"הטווח סביב המחיר שלה בניו יורק. "}[R.why]||"";
   bx.appendChild(el("p","sub",W+"בערך 80 מכל 100 סגירות נופלות בתוך טווח כזה"+(mine?". במבחן על השנתיים האחרונות של המניה הזאת: "+mine[0]+"% מ-"+mine[1]+" ימים":"")+". זה לא אומר לאן היא תלך, רק עד כמה."));
+  if(R.week)bx.appendChild(el("p","sub","בעוד חמישה ימי מסחר: בין "+P(R.week.pLo)+" ל-"+P(R.week.pHi)+" ("+fpi(R.week.lo)+" עד "+fpi(R.week.hi)+")."));
   return bx}
 function divSum(s,a){return "\u2066"+fmtPrice({price:a,currency:s.currency})+"\u2069"}
 function exNow(s){var x=s.exDiv;return x&&x.d&&(x.a==null||x.y>=0.5)?x:null}
@@ -1169,6 +1170,7 @@ function reachPanel(T,L){var p=panel("הטווח הצפוי לסגירה"),K={da
   p.appendChild(el("p",null,"לכל מניה נקבעים בבוקר שני מחירים, וב-80 מכל 100 ימים הסגירה צפויה ליפול ביניהם. הטווח אומר עד כמה המניה עשויה לזוז, לא לאן: את זה אפשר לחזות הרבה יותר טוב מאשר את הכיוון."));
   var g=el("div","kgrid");add(g,kbox(T.in+"%","בתוך הטווח, במבחן על "+T.n.toLocaleString("en-US")+" ימים"),kbox(L.n?L.in+" מתוך "+L.n:"עוד אין",L.n?"סגירות שנפלו בתוכו בפועל":"סגירות שנבדקו בפועל"));p.appendChild(g);
   var k=T.kindIn||{};p.appendChild(el("p","sub","במבחן, מ-"+T.from.split("-").reverse().map(Number).join(".")+": "+Object.keys(K).filter(function(x){return k[x]}).map(function(x){return K[x]+" "+k[x][0]+"% (מ-"+k[x][1].toLocaleString("en-US")+" ימים)"}).join(", ")+". כל חודש נבדק לפי החודשים שלפניו בלבד. המספר הנכון הוא בערך 80: גבוה בהרבה פירושו טווח רחב מדי, ונמוך בהרבה פירושו טווח צר מדי."));
+  var w=T.week;if(w)p.appendChild(el("p","sub","לחמישה ימי מסחר קדימה: במבחן "+w["in"]+"% מ-"+w.n.toLocaleString("en-US")+" נפלו בתוך הטווח"+(L.weekN?", ובפועל "+L.weekIn+" מתוך "+L.weekN:"")+"."));
   return p}
 function preopenPanel(O){var T=O.total||{},p=panel("התחזית שלפני הפתיחה בניו יורק"),X=O.test;
   p.appendChild(el("p",null,"התחזית הרשמית נעשית ב-9:00 בבוקר, שבע שעות וחצי לפני שניו יורק נפתחת. בכל יום מסחר, כ-20 דקות לפני הפתיחה, הבוט עושה עוד אחת למניות האמריקאיות, לפי המסחר המוקדם והחוזים העתידיים, ושולח אותה בטלגרם."));

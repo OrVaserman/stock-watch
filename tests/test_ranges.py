@@ -65,7 +65,10 @@ assert -1.6 < low < -1.1 and 1.1 < high < 1.6 and st["kinds"]["results"][1] > 2 
 assert all(70 <= share <= 90 for share, n in st["kindIn"].values()) and st["kindIn"]["results"][1] >= 40, st["kindIn"]
 blind = ranges.study(bars)                      # without the days of results the ordinary ends have to hold them too
 assert "results" not in blind["kinds"] and ranges.study({"t": {}}) is None and ranges.study({"t": {"T1": bars["t"]["T1"]}}) is None
-print("1-2 ok: sessions, kinds of days, the study")
+week = st["week"]                               # five such days: wider than one, and a week with results in it wider still
+assert 75 <= week["in"] <= 85 and week["n"] > 3000 and 2 * high < week["ends"][1] < 3.5 * high and week["endsResults"][1] > 1.3 * week["ends"][1], week
+assert blind["week"]["endsResults"] is None and ranges.week({"t": {"T1": bars["t"]["T1"]}}) is None
+print("1-2 ok: sessions, kinds of days, the study, the week")
 
 # 3. The range of one day
 rec = {"ends": [[0.0, -1.0, 1.0, 900], [0.2, -1.1, 1.1, 800], [1.0, -1.5, 2.0, 90]], "endsResults": [-2.5, 3.0, 49], "fit": {"beta": [0.8, 0.5], "q": []}}
@@ -92,6 +95,17 @@ assert scan.reach_now("AMD", closes(), il(1, 4, 9), {}) is None
 running = closes() + [(datetime(2027, 1, 4, tzinfo=IL), 150.0)]
 assert scan.reach_now("POLI.TA", running, il(1, 4, 12), study) == R("POLI.TA", now=il(1, 4, 12)), "today's unfinished bar is not in it"
 
+# the week: five sessions from the coming one, and the company's results inside it or not
+W = lambda suffix, *due, day=date(2027, 1, 4): scan.results_within(suffix, day, due)
+assert not W("", None, None) and W("", "2027-01-04", "after") and W("", "2027-01-08", "before") and W("", "2027-01-08", None)
+assert not W("", "2027-01-08", "after") and not W("", "2027-01-09", None) and not W("", "2027-01-03", "after") and W("", "2027-01-11", "before", day=date(2027, 1, 5))
+assert W("", "2027-01-21", "after", day=date(2027, 1, 15)) and not W("", "2027-01-22", "after", day=date(2027, 1, 15)), "Jan 18 is a holiday in New York"
+assert W(".TA", "2027-01-06", None) is None and W(".TA", "2027-01-20", None) is False
+w = R("AMD")["week"]
+assert w["lo"] < R("AMD")["lo"] < 0 < R("AMD")["hi"] < w["hi"] and abs(w["pHi"] / R("AMD")["ref"] - 1 - w["hi"] / 100) < 1e-3, w
+assert R("AMD", due=("2027-01-05", "after"))["week"]["hi"] > 1.3 * w["hi"] and R("AMD", "out")["week"] == R("AMD", due=("2027-01-05", "after"))["week"]
+assert R("AMD", due=("2027-02-02", "after"))["week"] == w and "week" not in R("POLI.TA", due=("2027-01-06", None)) and "week" in R("POLI.TA", due=("2027-03-06", None))
+
 # 4. Graded with the call, against the same close
 f = {"stockId": "amd", "at": "2027-01-04T07:00:00Z", "dir": "up", "horizonDays": 1, "priceAt": 100.0, "lo": -2.0, "hi": 3.0}
 for price, inside in ((102.9, True), (103.1, False), (98.0, True), (97.9, False)):
@@ -99,7 +113,9 @@ for price, inside in ((102.9, True), (103.1, False), (98.0, True), (97.9, False)
     assert f["in"] is inside, price
 plain = {"dir": "up"}
 scan.grade_extras(plain, 100.0, 101.0, 1)
-assert "in" not in plain and ranges.score([f, dict(f, **{"in": True}), plain]) == {"n": 2, "in": 1}
+far = {"dir": "up", "horizonDays": 5, "lo": -5.0, "hi": 6.0}
+scan.grade_extras(far, 100.0, 105.5, 5)
+assert "in" not in plain and far["in"] and ranges.score([f, dict(f, **{"in": True}), plain, far]) == {"n": 2, "in": 1, "weekN": 1, "weekIn": 1}
 money = [{"id": "poli", "name": "בנק הפועלים", "focus": True, "currency": "ILS", "reach": got}, {"id": "amd", "name": "AMD", "currency": "USD", "reach": got}]
 text = scan.reach_block(money, [dict(f, targetDate="2027-01-01", **{"in": True}), dict(f, targetDate="2027-01-01", **{"in": False}), dict(f, targetDate="2026-12-31", **{"in": True})], il(1, 4, 9))
 assert "בנק הפועלים: בין" in text and "AMD" not in text and "אחרי סוף שבוע" in text and "ב-1.1 נפלו בתוך הטווח 1 מתוך 2 סגירות" in text, text
@@ -154,7 +170,8 @@ LAST["day"] = date(2027, 1, 1)
 d, text = go(il(1, 4, 9, 1))
 stock = lambda d, sid: next(s for s in d["stocks"] if s["id"] == sid)
 call = lambda d, sid: next(f for f in d["forecasts"] if f["id"] == f"{sid}-2027-01-04")
-assert call(d, "poli")["rw"] == "weekend" and call(d, "amd")["rw"] == "day" and "lo" not in next(f for f in d["forecasts"] if f["id"] == "poli-2027-01-04-w")
+far = next(f for f in d["forecasts"] if f["id"] == "poli-2027-01-04-w")
+assert call(d, "poli")["rw"] == "weekend" and call(d, "amd")["rw"] == "day" and far["lo"] < call(d, "poli")["lo"] and far["hi"] > call(d, "poli")["hi"] and "rw" not in far
 was = stock(d, "poli")["reach"]
 assert was["d"] == "2027-01-04" and was["lo"] == call(d, "poli")["lo"] and "📐" in text and text.count("• בנק הפועלים: בין") == 1 and "Palantir: בין" in text, text
 LAST.update(day=date(2027, 1, 4), move=2.5)

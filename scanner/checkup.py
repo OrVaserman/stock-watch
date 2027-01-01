@@ -8,6 +8,7 @@ once, and again only if it is still there a week later; the page lists all of it
 from datetime import datetime, timedelta
 
 import outside
+import ranges
 
 HOUR = 10                  # Israel time
 AGAIN_DAYS = 7             # the same finding is said again after so many days
@@ -84,7 +85,7 @@ def look(now, il, stocks, forecasts, state, events, feed_names=None):
     stuck = [u for u in state.get("unsent") or [] if now - _at(u["at"]) > timedelta(hours=1)]
     if stuck:
         out.append(("unsent", f"{len(stuck)} הודעות עוד לא הגיעו לטלגרם.", ""))
-    done = [f["in"] for f in forecasts if "in" in f]
+    done = [f["in"] for f in ranges.graded(forecasts)]
     if len(done) >= REACH_N and not REACH_OK[0] <= 100 * sum(done) / len(done) <= REACH_OK[1]:
         out.append(("reach", f"בטווח הצפוי נפלו {round(100 * sum(done) / len(done))}% מהסגירות, ולא בערך 80%. הוא {'צר' if sum(done) * 100 < REACH_OK[0] * len(done) else 'רחב'} מדי.", ""))
     return out

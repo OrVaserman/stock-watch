@@ -11,6 +11,9 @@ was known, 79. Some days are not like the rest, and have ends of their own:
   end the day with, and the bigger that is, the wider apart (model.outside_study),
 - Elbit's, whose price in New York is known: likewise (model.dual_study).
 
+The same for the close of the fifth session from now: between 2.7 usual days down and 3.1 up fell 79.5 of 100 in the last two
+years, 74 to 85 of each stock; a week with the company's results in it has ends of its own.
+
 Every night the ends are measured again, and the live ones are graded like the calls: inside or not. Not a promise, and no
 advice: by its own definition one close in five falls outside.
 """
@@ -23,6 +26,7 @@ import model
 WEEK = date(2026, 1, 5).toordinal()     # Tel Aviv trades on Fridays and not on Sundays since; a Monday before that held two sessions in the feed
 START, DAYS = 120, 504                  # sessions before the first graded month; graded: the last two years
 KINDS = ("day", "weekend", "results")
+WEEK_DAYS = 5                           # sessions in the longer one
 
 
 def kind_of(ticker, gap, results=False):
@@ -63,10 +67,54 @@ def study(bars, reacts=None):
     share = lambda s: [round(100 * float(np.mean(inside[s])), 1), int(s.sum())]
     if graded.sum() < 200:
         return None
-    return {"kinds": {KINDS[k]: model.ends(z[kind == k]) for k in range(len(KINDS)) if (kind == k).sum() >= model.RANGE_MIN},
+    return {"week": week(bars, reacts), "kinds": {KINDS[k]: model.ends(z[kind == k]) for k in range(len(KINDS)) if (kind == k).sum() >= model.RANGE_MIN},
             "in": share(graded)[0], "n": int(graded.sum()), "from": date.fromordinal(int(day[graded].min())).isoformat(),
             "by": {str(t): share(graded & (name == t)) for t in np.unique(name[graded])},
             "kindIn": {KINDS[k]: share(graded & (kind == k)) for k in range(len(KINDS)) if (graded & (kind == k)).any()}}
+
+
+def week(bars, reacts=None):
+    """The same for the close of the fifth session: {"ends", "endsResults": with the company's results in it, "in", "n"}, or None."""
+    rows = []
+    for t, b in bars.get("t", bars).items():
+        if b.get("role") not in ("watch", "peer") or len(b.get("d") or []) < 100:
+            continue
+        c = np.array(b["c"], dtype=float)
+        r, days, mine = model._ret(c), model._days(b), (reacts or {}).get(t, ())
+        vol = model.ewma_vol(r)
+        for i in range(61, len(r) - WEEK_DAYS + 1):
+            j = i + WEEK_DAYS
+            if np.any(np.abs(r[i:j]) > model.BAD_MOVE) or (t.endswith(".TA") and days[i] < WEEK):
+                continue
+            d = date.fromordinal(int(days[i]))
+            rows.append((days[i], days[j - 1], d.year * 12 + d.month, any(int(x) in mine for x in days[i:j]), (c[j - 1] / c[i - 1] - 1) * 100 / vol[i], b["role"] == "watch"))
+    if len(rows) < 1000:
+        return None
+    day, last, month, told, z, watch = (np.array(x) for x in zip(*rows))
+    every = np.unique(day)
+    if len(every) <= START:
+        return None
+    first, inside = every[max(START, len(every) - DAYS)], np.full(len(z), np.nan)
+    for q in np.unique(month[day >= first]):
+        for k in (False, True):
+            now = (month == q) & (day >= first) & (told == k)
+            if now.any():
+                past = (last < day[now].min()) & (told == k)          # weeks that were over by then
+                if past.sum() >= model.RANGE_MIN:
+                    a, b, _ = model.ends(z[past])
+                    inside[now] = (z[now] >= a) & (z[now] <= b)
+    graded = watch & np.isfinite(inside)
+    if graded.sum() < 200:
+        return None
+    return {"ends": model.ends(z[~told]), "endsResults": model.ends(z[told]) if told.sum() >= model.RANGE_MIN else None,
+            "in": round(100 * float(np.mean(inside[graded])), 1), "n": int(graded.sum())}
+
+
+def expected_week(st, vol, results=False):
+    """{"lo", "hi"} of the fifth close from now, in percent from the last one, or None. results: the company's results come within it."""
+    side = ((st or {}).get("week") or {}).get("endsResults" if results else "ends")
+    v = max(float(vol), model.VOL_FLOOR)
+    return {"lo": round(side[0] * v, 2), "hi": round(side[1] * v, 2)} if side else None
 
 
 def expected(st, vol, kind, rec=None, own=None, future=None, dual=None, gap=None):
@@ -91,7 +139,12 @@ def expected(st, vol, kind, rec=None, own=None, future=None, dual=None, gap=None
     return {"lo": round((mu + side[0]) * v, 2), "hi": round((mu + side[1]) * v, 2), "why": why}
 
 
+def graded(forecasts, days=1):
+    """The judged ones that were given with a range, of one horizon."""
+    return [f for f in forecasts if "in" in f and int(f.get("horizonDays") or 1) == days]
+
+
 def score(forecasts):
-    """The live ones that were graded: {"n", "in", "by kind"}."""
-    done = [f for f in forecasts if "in" in f]
-    return {"n": len(done), "in": sum(f["in"] for f in done)}
+    """How the live ones did: {"n", "in": closes of the next session, "weekN", "weekIn": of the fifth}."""
+    one, five = graded(forecasts), graded(forecasts, WEEK_DAYS)
+    return {"n": len(one), "in": sum(f["in"] for f in one), "weekN": len(five), "weekIn": sum(f["in"] for f in five)}
