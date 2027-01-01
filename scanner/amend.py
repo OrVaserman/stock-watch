@@ -6,16 +6,21 @@ not told, and the false alert stayed for three days on the list of what he has h
 Now it leaves that list, and he gets one message that says which alerts were old.
 
 And he sees mistakes that no rule does. A reply to an alert with the word "ישן" (old) or "שגוי" (wrong) takes its headline
-out of the forecast and the analyses, and an outlet he has marked twice rings only when another one tells the same.
+out of the forecast and the analyses; an outlet whose headlines he has twice called old rings only when another one tells the
+same. "תרגום" (translation) says that the news is true and its Hebrew is not: it is written again, he gets the new wording, and
+the reader of the headlines is shown from then on what he sent back.
 """
 import re
 from datetime import datetime, timedelta
 
 BACK_HOURS = 30            # an alert older than this is not worth a message of its own any more
 REPLY_HOURS = 24 * 7       # how far back an alert may be marked by its stock's name alone
-MARK_DAYS, MARKS = 90, 2   # so many marks of an outlet in so many days, and it needs a second voice
+MARK_DAYS, MARKS = 90, 2   # so many old stories of an outlet in so many days, and it needs a second voice
+TRUSTED = 0.9              # but not one of the big ones: what was wrong there is how the bot read it
+TAUGHT = 6                 # so many of the wordings he sent back are shown to the reader
 KEEP = 200
-WORDS = {"ישן": "old", "ישנה": "old", "old": "old", "שגוי": "wrong", "שגויה": "wrong", "טעות": "wrong", "wrong": "wrong"}
+WORDS = {"ישן": "old", "ישנה": "old", "old": "old", "שגוי": "wrong", "שגויה": "wrong", "טעות": "wrong", "wrong": "wrong",
+         "תרגום": "he", "translation": "he"}
 REPLY = "\n↩ "             # fetch_commands puts the text that was replied to after this
 
 _at = lambda t: datetime.fromisoformat(str(t).replace("Z", "+00:00"))
@@ -54,11 +59,18 @@ def message(pairs, names, esc, day):
 
 
 def parse(text):
-    """("old" or "wrong", the words after it, the message replied to) when the owner marks an alert, else None."""
+    """("old", "wrong" or "he", the words after it, the message replied to) when the owner marks an alert, else None.
+    Two such words ("תרגום שגוי", "טעות בתרגום") are about the Hebrew when one of them is."""
     said, _, reply = (text or "").partition(REPLY)
-    parts = said.strip().strip(".!").split(None, 1)
-    v = WORDS.get(parts[0].strip(",.!:").lower()) if parts else None
-    return (v, parts[1].strip() if len(parts) > 1 else "", reply) if v else None
+    parts, got = said.strip().strip(".!").split(), []
+    while parts:
+        w = parts[0].strip(",.!:").lower()
+        v = WORDS.get(w) or (got and WORDS.get(w.removeprefix("ב")))
+        if not v:
+            break
+        got.append(v)
+        parts.pop(0)
+    return ("he" if "he" in got else got[0], " ".join(parts), reply) if got else None
 
 
 def which(told, events, reply, sid, now):
@@ -74,29 +86,52 @@ def which(told, events, reply, sid, now):
 
 
 def mark(pairs, verdict, marks, now_iso):
-    """Mark their headlines, and write the marks down. Returns the marks to keep."""
+    """Mark their headlines, and write the marks down. Returns the marks to keep. One whose Hebrew alone is wrong stays told."""
     for t, e in pairs:
-        t["x"] = now_iso
-        e["undated" if verdict == "old" else "wrong"] = True
+        if verdict == "he":
+            e["redo"] = True
+        else:
+            t["x"] = now_iso
+            e["undated" if verdict == "old" else "wrong"] = True
         marks = [m for m in marks or [] if m["id"] != e["id"]] + [{"at": now_iso, "id": e["id"], "s": t["s"], "v": verdict, "source": e.get("source", ""), "title": e["title"][:140]}]
     return (marks or [])[-KEEP:]
 
 
-def doubted(source, marks, now):
-    """Has the owner marked this outlet's headlines often enough lately for it not to ring by itself?"""
-    return bool(source) and sum(m.get("source") == source and now - _at(m["at"]) <= timedelta(days=MARK_DAYS) for m in marks or []) >= MARKS
+def doubted(e, marks, now):
+    """Has the owner called this outlet's headlines old often enough lately for it not to ring by itself? Only that word counts:
+    what he calls wrong is as often the bot's own Hebrew. e: the headline at hand."""
+    return bool(e.get("source")) and e.get("quality", 0) < TRUSTED and sum(
+        m.get("source") == e["source"] and m.get("v") == "old" and now - _at(m["at"]) <= timedelta(days=MARK_DAYS) for m in marks or []) >= MARKS
+
+
+def rewritten(marks, e, was):
+    """Write down how a headline he sent back read before, and how it reads now."""
+    for m in marks or []:
+        if m["id"] == e["id"] and m["v"] == "he":
+            m.update(was=was, he=e["titleHe"])
+
+
+def taught(marks):
+    """What the reader of the headlines is told of the wordings he sent back, or ""."""
+    rows = [m for m in marks or [] if m.get("v") == "he" and m.get("he")][-TAUGHT:]
+    return ("\nThe reader sent back these Hebrew headlines as wrong or unclear. Do not repeat such mistakes:\n"
+            + "\n".join(f"- {m['title']} | sent back: {m['was']} | right: {m['he']}" for m in rows)) if rows else ""
 
 
 def answer(pairs, verdict, marks, now, names):
-    """What the bot says back."""
+    """What the bot says back. Nothing yet to a wording sent back: the new one follows in the same scan."""
     if not pairs:
-        return ("לא מצאתי על איזו התראה מדובר. משיבים על ההתראה עצמה במילה \"ישן\" או \"שגוי\", או כותבים את המילה ואחריה את שם המניה, "
-                "למשל: ישן AMD")
+        return ("לא מצאתי על איזו התראה מדובר. משיבים על ההתראה עצמה במילה \"ישן\", \"שגוי\" או \"תרגום\", או כותבים את המילה ואחריה את "
+                "שם המניה, למשל: ישן AMD")
     if len(pairs) > 1:
         return ("בהודעה הזאת יש כמה התראות: " + ", ".join(dict.fromkeys(names.get(t["s"], t["s"]) for t, _ in pairs))
                 + ". כדי לסמן אחת, משיבים על אותה הודעה עם המילה ואחריה שם המניה, למשל: ישן AMD")
     e = pairs[0][1]
+    if verdict == "he":
+        return ""
     text = f"תודה. הידיעה סומנה כ{'ישנה' if verdict == 'old' else 'שגויה'}: {e.get('titleHe') or e['title']}\nהיא לא נחשבת יותר בתחזית ובניתוח."
-    if doubted(e.get("source"), marks, now):
+    if verdict == "wrong" and e.get("titleHe") != e["title"]:
+        text += f"\nהכותרת המקורית: {e['title']}\nאם הידיעה נכונה ורק העברית לא, משיבים על ההתראה במילה \"תרגום\"."
+    if verdict == "old" and doubted(e, marks, now):
         text += f"\nהאתר {e['source']} סומן כבר פעמיים, ולכן מעכשיו ידיעה שלו תצלצל רק אם עוד אתר מספר אותה."
     return text

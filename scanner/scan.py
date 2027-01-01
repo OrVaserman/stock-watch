@@ -2254,6 +2254,46 @@ def reading_order(candidates, stocks_by_id):
     return [e for _, _, _, e in ranked]
 
 
+TAUGHT = {"he": ""}        # the Hebrew headlines the owner sent back, as the reader is told of them (amend.taught)
+REDO_SYSTEM = """You write the Hebrew of one financial news item again. The reader sent back what he got ("was") as wrong or unclear. Work from the English headline, never from "was".
+Return only JSON with the same keys "was" has: {"he":<the headline>,"why":<1-2 short sentences: what happened and why it matters for the company>,"effect":<1 short sentence: the likely effect on the share price and what it depends on>}
+- Say exactly what the headline says: who did what to whom, which way, and every figure as it stands. Add nothing.
+- Natural Hebrew, as Globes or Calcalist would write it: short, active verbs, no word-for-word translation, full sentences.
+- Names: {glossary}. companyHe is the company's own name in Hebrew. Product names and tickers stay in English.
+- Hebrew letters, digits and those English names only.""".replace("{glossary}", GLOSSARY)
+REDO_TRIES = 8             # scans in which a wording sent back waits for the model
+
+
+def redo_hebrew(events, stocks_by_id, state):
+    """The items whose Hebrew the owner sent back (amend.py): written again by the model, and he is told how they read now."""
+    for e in [e for e in events if e.get("redo")]:
+        st = stocks_by_id.get(e["stockId"], {})
+        if HEB_RE.search(e["title"]):
+            e.pop("redo")
+            safe(say, f"הכותרת הזאת נכתבה בעברית באתר עצמו ({e.get('source', '')}), ולכן אין לה תרגום: {e['title']}")
+            continue
+        was = {k: e[f] for k, f in (("he", "titleHe"), ("why", "summary"), ("effect", "effect")) if e.get(f)}
+        got = ask_model(CLASSIFY_MODELS, REDO_SYSTEM, json.dumps(
+            {"company": st.get("nameEn") or st.get("name") or "macro", **({"companyHe": he_name(st)} if st else {}), "headline": bare_title(e["title"], e.get("source", "")), "was": was},
+            ensure_ascii=False), max_tokens=2000)
+        new = {k: clean_he(str((got or {}).get(k) or "").strip()) for k in was}
+        he = new.get("he") or ""
+        if HEB_RE.search(he) and he != was.get("he") and not wrong_name(e["title"], he, st):
+            e.pop("redo")
+            e.pop("heBy", None)
+            e["titleHe"] = clip(he, 300)
+            for k, f, n in (("why", "summary", 400), ("effect", "effect", 300)):
+                if HEB_RE.search(new.get(k) or ""):
+                    e[f] = clip(new[k], n)
+            amend.rewritten(state.get("marks"), e, was.get("he", ""))
+            safe(say, f"ניסחתי מחדש: {e['titleHe']}" + (f"\n{e['summary']}" if "why" in was else "") + f"\nבמקור: {bare_title(e['title'], e.get('source', ''))}")
+            continue
+        e["redo"] = int(e["redo"]) + 1
+        if got or e["redo"] > REDO_TRIES:
+            e.pop("redo")
+            safe(say, f"לא הצלחתי לנסח אותה טוב יותר. הכותרת במקור: {bare_title(e['title'], e.get('source', ''))}")
+
+
 def refine_with_model(candidates, stocks_by_id, granted=None, waits=None, ripe=None):
     """Let the language model re-read the new headlines. Returns the events to keep. granted: None for live news,
     which is paced through the day on the reader's own count; a number for old headlines (the backfill), which
@@ -2295,7 +2335,7 @@ def refine_with_model(candidates, stocks_by_id, granted=None, waits=None, ripe=N
                 told_given.add(e["stockId"])
                 payload[-1]["already_told"] = TOLD[e["stockId"]]
         calls += 1
-        got = ask_model(CLASSIFY_MODELS, CLASSIFY_SYSTEM, json.dumps(payload, ensure_ascii=False), max_tokens=8000)
+        got = ask_model(CLASSIFY_MODELS, CLASSIFY_SYSTEM + TAUGHT["he"], json.dumps(payload, ensure_ascii=False), max_tokens=8000)
         if not got:
             break   # model unavailable: the remaining headlines keep their keyword classification
         if granted is None and LLM.get("ok"):
@@ -4446,7 +4486,8 @@ def handle_commands(watch, state):
                                 "פקודות: /list, /add <שם חברה>, /remove <שם>, /mute <שם>, /unmute <שם>, "
                                 "/alert <שם> above|below <מחיר>, /quiet 00:00 07:00 (שעות שקט) או /quiet off, "
                                 "/open off (בלי ההודעה שלפני הפתיחה בניו יורק).\n"
-                                "התראה על ידיעה ישנה או לא נכונה? משיבים עליה במילה \"ישן\" או \"שגוי\", והיא יוצאת מהתחזית.")
+                                "התראה על ידיעה ישנה או לא נכונה? משיבים עליה במילה \"ישן\" או \"שגוי\", והיא יוצאת מהתחזית. "
+                                "רק העברית לא טובה? משיבים \"תרגום\", והיא תנוסח מחדש.")
         said = amend.parse(text)
         if said:                                # the owner marks an alert as old or wrong: see amend.py
             at, names = datetime.now(timezone.utc), dict({s["id"]: s["name"] for s in watch["stocks"]}, macro="מאקרו")
@@ -4456,8 +4497,11 @@ def handle_commands(watch, state):
             pairs = amend.which(state.get("toldLog"), state.get("updates") or [], said[2], sid, at) if sid or said[2] else []
             if len(pairs) == 1:
                 state["marks"] = amend.mark(pairs, said[0], state.get("marks"), iso(at))
-                state["toldStories"] = [x for x in state.get("toldStories") or [] if x != pairs[0][1].get("story")]
-            safe(say, amend.answer(pairs, said[0], state.get("marks"), at, names))
+                if said[0] != "he":
+                    state["toldStories"] = [x for x in state.get("toldStories") or [] if x != pairs[0][1].get("story")]
+            back = amend.answer(pairs, said[0], state.get("marks"), at, names)
+            if back:
+                safe(say, back)
             continue
         cmd, _, arg = text.partition(" ")
         cmd, arg = cmd.lower().split("@")[0], arg.strip()
@@ -5163,6 +5207,7 @@ def run(now=None):
     today_il = now.astimezone(IL).date().isoformat()
     hour_il = now.astimezone(IL).hour
     BUDGET["used"] = (state.get("modelCalls") or {}).get(today_il, 0)
+    TAUGHT["he"] = amend.taught(state.get("marks"))
     CALLS.clear()
     MENDED.clear()
     if (state.get("calls") or {}).get("day") == today_il:
@@ -5962,6 +6007,7 @@ def run(now=None):
         alerts.append(weekly)
         state["weeklyText"] = {"at": iso(now), "text": html.unescape(re.sub(r"<[^>]+>", "", weekly))}
 
+    safe(redo_hebrew, events, stocks_by_id, state)
     # every headline gets a Hebrew version: the model's, or the free translation service's
     wrong = [e for e in events if e.get("titleHe") and e.get("classifiedBy") == "model" and not e.get("heBy")
              and wrong_name(e["title"], e["titleHe"], stocks_by_id.get(e["stockId"], {}))]
@@ -6056,7 +6102,7 @@ def run(now=None):
             continue
         e = group[0]
         held_back = notify.hold_back(e, spoken, now, own_words(stocks_by_id.get(e["stockId"])), weigh)
-        if not held_back and amend.doubted(e.get("source"), state.get("marks"), now) and not {x["source"] for x in [*group, *(u for u in events if u.get("story") == story)]} - {e["source"]}:
+        if not held_back and amend.doubted(e, state.get("marks"), now) and not {x["source"] for x in [*group, *(u for u in events if u.get("story") == story)]} - {e["source"]}:
             held_back = "doubt"
         if held_back:                    # kept on the site and in the next summary, without an alert of its own
             for x in group:

@@ -30,6 +30,7 @@ assert amend.message([back[0]] * 9, {}, scan.esc, scan.old_day).count("•") == 
 P = amend.parse
 assert P("ישן") == ("old", "", "") and P("ישנה!") == ("old", "", "") and P("שגוי AMD") == ("wrong", "AMD", "") and P("Old") == ("old", "", "")
 assert P("ישן" + amend.REPLY + "🟢 AMD\nכותרת") == ("old", "", "🟢 AMD\nכותרת") and P("/list") is None and P("") is None and P("ישנתי טוב") is None and P("מה קורה") is None
+assert P("תרגום") == ("he", "", "") and P("תרגום שגוי AMD") == ("he", "AMD", "") == P("טעות בתרגום AMD") and P("שגוי") == ("wrong", "", "") and P("תרגם לי") is None and P("בתרגום") is None
 log = [told("amd", "AMD wins a deal", 30), told("amd", "AMD sued", 4), told("nvda", "Nvidia sued", 2)]
 evs = [event("amd", "AMD wins a deal"), event("amd", "AMD sued", source="TradingKey"), event("nvda", "Nvidia sued")]
 one = amend.which(log, evs, "\u200f🔴 AMD · תביעה\n\u200fתרגום AMD sued\n🔗 TradingKey", None, NOW)
@@ -37,10 +38,22 @@ assert [t["t"] for t, _ in one] == ["AMD sued"]
 assert [t["t"] for t, _ in amend.which(log, evs, "", "amd", NOW)] == ["AMD sued"], "by name alone: the last one on it"
 both = "תרגום AMD sued\n\nתרגום Nvidia sued"
 assert len(amend.which(log, evs, both, None, NOW)) == 2 and len(amend.which(log, evs, both, "nvda", NOW)) == 1 and amend.which(log, evs, "סיכום", None, NOW) == [] == amend.which(log, evs, "", None, NOW)
-marks = amend.mark(one, "wrong", [], ago(0))
-assert evs[1]["wrong"] and one[0][0]["x"] and marks[0]["source"] == "TradingKey" and not amend.doubted("TradingKey", marks, NOW)
-marks = amend.mark([(log[2], dict(evs[2], id="b", source="TradingKey"))], "old", marks, ago(0))
-assert amend.doubted("TradingKey", marks, NOW) and not amend.doubted("Blog", marks, NOW) and not amend.doubted("TradingKey", marks, NOW + timedelta(days=91))
+marks = amend.mark(one, "old", [], ago(0))
+of = lambda s, q=0.6: {"source": s, "quality": q}
+assert evs[1]["undated"] and one[0][0]["x"] and marks[0]["source"] == "TradingKey" and not amend.doubted(of("TradingKey"), marks, NOW)
+third = lambda i, v, s="TradingKey": [(dict(log[2]), dict(evs[2], id=i, source=s))]
+assert not amend.doubted(of("TradingKey"), amend.mark(third("b", "wrong"), "wrong", marks, ago(0)), NOW), "what he calls wrong is as often the bot's own Hebrew"
+marks = amend.mark(third("b", "old"), "old", marks, ago(0))
+assert amend.doubted(of("TradingKey"), marks, NOW) and not amend.doubted(of("Blog"), marks, NOW) and not amend.doubted(of("TradingKey"), marks, NOW + timedelta(days=91)) and not amend.doubted(of("TradingKey", 1.0), marks, NOW)
+evs[1].pop("undated"), evs[1].update(wrong=True)
+said = amend.answer(one, "wrong", marks, NOW, {})
+assert "סומנה כשגויה" in said and "הכותרת המקורית: AMD sued" in said and "תרגום" in said and "פעמיים" not in said, said
+# the Hebrew alone: it stays told and stays in the forecast, and the reader learns from it
+he_row = (told("amd", "AMD sued", 4), event("amd", "AMD sued"))
+taught = amend.mark([he_row], "he", [], ago(0))
+assert he_row[1]["redo"] and "x" not in he_row[0] and "wrong" not in he_row[1] and amend.answer([he_row], "he", taught, NOW, {}) == "" and amend.taught(taught) == "" == amend.taught(None)
+amend.rewritten(taught, dict(he_row[1], titleHe="תביעה נגד AMD"), "AMD תבעה")
+assert "AMD sued | sent back: AMD תבעה | right: תביעה נגד AMD" in amend.taught(taught) and amend.taught(taught * 9).count("sent back:") == amend.TAUGHT
 assert "סומן כבר פעמיים" in amend.answer(one, "old", marks, NOW, {}) and "כמה התראות: AMD, NVIDIA" in amend.answer([(log[1], evs[1]), (log[2], evs[2])], "old", marks, NOW, {"amd": "AMD", "nvda": "NVIDIA"})
 assert "ישן AMD" in amend.answer([], "old", [], NOW, {})
 rows = [dict(evs[1], weight=4, kind="fact", important=True, rule="legal"), dict(evs[2], undated=True, weight=4, kind="fact", important=True, rule="legal")]
@@ -97,12 +110,33 @@ assert "סומנה כישנה" in answers[0] and e["past"] == "?" and e["weight"
 assert private()["marks"][0]["source"] == "Some Blog" and private()["toldLog"][-1]["x"] and not private()["toldStories"]
 # the same news from another outlet is free to ring again: the false alert no longer silences it
 assert "Lumora" in go("Nvidia awarded $4 billion contract for Lumora photonic racks by Poland", "Market Wire")[1]
-# a second mark on the same outlet: from now on it rings only with a second voice
+# one marked as wrong leaves the forecast, and says nothing of the outlet
 res, text = go("NVIDIA sued for $7 billion by European publishers over training data")
 assert "publishers" in text
 inbox.append((8, "שגוי NVIDIA"))
 res, text = go()
-assert "סומנה כשגויה" in answers[0] and "סומן כבר פעמיים" in answers[0] and next(u for u in res["updates"] if "publishers" in u["title"])["past"] == "!"
+assert "סומנה כשגויה" in answers[0] and "פעמיים" not in answers[0] and next(u for u in res["updates"] if "publishers" in u["title"])["past"] == "!"
+# only the Hebrew is bad: the model writes it again, now or when it answers, and the reader of the headlines is told
+res, text = go("NVIDIA misses estimates and cuts guidance by $5 billion on Ordovia delay")
+assert "Ordovia" in text
+inbox.append((80, "תרגום" + amend.REPLY + text))
+res, text = go()
+assert not answers and next(u for u in res["updates"] if "Ordovia" in u["title"])["redo"] == 2, "no model in this scan: it waits"
+asked = []
+scan.ask_model = lambda kind, system, user, **k: asked.append((system, user)) or ({"he": "אנבידיה הורידה את התחזית ב-5 מיליארד דולר", "why": "התוצאות חלשות מהצפוי."} if system == scan.REDO_SYSTEM else None)
+res, text = go()
+e = next(u for u in res["updates"] if "Ordovia" in u["title"])
+assert e["titleHe"] == "אנבידיה הורידה את התחזית ב-5 מיליארד דולר" and "redo" not in e and "heBy" not in e and not e.get("past") and not text, e
+assert answers[0].startswith("ניסחתי מחדש: אנבידיה הורידה") and "במקור: NVIDIA misses estimates" in answers[0] and len([a for a in asked if a[0] == scan.REDO_SYSTEM]) == 1, answers
+res, text = go("NVIDIA recalls Ferrani chips after fire in Oslo")
+assert any("sent back: עברית: " in a[0] and "right: אנבידיה הורידה" in a[0] for a in asked if a[0].startswith(scan.CLASSIFY_SYSTEM)), [a[0][-200:] for a in asked]
+scan.ask_model = lambda *a, **k: None
+# a second old story of the same outlet: from now on it rings only with a second voice
+res, text = go("NVIDIA lands contract worth $6 billion from Brazilian carrier Telvora")
+assert "Telvora" in text
+inbox.append((81, "ישן NVIDIA"))
+res, text = go()
+assert "סומנה כישנה" in answers[0] and "סומן כבר פעמיים" in answers[0], answers
 res, text = go("NVIDIA to acquire chip designer Velora in $9 billion deal")
 assert next(u for u in res["updates"] if "Velora" in u["title"])["noAlert"] == "doubt" and "Velora" not in text
 assert "Velora" in go("Nvidia to acquire Velora, a chip designer, for $9 billion", "Market Wire")[1]
