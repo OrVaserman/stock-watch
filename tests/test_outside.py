@@ -279,8 +279,13 @@ one = {"k": "post", "p": 95.0, "pc": -5.0}
 assert scan.early_call({"night": REC}, nine, calm, one, -1.0)["call"] == "down"
 assert scan.early_call({"night": REC}, nine, calm, {}, -1.0) is None and scan.early_call({"night": REC}, nine, calm, one, None) is None
 graded = {"night": dict(REC, of=["NVDA"])}
-assert scan.early_call(graded, nine, calm, one, -1.0, "ANT") is None, "a stock listed last month was not graded, and has no usual day yet"
+assert scan.early_call(graded, nine, calm, one, -1.0, "ANT") is None, "a young stock that was not graded at all"
 assert scan.early_call(graded, nine, calm, one, -1.0, "NVDA")["call"] == "down"
+month_old = {"night": dict(REC, of=["NVDA"], young={"ANT": {"n": 5, "hit": 80.0, "habit": 60.0, "on": True}, "XTND": {"n": 24, "hit": 45.8, "habit": 54.2, "on": False}})}
+got = scan.early_call(month_old, nine, calm[-29:], one, -1.0, "ANT")
+assert got["call"] == "down" and got["young"] == 29 and "נסחרת רק 29 ימים" in scan.early_words(got) and "נסחרת רק" not in scan.early_words(scan.early_call(month_old, nine, calm, one, -1.0, "NVDA"))
+assert scan.early_call(month_old, nine, calm[-15:], one, -1.0, "ANT") is None, "three weeks are not yet a usual day"
+assert scan.early_call(month_old, nine, calm, one, -1.0, "XTND") is None, "its own calls fell behind its habit"
 line = scan.early_lines({"outside": {"night": REC}}, {"outN": 4, "outHit": 3, "outWithout": 1})[0]
 assert "53.6% מול 44.3%" in line and "3 מתוך 4 פגעו, בלי הכלל היו 1" in line and "לא בשימוש" in scan.early_lines({"outside": {"night": dict(REC, on=False)}})[0]
 print("7 ok: the daily call, the update before the open, and the session")

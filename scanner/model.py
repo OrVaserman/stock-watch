@@ -583,6 +583,11 @@ OUT_CLIP = 4.0                          # a move of more usual days than this co
 OUT_BAD = 40.0                          # percent: a bad print
 OUT_BINS = (0.20, 0.35, 0.60)           # sizes of the expected move, each with a record of its own
 OUT_BIN_MIN = 40                        # graded calls a size needs before its record is quoted
+# A stock listed a few weeks ago (Anthropic, on Nov 19 2026) was left out: it has no long record to grade. But the rule needs of
+# a stock only its usual day, and on the six old ones it was as good when only their last 22 to 29 sessions were known (Jan 2
+# 2027: right on 66 to 67 of 100 before the open, against 67). So a young one follows it from OUT_YOUNG sessions on, until its
+# own calls, once there are OUT_YOUNG_JUDGE of them, fall behind its habit. XTEND's did at once: 46 against 54 of 24.
+OUT_YOUNG, OUT_YOUNG_JUDGE = 20, 12
 
 
 def _last(prices):
@@ -723,6 +728,32 @@ def outside_study(bars, hours, seed=17):
                   "seen": round(float(np.mean(seen)), 2),
                   "on": bool(dlo > 0 and pct(ok[late]) > pct(hok[late]) and pct(ok[w]) > pct(hok[w]) and np.mean(seen) >= OUT_SEEN),
                   "fit": {"beta": [round(float(v), 4) for v in beta], "q": [round(float(v), 4) for v in res]}}
+        out[m]["young"] = young_calls(book, hours, fut, m, out[m])
+    return out
+
+
+def young_calls(book, hours, fut, m, rec):
+    """The rule of one moment on the days of the watched stocks that are too young to be in the study: {ticker: {"n": calls it
+    would have made, "hit", "habit", "on"}}. The fit is the old stocks' own; only the usual day is read from the young one."""
+    out = {}
+    for t, x in (hours.get("s") or {}).items():
+        b = book.get(t) or {}
+        if b.get("role") != "watch" or not OUT_YOUNG <= len(b.get("d") or []) < 100:
+            continue
+        x, days, d, r = x["x"], sorted(x["x"]), b["d"], _ret(np.array(b["c"], dtype=float))
+        ok, hok = [], []
+        for i in range(12, len(d)):
+            ref, path = outside_path(x, days, d[i - 1], d[i])
+            p0, p1 = future_at(fut, date.fromisoformat(d[i - 1]), 16), future_at(fut, date.fromisoformat(d[i]), moment_hour(m))
+            if m not in path or not p0 or not p1:
+                continue
+            got = outside_call((path[m] / ref - 1) * 100, (p1 / p0 - 1) * 100, ewma_vol(np.append(r[:i], 0.0))[-1], rec)
+            if got:
+                ok.append(judged(np.array([("up", "down", "flat").index(got["call"])]), r[i:i + 1])[0])
+                hok.append(judged(np.array([habit_one(r[1:i][-HABIT_DAYS:])]), r[i:i + 1])[0])
+        n = len(ok)
+        out[t] = {"n": n, "hit": round(100 * float(np.mean(ok)), 1) if n else None, "habit": round(100 * float(np.mean(hok)), 1) if n else None,
+                  "on": n < OUT_YOUNG_JUDGE or sum(ok) > sum(hok)}
     return out
 
 

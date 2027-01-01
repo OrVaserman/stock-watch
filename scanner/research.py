@@ -116,7 +116,7 @@ def refresh_bars(bars, tickers, today, fetch=fetch_daily, per_scan=BARS_PER_SCAN
         except Exception as exc:                # one bad ticker must not stop the others
             print(f"[warn] bars {t}: {exc}")
             got = None
-        if got and len(got["d"]) >= 30:
+        if got and len(got["d"]) >= 20:          # a stock listed a month ago counts too (see model.OUT_YOUNG)
             book[t] = dict(got, asof=today, role=dict(tickers)[t])
             done += 1
         elif t in book:

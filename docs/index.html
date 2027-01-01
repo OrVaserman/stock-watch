@@ -311,6 +311,7 @@ details.fold[open]>summary::after{transform:rotate(-135deg)}
 <section class="view" id="v-learn" hidden>
   <div class="chips jump" id="learnJump"></div>
   <div class="panel" id="kpiPanel"></div>
+  <div id="openRoot" hidden></div>
   <div class="panel" id="studyPanel" hidden></div>
   <div class="panel" id="accPanel"></div>
   <div class="panel" id="weeklyPanel" hidden></div>
@@ -925,7 +926,7 @@ function renderDetailInner(){var box=clear($("detail")),s=stock(S.sel);
 function rate(arr){var ok=arr.filter(function(f){return f.outcome==="correct"}).length;return {ok:ok,n:arr.length,p:arr.length?Math.round(100*ok/arr.length):null}}
 function krow(label,r){var row=el("div","rowk"),bar=el("div","bar"),i=el("i");i.style.width=(r.p||0)+"%";bar.appendChild(i);
   add(row,el("span",null,label),bar,el("span","num mute",r.p+"% ("+r.ok+"/"+r.n+")"));return row}
-var JUMPS=[["kpiPanel","מטרה יומית"],["studyPanel","מה נלמד מהנתונים"],["accPanel","דיוק"],["lessons","לקחים"],["reactPanel","תגובת השוק"],["searchPanel","חיפוש חדשות"],["modelPanel","הגדרות"]];
+var JUMPS=[["kpiPanel","מטרה יומית"],["openRoot","לפני הפתיחה"],["studyPanel","מה נלמד מהנתונים"],["accPanel","דיוק"],["lessons","לקחים"],["reactPanel","תגובת השוק"],["searchPanel","חיפוש חדשות"],["modelPanel","הגדרות"]];
 function renderJump(){var j=clear($("learnJump"));JUMPS.forEach(function(x){var t=$(x[0]);if(!t||t.hidden)return;var b=el("button","chip",x[1]);b.type="button";b.onclick=function(){t.scrollIntoView({behavior:"smooth",block:"start"})};j.appendChild(b)})}
 function renderStudy(){var T=S.study,R=S.research||{},p=clear($("studyPanel"));p.hidden=!(T&&T.grades&&T.grades.length)&&!R.stockDays;if(p.hidden)return;
   p.appendChild(el("h3",null,"מה נלמד משנים של מסחר"));
@@ -969,7 +970,7 @@ function renderStudy(){var T=S.study,R=S.research||{},p=clear($("studyPanel"));p
       kk.forEach(function(k){var x=N.byKindC[k],dd=x.hit+x.opp,tr=el("tr");add(tr,el("td",null,KIND_ALL[k]||k),el("td","n",String(dd)),el("td","n num",Math.round(100*x.hit/dd)+"%"));tb2.appendChild(tr)});p.appendChild(tb2);
       p.appendChild(el("p","note","המשקלים של אופי הכותרת (עובדה חדשה מלא, דעה חצי, הסבר לתנועה שכבר קרתה חמישית) הם הנחת פתיחה. הטבלה הזאת היא הבדיקה שלה, והמשקלים יתוקנו לפיה."))}}}
   p.appendChild(el("p","note","עודכן ב-"+T.trainedOn+". בארכיון החדשות: "+(R.events||0).toLocaleString("en-US")+" ידיעות, ו-"+(R.secFilings||0).toLocaleString("en-US")+" דיווחים רשמיים של "+(R.secCompanies||0)+" חברות אמריקאיות."))}
-function renderLearn(){renderKpi();renderStudy();setTimeout(renderJump,0);var R=resolved(),all=rate(R),p=clear($("accPanel"));
+function renderLearn(){renderKpi();var OR=clear($("openRoot")),OP=S.preopen;OR.hidden=!(OP&&(OP.test||(OP.total||{}).n||(OP.last||[]).length));if(!OR.hidden)OR.appendChild(preopenPanel(OP));renderStudy();setTimeout(renderJump,0);var R=resolved(),all=rate(R),p=clear($("accPanel"));
   var WP=clear($("weeklyPanel")),WK=S.meta&&S.meta.weekly;WP.hidden=!(WK&&WK.text);
   if(WK&&WK.text){WP.appendChild(el("h3",null,"הסיכום השבועי האחרון"));String(WK.text).split("\n").slice(1).forEach(function(l){WP.appendChild(el("p",null,l))});WP.appendChild(el("p","sub","נשלח בטלגרם בכל מוצאי שבת · "+fmtTime(WK.at)))}
   p.appendChild(el("h3",null,"דיוק התחזיות עד עכשיו"));
@@ -1140,6 +1141,19 @@ function renderKpi(){var K=S.kpi||[],kp=clear($("kpiPanel")),last=K[K.length-1];
   if(isNum(last.trust)){var tr=el("p","goal");tr.appendChild(el("b",null,"ביטחון בתחזית לפי חדשות: "+last.trust+"%. "));tr.appendChild(document.createTextNode("זה מה שהרקורד תומך בו כרגע. החדשות יקבעו את התחזית הרשמית רק אחרי 30 תחזיות שנבדקו, ורק אם גם בקצה הנמוך של הטווח הן פוגעות יותר מההרגל של המניה. עד אז ההרגל קובע, והחדשות נבדקות ברקע."+(last.trdN?" מה שאפשר היה לתפוס בפועל, מהמחיר הראשון אחרי התחזית עד הסגירה: "+fpi(last.trdAvg)+" בממוצע ב-"+last.trdN+" תחזיות.":"")));kp.appendChild(tr)}
   var bits=[];if(isNum(last.calGap))bits.push("ביטחון ממוצע "+last.confAvg+"% מול פגיעה של "+last.dirHit+"% בתחזיות כיוון");if(isNum(last.lag))bits.push("חדשות נמצאות בתוך "+last.lag+" שעות (חציון)");
   if(bits.length)kp.appendChild(el("p","note",bits.join(". ")+". הסיכום היומי נשלח בטלגרם ב-22:00."))}
+/* the second call for the American stocks, made twenty minutes before New York opens; graded apart from the morning's */
+function preopenPanel(O){var T=O.total||{},p=panel("התחזית שלפני הפתיחה בניו יורק"),X=O.test;
+  p.appendChild(el("p",null,"התחזית הרשמית נעשית ב-9:00 בבוקר, שבע שעות וחצי לפני שניו יורק נפתחת. בכל יום מסחר, כ-20 דקות לפני הפתיחה, הבוט עושה עוד אחת למניות האמריקאיות, לפי המסחר המוקדם והחוזים העתידיים, ושולח אותה בטלגרם."));
+  var v=el("p","goal");v.appendChild(el("b",null,T.n?T.ok+" מתוך "+T.n+" נכונות ("+Math.round(100*T.ok/T.n)+"%). ":"עוד לא נבדקה אף תחזית כזאת. "));
+  v.appendChild(document.createTextNode((T.amN?"תחזית הבוקר על אותם ימים ומניות: "+T.amOk+" מתוך "+T.amN+" ("+Math.round(100*T.amOk/T.amN)+"%). ":"")+(X?"במבחן על שנתיים: "+X.late+"% מול "+X.morning+"% בבוקר.":"")));p.appendChild(v);
+  if(T.wayN>=10)p.appendChild(el("p","sub","התחזית נמדדת מהסגירה הקודמת, ולכן חלק מהתנועה כבר קרה כשהיא נעשית. מהמחיר של רבע השעה הראשונה ועד הסגירה, המניה המשיכה בכיוון שלה ב-"+T.way+" מתוך "+T.wayN+" מהתחזיות שהיה להן כיוון."));
+  else p.appendChild(el("p","sub","התחזית נמדדת מהסגירה הקודמת, ולכן חלק מהתנועה כבר קרה כשהיא נעשית. הבוט בודק גם כמה נשאר: מהמחיר של רבע השעה הראשונה ועד הסגירה."));
+  if((O.last||[]).length){var W={up:"עלייה",down:"ירידה",flat:"ללא כיוון"},t=el("table","ptab"),h=el("tr");[["מניה"],["לפני הפתיחה"],["בבוקר"],["בפועל","n"]].forEach(function(x){h.appendChild(el("th",x[1]||null,x[0]))});t.appendChild(h);
+    O.last.forEach(function(r){var tr=el("tr"),a=el("td",null,stockName(r.s)||r.s),b=el("td"),c=el("td",null,r.am?W[r.am]:"–"),d=el("td","n");
+      b.appendChild(el("span",r.dir==="up"?"c-up":r.dir==="down"?"c-down":null,W[r.dir]+" ("+r.conf+"%)"));if(isNum(r.pc))b.appendChild(el("small",null,"מסחר מוקדם "+fpi(r.pc)));
+      if(isNum(r.c))d.appendChild(el("span","num",(r.ok?"✓ ":"✗ ")+fpi(r.c)));else d.appendChild(el("span","mute","עוד לא נסגר"));add(tr,a,b,c,d);t.appendChild(tr)});
+    p.appendChild(el("h3",null,"יום המסחר האחרון, "+shortDay(O.day+"T12:00:00Z")));p.appendChild(t)}
+  return p}
 /* the owner's own idea, followed with pretend money: is Tuesday Bank Hapoalim's better day? */
 function tuesdayPanel(T){var P=T.past,W=T.worth,n=T.tue.n,p=panel("ניסוי: האם יום שלישי חזק יותר?"),day=shortDay(T.start+"T12:00:00Z");
   if(P)p.appendChild(el("p",null,"ב-2026 המניה עשתה בימי שלישי "+fpi(P.tue.avg)+" בממוצע, ובשאר הימים "+fpi(P.rest.avg)+". ב-2027 הבוט בודק אם זה חוזר: הוא קונה בכסף מדומה בסגירה שלפני כל יום שלישי, ומוכר בסגירה של יום שלישי."));
@@ -1386,7 +1400,7 @@ function staticLoad(first){
     if(!first&&nl&&ol&&nl<ol){return}        /* an older copy from a slower source: keep what is shown */
     var objs=function(x){return Array.isArray(x)?x.filter(function(o){return o&&typeof o==="object"&&!Array.isArray(o)}):[]},obj=function(x){return x&&typeof x==="object"&&!Array.isArray(x)?x:null};
     S.mode="static";S.stocks=objs(d.stocks).filter(function(o){return typeof o.id==="string"});S.updates=objs(d.updates).sort(byAt);S.forecasts=objs(d.forecasts).sort(byAt);
-    S.lessons=objs(d.lessons).sort(byAt);S.weights=obj(d.weights);S.model=obj(d.model);S.method=obj(d.method);S.meta=obj(d.meta);S.reactions=obj(d.reactions);S.search=obj(d.search);S.paper=obj(d.paper);S.tuesday=obj(d.tuesday);S.study=obj(d.study);S.research=obj(d.research);S.backfill=obj(d.backfill);S.kpi=objs(d.kpi);S.requests=[];if(LN.items.length){mergeLive()}loadedNow();renderAll();if(S.view==="manage")renderConn();liveStart();
+    S.lessons=objs(d.lessons).sort(byAt);S.weights=obj(d.weights);S.model=obj(d.model);S.method=obj(d.method);S.meta=obj(d.meta);S.reactions=obj(d.reactions);S.search=obj(d.search);S.paper=obj(d.paper);S.tuesday=obj(d.tuesday);S.preopen=obj(d.preopen);S.study=obj(d.study);S.research=obj(d.research);S.backfill=obj(d.backfill);S.kpi=objs(d.kpi);S.requests=[];if(LN.items.length){mergeLive()}loadedNow();renderAll();if(S.view==="manage")renderConn();liveStart();
     if(first)setInterval(function(){staticLoad(false)},30000)
   }).catch(function(){if(first){clearTimeout(timer);setStatus("bad","לא ניתן לטעון נתונים כרגע.");var b=clear($("stockList"));b.appendChild(el("div","empty","הנתונים לא זמינים. אם זו האפליקציה שב-Claude, צריך להיות מחוברים לחשבון."))}})}
 function dbLoad(db){S.mode="db";S.db=db;var bad=function(){clearTimeout(timer);setStatus("bad","החיבור לנתונים נותק. אפשר לפתוח את העמוד מחדש.")};

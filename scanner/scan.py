@@ -35,6 +35,7 @@ import sources
 warnings.filterwarnings("ignore", message=".*fast_info.*")
 import notify
 import outside
+import preopen
 import tuesday
 import webpush
 
@@ -4102,8 +4103,10 @@ def early_words(o):
     text += f", והחוזים העתידיים על הנאסד״ק {pct(o['future'])}. " if o.get("future") is not None else ". "
     text += "המחיר בפתיחה בדרך כלל הולך אחרי זה. "
     b = o.get("bin") or {"n": o["used"], "hit": o["usedHit"], "habit": o["usedHabit"]}
-    return text + (f"במבחן על {b['n']:,} ימים עם תנועה {'בסדר גודל כזה' if o.get('bin') else 'כזאת'} במניות האמריקאיות שברשימה, תחזית לפיה "
-                   f"צדקה ב-{round(b['hit'])}% מהם, מול {round(b['habit'])}% להרגל של המניות באותם ימים.")
+    text += (f"במבחן על {b['n']:,} ימים עם תנועה {'בסדר גודל כזה' if o.get('bin') else 'כזאת'} במניות האמריקאיות שברשימה, תחזית לפיה "
+             f"צדקה ב-{round(b['hit'])}% מהם, מול {round(b['habit'])}% להרגל של המניות באותם ימים.")
+    return text + (f" המניה הזאת נסחרת רק {o['young']} ימים ולא הייתה במבחן. על המניות הוותיקות הכלל עבד כמעט באותה מידה גם כשנלקחו "
+                   f"רק שלושים הימים האחרונים שלהן." if o.get("young") else "")
 
 
 def early_rules(study):
@@ -4114,16 +4117,19 @@ def early_rules(study):
 def early_call(rules, now, closes, mine, future, ticker=None):
     """The call for a New York stock's coming session from its price outside regular hours and the index futures, or
     None. Both are needed: the rule was graded on days that had both. closes: its daily closes; mine: its price since
-    the last one, if any; future: percent since that close. Only for the stocks it was graded on: one listed last month
-    (Anthropic, on Nov 19) has no usual day yet to measure a move by."""
+    the last one, if any; future: percent since that close. Only for the stocks it was graded on, and for a young one
+    (Anthropic, listed on Nov 19) from its twentieth session on, as long as its own calls keep up (model.young_calls)."""
     rec = rules.get(outside.moment(now)) or rules.get("night")
-    if not rec or future is None or not (mine or {}).get("p") or ticker not in rec.get("of", (ticker,)):
+    if not rec or future is None or not (mine or {}).get("p"):
+        return None
+    young = ticker not in rec.get("of", (ticker,))
+    if young and (len(closes) < fmodel.OUT_YOUNG or not ((rec.get("young") or {}).get(ticker) or {}).get("on")):
         return None
     own = mine["pc"]
     r = fmodel._ret(fmodel.np.array([c for _, c in closes], dtype=float))
     got = fmodel.outside_call(own, future, fmodel.ewma_vol(fmodel.np.append(r, 0.0))[-1], rec)
     return got and dict(got, own=own, future=future, price=(mine or {}).get("p"), k=(mine or {}).get("k"),
-                        **{k: rec[k] for k in ("used", "usedHit", "usedHabit")})
+                        **{k: rec[k] for k in ("used", "usedHit", "usedHabit")}, **({"young": len(closes)} if young else {}))
 
 
 def daily_book(closes):
@@ -4401,7 +4407,8 @@ def handle_commands(watch, state):
             TG["claimed"] = False
             safe(say, "מחובר ✅ מעכשיו ההתראות של מעקב מניות יגיעו לכאן.\n"
                                 "פקודות: /list, /add <שם חברה>, /remove <שם>, /mute <שם>, /unmute <שם>, "
-                                "/alert <שם> above|below <מחיר>, /quiet 00:00 07:00 (שעות שקט) או /quiet off")
+                                "/alert <שם> above|below <מחיר>, /quiet 00:00 07:00 (שעות שקט) או /quiet off, "
+                                "/open off (בלי ההודעה שלפני הפתיחה בניו יורק)")
         cmd, _, arg = text.partition(" ")
         cmd, arg = cmd.lower().split("@")[0], arg.strip()
         if cmd == "/start" and arg:
@@ -4433,6 +4440,12 @@ def handle_commands(watch, state):
                           "כשהן נגמרות. התראות מחיר שהגדרת נשלחות תמיד. לביטול: /quiet off")
             else:
                 safe(say, "שעות השקט כבויות: כל התראה תישלח מיד, גם בלילה. להפעלה: /quiet 00:00 07:00")
+            continue
+        if cmd == "/open":
+            if arg.lower() in ("on", "off"):
+                state["preopen"] = dict(state.get("preopen") or {}, off=arg.lower() == "off")
+            safe(say, "ההודעה שלפני הפתיחה בניו יורק כבויה. התחזית ממשיכה להופיע ולהיבדק באתר. להפעלה: /open on" if (state.get("preopen") or {}).get("off") else
+                 "ההודעה שלפני הפתיחה בניו יורק פועלת: כל יום מסחר, כ-20 דקות לפני הפתיחה. לכיבוי: /open off")
             continue
         if cmd == "/alert" and arg:
             parts = arg.split()
@@ -5179,8 +5192,9 @@ def run(now=None):
                     dual[t] = {"away": kept_book(away, old.get("away")), "fx": kept_book(got, old.get("fx"), intraday=False), "got": iso(now)}
     outs, out_log = dict(state.get("outside") or {}), dict(state.get("outsideLog") or {})
     ny_now, early_moves = outside.phase(now), []  # New York outside regular hours: prices, and sharp moves of this scan
+    open_day, open_calls = preopen.due(now, state.get("preopen")) if out_rules else "", {}     # the last minutes before New York opens
     future = state.get("future") or {}            # the index future since New York closed: {"after": that day, "pc", "t"}
-    if full and ny_now != "day":
+    if (full or open_day) and ny_now != "day":
         got_f, day_f = safe(fetch_outside, fmodel.OUT_FUTURE), outside.last_session(now)
         moved = safe(outside.since_close, got_f, day_f, now) if got_f else None
         if moved is not None:
@@ -5474,7 +5488,7 @@ def run(now=None):
                     if mine.get("after") != bar or ny_now == "day":
                         mine = {}                     # the regular price knows better
                     # in the wide scans while it trades there, and once more when the evening is over
-                    if full and (ny_now in ("pre", "post") or (not ny_now and not mine.get("end"))):
+                    if (full or open_day) and (ny_now in ("pre", "post") or (not ny_now and not mine.get("end"))):
                         got_o = safe(fetch_outside, st["ticker"])
                         now_o = safe(outside.latest, got_o, bar, price, now) if got_o else None
                         if now_o:
@@ -5483,6 +5497,13 @@ def run(now=None):
                             mine = dict(mine, after=bar, end=True)
                     if mine:
                         outs[st["id"]] = mine
+                    firsts = {}
+                    for t, c in intraday:
+                        z = t.astimezone(preopen.NY)
+                        if z.hour * 60 + z.minute >= 570:
+                            firsts.setdefault(z.date().isoformat(), c)
+                    safe(preopen.grade, state.get("preopen"), st["id"], closes, firsts,
+                         lambda d: now >= _settled_time(datetime.fromisoformat(d).replace(tzinfo=preopen.NY), ""))
                     # a call from it for the coming session; the one made before the open stands until that session's close
                     since = _close_time(closes[-2][0], "") if now < _settled_time(closes[-1][0], "") else None
                     if not since and ny_now != "day" and out_rules:
@@ -5592,6 +5613,10 @@ def run(now=None):
             if mem:
                 out["memory"] = mem
                 fc = memory_call(fc, mem, (state.get("memory") or {}).get("test"))
+            if open_day and "." not in (st.get("ticker") or ".") and st["id"] in prices:
+                mine_o = outs.get(st["id"]) or {}
+                open_calls[st["id"]] = {"dir": fc["dir"], "conf": fc["confidence"], "basis": fc["basis"], "pc": mine_o.get("pc") if mine_o.get("k") == "pre" else None,
+                                        "am": next((f["dir"] for f in forecasts if f["id"] == f"{st['id']}-{today_il}"), None), "muted": bool(st.get("muted"))}
             old_fc = prev.get(st["id"], {}).get("forecast") or {}
             stands = bool(since and old_fc.get("basis") in PRICE_BASES and parse_iso(old_fc["at"]) >= since)
             out["forecast"] = old_fc if stands else fc      # fc is about the next session, and is the one recorded
@@ -6025,6 +6050,13 @@ def run(now=None):
         heavy[block] = 4
         alerts.append(block)
 
+    if open_day and preopen.enough(open_calls) and not first_run:
+        state["preopen"] = preopen.record(state.get("preopen"), open_day, open_calls, iso(now))
+        heard = {k: v for k, v in open_calls.items() if not v["muted"]}
+        if heard and not state["preopen"].get("off") and not notify.is_quiet(now, notify.quiet_window(state.get("quiet"))):
+            block = preopen.message(heard, {k: esc(v) for k, v in names.items()}, now, state.get("study"), state["preopen"]["rows"], pct)
+            heavy[block] = 5
+            alerts.insert(0, block)
     search_info = search_summary(state, ai_terms, learned, now)
     kpis = [k for k in (state.get("kpi") or []) if k.get("date") != today_il]
     snap = safe(kpi_snapshot, forecasts, search_info, paper_sum, lessons, model, now)
@@ -6049,7 +6081,8 @@ def run(now=None):
         if len(alerts) > 10:     # the rest used to be dropped without a word, though each was marked as sent
             parts_msg.append(f"ועוד {len(alerts) - 10} התראות בסריקה הזאת, כולן באתר: {SITE_URL}")
         if hour_il in DIGEST_HOURS and state.get("lastDigest") != digest_key:
-            summary.append(digest(stocks_out, events, now, market_line(bench, future, now)))
+            opened = safe(preopen.morning, state.get("preopen")) if hour_il == DIGEST_HOURS[0] else ""
+            summary.append(digest(stocks_out, events, now, [*market_line(bench, future, now), *([opened] if opened else [])]))
             if hour_il == DIGEST_HOURS[-1] and kpis:   # the evening digest carries the day's improvement report
                 report = safe(improvement_report, kpis, lessons, paper_sum, now, state.get("study"), state.get("research"))
                 if report:
@@ -6144,7 +6177,7 @@ def run(now=None):
                                   "sp500": day_change(bench.get("^GSPC")), "ta125": day_change(bench.get("^TA125.TA"))}},
               "stocks": stocks_out, "updates": [{k: v for k, v in e.items() if k != "snippet"} for e in sorted(events + shown, key=lambda e: e["at"], reverse=True)], "forecasts": forecasts, "weights": weights, "model": model,
               "reactions": reactions, "lessons": trim_lessons(lessons), "adjust": ADJ,
-              "search": search_info, "paper": paper_sum, "tuesday": tue_sum, "kpi": kpis[-60:], "research": state.get("research"), "study": state.get("study"),
+              "search": search_info, "paper": paper_sum, "tuesday": tue_sum, "preopen": safe(preopen.summary, state.get("preopen"), state.get("study")), "kpi": kpis[-60:], "research": state.get("research"), "study": state.get("study"),
               "backfill": {k: v for k, v in (state.get("backfill") or {}).items() if k != "queue"}}
     private = {"unexplained": unexplained[-60:], "learnedQueries": learned, "alerted": alerted,
                "lastDigest": state.get("lastDigest"), "seen": seen, "tgOffset": state.get("tgOffset", 0),
@@ -6163,7 +6196,7 @@ def run(now=None):
                "divLog": {k: v for k, v in div_log.items() if v and k in stocks_by_id}, "judgeV": state.get("judgeV"), "memV": state.get("memV"), "retoldV": RETOLD_V, "alertV": 2,
                "waiting": state.get("waiting") or [],
                "quiet": state.get("quiet"), "held": held, "toldLog": told_log, "sharp": sharp_log, "unsent": unsent,
-               "future": future, "filedAt": state.get("filedAt"),
+               "future": future, "filedAt": state.get("filedAt"), "halts": state.get("halts") or {}, "preopen": state.get("preopen"),
                "outside": {k: v for k, v in outs.items() if k in stocks_by_id},
                "outsideLog": {k: v for k, v in out_log.items() if k in stocks_by_id},
                "kpi": kpis, "research": state.get("research"), "study": state.get("study"), "dual": dual,

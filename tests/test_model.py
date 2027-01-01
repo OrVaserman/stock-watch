@@ -285,6 +285,20 @@ def test_outside():
     up, dn = model.outside_call(6.0, 0.5, 1.8, st), model.outside_call(-6.0, -0.5, 1.8, st)
     assert up["call"] == "up" and dn["call"] == "down" and up["rate"] > 60 and model.outside_call(0.05, 0.0, 1.8, st) is None, (up, dn)
     assert model.outside_call(60.0, 0.0, 1.8, st)["mu"] == round(4 * st["fit"]["beta"][0], 2) and model.outside_call(6.0, 0.0, 1.8, {}) is None
+    # a stock with a month of sessions: graded with the old ones' fit, and out as soon as a dozen of its calls fall behind its habit
+    bars_, hours_ = evenings(True)
+    last = sorted(hours_["s"][next(iter(hours_["s"]))]["x"])[-60:]
+    old_ = next(t for t, b in bars_["t"].items() if b["role"] == "watch")
+    cut = lambda t, turn=1: {"role": "watch", "d": [d for d in bars_["t"][t]["d"] if d in last], "c": [c for d, c in zip(bars_["t"][t]["d"], bars_["t"][t]["c"]) if d in last], "o": []}
+    bars_["t"]["NEW"], hours_["s"]["NEW"] = cut(old_), {"x": {d: v for d, v in hours_["s"][old_]["x"].items() if d in last}}
+    wrong = {d: [v[0], [None, None, None, round(v[0] * 2 - v[1][3], 4)], v[2]] for d, v in hours_["s"][old_]["x"].items() if d in last}       # its evenings point the other way
+    bars_["t"]["BAD"], hours_["s"]["BAD"] = cut(old_), {"x": wrong}
+    bars_["t"]["TINY"], hours_["s"]["TINY"] = {k: (v[-15:] if isinstance(v, list) else v) for k, v in cut(old_).items()}, hours_["s"]["NEW"]
+    with_young = model.outside_study(bars_, hours_)["night"]
+    y = with_young["young"]
+    assert set(y) == {"NEW", "BAD"} and y["NEW"]["on"] and y["NEW"]["n"] >= 5, y
+    assert y["BAD"]["hit"] < y["NEW"]["hit"] and (not y["BAD"]["on"] or y["BAD"]["n"] < model.OUT_YOUNG_JUDGE), y
+    assert with_young["fit"] == st["fit"] and with_young["of"] == st["of"], "they are graded, and teach the rule nothing"
     off = model.outside_study(*evenings(False)).get("night") or {"on": False}
     assert not off["on"], {k: v for k, v in off.items() if k != "fit"}
     assert model.outside_study({"t": {}}, None) == {}
