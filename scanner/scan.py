@@ -21,6 +21,7 @@ from zoneinfo import ZoneInfo
 
 import requests
 
+import ahead as dates_ahead
 import dividends
 import hebrew
 import model as fmodel
@@ -1713,6 +1714,7 @@ The headlines come in four lists, each from the newest to the oldest, with the h
 - Build the analysis on the company's own events, with their sums and months: results, orders, the order backlog, payouts, management. When its last two weeks were quiet, say so in a few words and rest on own_earlier. Never write that the company reported nothing lately when own_earlier holds its reports.
 - Use a general item only when you can say how it reaches this company's own sales, costs or financing. A chip-export rule says nothing about a maker of fuzes. With no such link, leave general news out.
 - key_figures: work in the ones that matter for the case (market value, profit multiple, analysts' target, the distance from the year's high, the next results date). last_report in them is the company's last published quarter as Yahoo Finance has it: take growth, margin, cash and debt from there rather than from a headline, and say which quarter. price_stats are net of dividends: a dividend lowers the price on its ex-dividend day and is no loss. dividends lists the latest payouts, in percent of the price.
+- coming: dated events ahead, from official calendars and the company's prospectus. One that matters to this company belongs in watch, with its date and size, the nearest first.
 - Every point must be one that would be wrong or odd for another company in the sector. "Benefits from high demand", "exposed to volatility" or "future contracts will tell" say nothing.
 - Use these spellings: {glossary}. Any other foreign company, product or agency keeps its name in Latin letters (SpaceX, Samsung, Google, SEC), never spelled out in Hebrew ones. How a thing came about is part of the fact: a law that passed without the president's signature was not signed.
 - score: how far the facts lean beyond what the price already holds. News the market has known for weeks is in the price, and a list of good news alone is no reason for a high score. Most companies belong between -30 and 30; above 50 or below -50 only when results, orders and value tell one story and nothing weighty speaks against it.
@@ -2700,6 +2702,7 @@ def daily_thesis(watch_stocks, stocks_out, events, forecasts, analysis, now, clo
                  "today": today, "price_stats": stats, "sentiment": o.get("sentiment"),
                  "key_figures": thesis_figures((fund or {}).get(st["id"]), o.get("price"), o.get("currency")),
                  "dividends": [{"ex_day": x["d"], "pct_of_price": round(100 * (1 - x["k"]), 1)} for x in (o.get("divs") or [])[-3:]],
+                 "coming": safe(dates_ahead.facts, now, st, st.get("category")) or [],
                  "short_term_forecast": o.get("forecast"),
                  "forecast_track_record": {"checked": len(done), "correct": sum(f["outcome"] == "correct" for f in done)},
                  **thesis_news(st, events, kept, by_id, now)}
@@ -5047,13 +5050,27 @@ def reacting_to_results(events, sid, now):
 STUDY_HOUR = 4            # Israel time: by then last night's New York bars are in
 
 
+def year_ranges(bars, tickers, today):
+    """{ticker: [low, high]} of the last 365 days for the Tel Aviv stocks, in shekels, from the bars kept here. Yahoo's own 52-week
+    range mixes shekels and agorot where a stock's quotes changed unit within the year: on Jan 2 2027 Next Vision's low
+    stood at 2.17 (it was 152) and its high at 314.8 (it was 407), so the page and the analysis had it a third below its
+    high, and not half."""
+    first, out = (datetime.fromisoformat(today) - timedelta(days=365)).date().isoformat(), {}
+    for t in tickers:
+        b = (bars.get("t") or {}).get(t) or {}
+        rows = [(lo, hi) for d, lo, hi in zip(b.get("d") or [], b.get("l") or [], b.get("h") or []) if d > first and lo > 0]
+        if t.endswith(".TA") and len(rows) >= 150:
+            out[t] = [round(min(lo for lo, _ in rows) / 100, 2), round(max(hi for _, hi in rows) / 100, 2)]
+    return out
+
+
 def study_step(prev, res_info, stocks, today, hour):
     """Once a day, grade the forecasting model walk-forward on all the collected bars and keep the grades for
     the site and the nightly report. The fitted model itself goes to the research branch."""
     if not res_info or res_info.get("tickers", 0) < 0.9 * max(1, res_info.get("wanted", 1)):
         return None                                   # the bars are still being collected
     if (prev and (prev.get("trainedOn") == today or hour < STUDY_HOUR) and prev.get("tickers") == res_info.get("tickers")
-            and "filings" in prev and "dual" in prev and "rates" in prev and prev.get("resV") == RES_V and (prev.get("outside") is not None or not OUT_LIVE)):
+            and "filings" in prev and "dual" in prev and "rates" in prev and "ranges" in prev and prev.get("resV") == RES_V and (prev.get("outside") is not None or not OUT_LIVE)):
         return None
     bars = research.load(research.BARS, None)
     if not bars:
@@ -5065,7 +5082,7 @@ def study_step(prev, res_info, stocks, today, hour):
     sec = (research.load(research.ARCHIVE, {}) or {}).get("sec")
     filings = safe(fmodel.filing_study, bars, sec)
     early = (safe(fmodel.outside_study, bars, research.load(research.HOURS, None)) or {}) if OUT_LIVE else None     # {}: tried, not again today
-    return {"filings": filings, "dual": safe(fmodel.dual_study, bars), "rates": safe(fmodel.rate_study, bars) or {}, "results": safe(filing_dates, sec) or {}, "resV": RES_V, "outside": early, "trainedOn": today, "tickers": res_info.get("tickers"), "stockDays": m["stockDays"], "stocks": m["stocks"],
+    return {"ranges": safe(year_ranges, bars, [s["ticker"] for s in stocks if s.get("ticker")], today) or {}, "filings": filings, "dual": safe(fmodel.dual_study, bars), "rates": safe(fmodel.rate_study, bars) or {}, "results": safe(filing_dates, sec) or {}, "resV": RES_V, "outside": early, "trainedOn": today, "tickers": res_info.get("tickers"), "stockDays": m["stockDays"], "stocks": m["stocks"],
             "firstBar": res_info.get("firstBar"), "grades": m["grades"],
             "promoted": sorted(k for k, f in m["fits"].items() if f["promote"])}
 
@@ -5575,6 +5592,9 @@ def run(now=None):
                                 got_f[k] = round(got_f[k] / div, 2)
                         f0 = dict(got_f, day=today_il, v=FUND_V)
                         fund[st["id"]] = f0
+                year = ((state.get("study") or {}).get("ranges") or {}).get(st["ticker"])
+                if year and f0.get("hi52") and f0.get("lo52") and (f0["lo52"] < 0.5 * year[0] or f0["hi52"] < 0.9 * year[1]):
+                    f0.update(lo52=year[0], hi52=year[1])      # a break in the source's units: see year_ranges
                 if f0:
                     out["fund"] = {k: v for k, v in f0.items() if k not in ("day", "v")}
                 if st["id"] in reddit_now and reddit_now[st["id"]].get("count") is not None:
@@ -6113,12 +6133,13 @@ def run(now=None):
             parts_msg.append(f"ועוד {len(alerts) - 10} התראות בסריקה הזאת, כולן באתר: {SITE_URL}")
         if hour_il in DIGEST_HOURS and state.get("lastDigest") != digest_key:
             opened = safe(preopen.morning, state.get("preopen")) if hour_il == DIGEST_HOURS[0] else ""
-            summary.append(digest(stocks_out, events, now, [*market_line(bench, future, now), *([opened] if opened else [])]))
+            due = safe(dates_ahead.morning, now, stocks_out, esc, default=[]) if hour_il == DIGEST_HOURS[0] else []
+            summary.append(digest(stocks_out, events, now, [*market_line(bench, future, now), *([opened] if opened else []), *(due or [])]))
             if hour_il == DIGEST_HOURS[-1] and kpis:   # the evening digest carries the day's improvement report
                 report = safe(improvement_report, kpis, lessons, paper_sum, now, state.get("study"), state.get("research"))
                 if report:
                     summary.append(report)
-                summary += [x for x in [safe(tuesday.evening, tue_sum, today_il, pct)] if x]
+                summary += [x for x in [safe(tuesday.evening, tue_sum, today_il, pct), safe(dates_ahead.runs_out, now)] if x]
         if not quiet:
             parts_msg, summary = parts_msg + summary, []
     message = "\n\n".join(parts_msg + summary) or None
@@ -6211,7 +6232,7 @@ def run(now=None):
                                   "sp500": day_change(bench.get("^GSPC")), "ta125": day_change(bench.get("^TA125.TA"))}},
               "stocks": stocks_out, "updates": [{k: v for k, v in e.items() if k != "snippet"} for e in sorted(events + shown, key=lambda e: e["at"], reverse=True)], "forecasts": forecasts, "weights": weights, "model": model,
               "reactions": reactions, "lessons": trim_lessons(lessons), "adjust": ADJ,
-              "search": search_info, "paper": paper_sum, "tuesday": tue_sum, "preopen": safe(preopen.summary, state.get("preopen"), state.get("study")), "kpi": kpis[-60:], "research": state.get("research"), "study": state.get("study"),
+              "search": search_info, "paper": paper_sum, "tuesday": tue_sum, "preopen": safe(preopen.summary, state.get("preopen"), state.get("study")), "ahead": safe(dates_ahead.rows, now, stocks_out, 21), "kpi": kpis[-60:], "research": state.get("research"), "study": state.get("study"),
               "backfill": {k: v for k, v in (state.get("backfill") or {}).items() if k != "queue"}}
     private = {"unexplained": unexplained[-60:], "learnedQueries": learned, "alerted": alerted,
                "lastDigest": state.get("lastDigest"), "seen": seen, "tgOffset": state.get("tgOffset", 0),

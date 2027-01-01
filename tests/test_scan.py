@@ -867,6 +867,12 @@ assert st13["trainedOn"] == "2026-12-14" and st13["grades"] and st13["promoted"]
 assert scan.study_step(st13, {"tickers": 11, "wanted": 11}, [], "2026-12-14", 12) is None, "once a day"
 assert scan.study_step(st13, {"tickers": 11, "wanted": 11}, [], "2026-12-15", 2) is None, "not before the night's bars are in"
 assert scan.study_step(st13, {"tickers": 11, "wanted": 11}, [], "2026-12-15", 5)["trainedOn"] == "2026-12-15"
+# the year's range of a Tel Aviv stock out of the bars kept here, in shekels
+_d = [(datetime(2026, 1, 5) + timedelta(days=i)).date().isoformat() for i in range(360)]
+_b = {"t": {"NXSN.TA": {"d": _d, "l": [40000.0 - i * 60 for i in range(360)], "h": [40700.0 - i * 60 for i in range(360)]}, "NEW.TA": {"d": _d[-60:], "l": [100.0] * 60, "h": [120.0] * 60},
+            "AMD": {"d": _d, "l": [1.0] * 360, "h": [2.0] * 360}}}
+assert scan.year_ranges(_b, ["NXSN.TA", "NEW.TA", "AMD", "GONE.TA"], "2026-12-31") == {"NXSN.TA": [184.6, 407.0]}, "a young stock and the American ones keep Yahoo's"
+assert "ranges" in scan.study_step(None, {"tickers": 11, "wanted": 11, "firstBar": "2022-01-03"}, [], "2026-12-14", 9)
 print("news-trust and study checks passed")
 
 
