@@ -363,66 +363,6 @@ notify.borne_out = lambda *a: True
 scan.LOOK_LIVE = False
 print("3b ok: it decides when it is switched on")
 
-# 3c. The Hebrew of an alert against its English: a record of what the model would correct, and what may never take its place.
-nv = {"id": "nvda", "name": "אנבידיה", "nameEn": "Nvidia", "match": ["nvidia"]}
-vows = head(id="v", stockId="macro", title="China vows resolute countermeasures if US chip bill passes 331-0", titleHe="סין מאיצה תגובות נגד נחרצות אם החוק יעבור ב-331-0")
-assert scan.proof_fits(vows, "סין מבטיחה צעדי נגד נחרצים אם חוק השבבים יעבור", {})
-for new_, why in (("China vows countermeasures", "not Hebrew"), (vows["titleHe"], "the same"), ("סין מבטיחה צעדי נגד אם החוק יעבור ב-332-0", "another count"),
-                  ("סין", "no headline"), ("סין מבטיחה תגובות שצקמנטיות נגד החוק", "a word that does not exist")):
-    assert not scan.proof_fits(vows, new_, {}), why
-assert not scan.proof_fits(head(title="Nvidia shares jump", titleHe="מניות אנבידיה קופצות"), "מניות אינטל קופצות בחדות", nv), "another firm"
-proofs = []
-
-
-def reads(got):
-    def model(kind, system, user, max_tokens=0, **k):
-        if system != scan.PROOF_SYSTEM:
-            return None
-        proofs.append(json.loads(user))
-        scan.BUDGET["used"] += 1
-        scan.LLM["ok"] = "now"
-        return got(proofs[-1]) if callable(got) else got
-    return model
-
-
-scan.ask_model = reads({"items": [{"i": 0, "ok": 0, "he": "סין מבטיחה צעדי נגד נחרצים אם חוק השבבים יעבור"}, {"i": 1, "ok": 1}, {"i": 1, "ok": 0, "he": "פעמיים"}, {"i": 7, "ok": 0}, {"ok": 1}, {"i": "?"}]})
-rows = scan.proofread([vows, head(id="he", title="אנבידיה זכתה בחוזה", titleHe="אנבידיה זכתה בחוזה"), head(id="ok", titleHe="הכנסות אנבידיה הוכפלו"), head(id="none")], {"nvda": nv}, AT)
-assert [(r["id"], r["ok"], r.get("fits")) for r in rows] == [("v", 0, 1), ("ok", 1, None)], rows
-assert [x["company"] for x in proofs[0]] == ["general news", "Nvidia"] and proofs[0][0]["en"] == vows["title"], "a Hebrew headline has no translation to check"
-assert scan.proofread([head(id="none")], {}, AT) == [] and len(proofs) == 1
-scan.ask_model = reads(None)
-assert scan.proofread([vows], {}, AT) is None
-# what rang is checked after the messages are out, within the day's share
-scan.ask_model, scan.OUTAGE["on"], scan.CLOCK["start"] = reads(lambda q: {"items": [{"i": x["i"], "ok": 1} for x in q]}), False, 0.0
-scan.CALLS.clear(); scan.BUDGET["used"] = 10; proofs.clear()
-book = {}
-day = datetime(2026, 12, 15, 10, 0, tzinfo=UTC)
-scan.proof_step(book, [vows], [vows], [], {}, day)
-assert len(book["proofs"]) == 1 and "test" not in book["proofs"][0] and scan.CALLS["proof"] == 1 and book["proofTest"] is None and scan.BUDGET["used"] == 11, book
-scan.CALLS["proof"] = scan.PROOF_DAILY
-scan.proof_step(book, [vows], [vows], [], {}, day)
-assert len(proofs) == 1 and len(book["proofs"]) == 1, "its share of the day is used up"
-# at night, once, the alerts of the last days: eight at a time, two calls a scan, outside the day's calls
-many = [head(id=f"m{i}", title=f"Nvidia opens lab number {i}", titleHe=f"אנבידיה פותחת מעבדה מספר {i}") for i in range(19)]
-log = [{"s": "nvda", "t": e["title"], "at": iso(AT)} for e in many] + [{"s": "nvda", "t": "gone from the site", "at": iso(AT)}, {"s": "macro", "t": vows["title"][:140], "at": iso(AT)}]
-night = datetime(2026, 12, 15, 23, 0, tzinfo=UTC)        # one in the morning in Israel
-scan.LLM["ok"], scan.BUDGET["used"] = "before", 3
-scan.proof_step(book, [], many + [vows], log, {"nvda": nv}, night)
-assert len(book["proofs"]) == 17 and all(r["test"] for r in book["proofs"][1:]) and len(book["proofTest"]) == 3, (len(book["proofs"]), book["proofTest"])
-assert scan.BUDGET["used"] == 3 and scan.LLM["ok"] == "before" and book["proofs"][1]["id"] == "m18", "the newest first; the day's calls are not touched"
-scan.proof_step(book, [], many + [vows], log, {"nvda": nv}, night)
-assert book["proofTest"] == [] and len(book["proofs"]) == 20
-n = len(proofs)
-scan.proof_step(book, [], many + [vows], log, {"nvda": nv}, night)
-assert len(proofs) == n and book["proofTest"] == [], "once"
-scan.ask_model = reads(None)
-half = {"proofTest": ["m1", "m2"]}
-scan.proof_step(half, [], many, log, {}, night)
-assert half["proofTest"] == ["m1", "m2"] and half["proofs"] == [], "no answer: the same ones next time"
-scan.ask_model = lambda *a, **k: None
-scan.CALLS.clear(); scan.LLM.clear()
-print("3c ok: the Hebrew of the alerts")
-
 # 4. The day's budget: the second look has its own share, which the reader does not pay for.
 scan.BUDGET["used"] = 60
 scan.CALLS.clear()

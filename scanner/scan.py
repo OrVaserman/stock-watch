@@ -25,6 +25,7 @@ import dividends
 import hebrew
 import model as fmodel
 import paper
+import proof
 import research
 import sources
 
@@ -81,7 +82,7 @@ JUDGE_START = 8           # ... and what of these may be used straight after mid
                           # 38 had their second look with these numbers; 43 would have with 185, 40 and 12, once it is known that
                           # the free allowance bears them
 MEND_DAILY = 6            # of the next line's calls, for correcting broken Hebrew words (mend)
-PROOF_DAILY = 12          # and for checking the Hebrew of the alerts against their English (proofread)
+PROOF_DAILY = 12          # and for checking the Hebrew of the alerts against their English (proof.py)
 MODEL_RESERVE = 40 + PROOF_DAILY      # kept for the analyses, digests, post-mortems and the nightly review (37 on Dec 22, their
                           # busiest day): headline reading stops short of it, and it is paced through the day so
                           # evening news is read by the model too
@@ -2308,89 +2309,80 @@ def verdict(looks, eid, rang):
     return "again" if v and v.get("sure") and (v["same"] or v.get("ofId") in rang) else ""
 
 
-PROOF_SYSTEM = """You check the Hebrew of news alerts for a private investor in Israel. Every item has the English headline ("en"), the company it is about, and the Hebrew headline written for it ("he").
-For each decide "ok":
-- 1 when the Hebrew says what the English says, in correct and natural Hebrew. It may be shorter and leave details out; other words for the same thing are fine.
-- 0 when it says something else: the wrong one did it or it happened to the wrong one, a verb with another meaning, more or less certain than the English, a company's name taken for common words, a figure that is not the headline's; or when it has a word that does not exist, a word missing, or a slip of typing.
-Only when "ok" is 0 add "he": the headline in plain, correct Hebrew, at most 110 characters, that says what the English says and nothing it does not. Keep the names of companies and people as the given Hebrew writes them, unless they are what is wrong; a name with no common Hebrew form stays in Latin letters. Figures in digits.
-Examples. "Acme vows to fight ruling" as "Acme ממהרת להילחם בפסיקה" is 0: vows is מבטיחה. "Cloud Nine shares jump 9%" as "מניות הענן קופצות ב-9%" is 0: Cloud Nine is a company. "Acme beats estimates as chip sales double" as "Acme עקפה את התחזיות" is 1.
-Return only JSON: {"items":[{"i":0,"ok":1},{"i":1,"ok":0,"he":"..."}]}, one entry for every item."""
-PROOF_LIVE = False        # does its Hebrew go out with the alert? Not yet: a record first ("proofs"), read by hand
-PROOF_ITEMS, PROOF_KEEP = 8, 200
-PROOF_NIGHT, PROOF_A_SCAN = (0, 7), 2      # the alerts of the last days are given to it once, in these hours in Israel, outside the day's calls
+PROOF_V = 2               # the rules of proof.py that the record in the state was made by: with other ones it starts anew
+PROOF_KEEP = 260          # rows of it
+PROOF_TEST = (88, 80)     # what it is tried on once: headlines that never rang, and the last alerts
+PROOF_A_SCAN, SLIPS_A_SCAN = 2, 3      # calls a scan for that trial, and analyses read in one call
 
 
-def proof_fits(e, new, st):
-    """May this Hebrew stand in place of the one a headline has? It is Hebrew, of a headline's length, names no other firm,
-    has no broken word that was not there before and no figure that neither the English nor the old Hebrew has."""
-    digits = lambda t: set(re.findall(r"\d+(?:\.\d+)?", str(t or "").replace(",", "")))
-    was = e.get("titleHe") or ""
-    return bool(HEB_RE.search(new)) and 8 <= len(new) <= 170 and new != was and not digits(new) - digits(e["title"]) - digits(was) \
-        and not set(hebrew.broken(new)) - set(hebrew.broken(was)) and not wrong_name(e["title"], new, st or {})
+def translated(e):
+    return bool(HEB_RE.search(e.get("titleHe") or "")) and not HEB_RE.search(e["title"])
 
 
-def proofread(items, stocks_by_id, now):
-    """What the model says of the Hebrew of these headlines, as rows for the record: {"at", "id", "s", "en", "was", "ok"}, with "he"
-    (its correction) and "fits" (proof_fits) where it finds a fault. None without an answer. Of 114 alerts of Dec 21 to 31,
-    2026 read by hand about one in sixteen said something else than its headline: "China vows countermeasures" went out as
-    "China speeds up", "Critical Metals jumps 20%", a company, as the shares of the critical metals."""
-    items = [e for e in items if HEB_RE.search(e.get("titleHe") or "") and not HEB_RE.search(e["title"])][:PROOF_ITEMS]
-    if not items:
-        return []
-    who = lambda e: (stocks_by_id.get(e["stockId"]) or {}).get("nameEn") or (stocks_by_id.get(e["stockId"]) or {}).get("name") or "general news"
-    got = ask_model(CLASSIFY_MODELS, PROOF_SYSTEM, json.dumps([{"i": i, "company": who(e), "en": bare_title(e["title"], e.get("source", "")), "he": e["titleHe"]}
-                                                               for i, e in enumerate(items)], ensure_ascii=False), max_tokens=4000, models=2)
-    if not got:
-        return None
-    rows = []
-    for item in got.get("items") or [] if isinstance(got, dict) else []:
-        try:
-            i = int(item["i"])
-            e = items[i] if i >= 0 else None
-        except (KeyError, IndexError, TypeError, ValueError):
-            continue
-        if not e or any(r["id"] == e["id"] for r in rows):
-            continue
-        row = {"at": iso(now), "id": e["id"], "s": e["stockId"], "en": clip(e["title"], 160), "was": clip(e["titleHe"], 200), "ok": int(item.get("ok") in (1, True, "1"))}
-        new = clean_he(str(item.get("he") or "").strip())
-        if not row["ok"] and new:
-            row.update(he=clip(new, 200), fits=int(proof_fits(e, new, stocks_by_id.get(e["stockId"]))))
-        rows.append(row)
-    return rows
+def proof_ask(system, items, room):
+    got = ask_model(CLASSIFY_MODELS, system, json.dumps(items, ensure_ascii=False), max_tokens=room, models=2)
+    if got:
+        CALLS["proof"] = CALLS.get("proof", 0) + 1
+    return got
 
 
-def proof_step(state, rang, kept, told_log, stocks_by_id, now):
-    """After the messages are out: have the Hebrew of what rang in this scan checked, for the record; and at night, once,
-    that of the alerts of the last days, so that there is something to judge it by. These last are not taken from the
-    day's calls, nor do they count as a sign of life from the reader."""
-    rows, test = list(state.get("proofs") or []), state.get("proofTest")
+def proofread(evs, stocks_by_id, now):
+    """What the check finds in the Hebrew of these headlines (proof.headlines), as rows for the record. None without an answer."""
+    by_id = {e["id"]: e for e in evs if translated(e)}
+    st = lambda e: stocks_by_id.get(e["stockId"]) or {}
+    got = proof.headlines([{"id": e["id"], "company": st(e).get("nameEn") or st(e).get("name") or "general news", "en": bare_title(e["title"], e.get("source", "")),
+                            "he": e["titleHe"]} for e in by_id.values()], proof_ask,
+                          lambda eid, new: not wrong_name(by_id[eid]["title"], new, st(by_id[eid])))      # names no other firm
+    return None if got is None else [dict({"at": iso(now), "s": by_id[r["id"]]["stockId"]}, **r) for r in got]
+
+
+def thesis_texts(a):
+    """The texts of a company's analysis that are shown: [(field, place, text)]."""
+    return [("summary", 0, a.get("summary") or "")] + [(f, i, x) for f in ("bull", "bear", "watch") for i, x in enumerate(a.get(f) or [])]
+
+
+def proof_trial(events, told_log, have):
+    """What the check is tried on: [["A", id]] for headlines of weight 3 and up that never rang, chosen by their ids' hash, and
+    [["B", id]] for the last alerts."""
+    told = [(t["s"], t["t"]) for t in reversed(told_log)]
+    by_title = {(e["stockId"], e["title"][:140]): e for e in events if translated(e) and e["id"] not in have}
+    quiet = [e for k, e in by_title.items() if k not in set(told) and e.get("weight", 1) >= 3 and e.get("classifiedBy") == "model"]
+    quiet.sort(key=lambda e: hashlib.sha1(e["id"].encode()).hexdigest())
+    return [["A", e["id"]] for e in quiet[:PROOF_TEST[0]]] + [["B", by_title[k]["id"]] for k in told if k in by_title][:PROOF_TEST[1]]
+
+
+def proof_step(state, rang, kept, told_log, stocks_by_id, analysis, now):
+    """Record only, after the messages are out: what the check of the Hebrew would change in the alerts of this scan, and once, for
+    something to judge it by, in proof_trial's headlines and in the analyses of the day. The trial's calls are not taken from
+    the day's, nor do they count as a sign of life from the reader."""
+    if state.get("proofV") != PROOF_V:
+        state.update(proofV=PROOF_V, proofs=[], slips=[], proofTest=None, slipTest=None)
+    rows, slips, test, left = list(state["proofs"]), list(state["slips"]), state.get("proofTest"), state.get("slipTest")
     slow = lambda: OUTAGE["on"] or (CLOCK["start"] and time.monotonic() - CLOCK["start"] > MODEL_SECONDS / 2)
     if rang and CALLS.get("proof", 0) < PROOF_DAILY and not slow():
-        got = proofread(rang, stocks_by_id, now)
-        if got is not None:
-            CALLS["proof"] = CALLS.get("proof", 0) + 1
-            rows += got
-    hour = now.astimezone(IL).hour
-    if PROOF_NIGHT[0] <= hour < PROOF_NIGHT[1] and (test is None or test):
-        by_title = {(e["stockId"], (e.get("title") or "")[:140]): e for e in kept}
-        if test is None:
-            have = {r["id"] for r in rows}
-            test = [e["id"] for e in (by_title.get((t["s"], t["t"])) for t in reversed(told_log)) if e and e["id"] not in have
-                    and HEB_RE.search(e.get("titleHe") or "") and not HEB_RE.search(e["title"])]
-        by_id, used = {e["id"]: e for e in kept}, BUDGET["used"]
-        mine = {k: LLM.get(k) for k in ("ok", "model", "error")}
-        for _ in range(PROOF_A_SCAN):
-            if not test or slow():
-                break
-            got = proofread([by_id[i] for i in test[:PROOF_ITEMS] if i in by_id], stocks_by_id, now)
-            if got is None:
-                break
-            rows += [dict(r, test=1) for r in got]
-            test = test[PROOF_ITEMS:]
-        BUDGET["used"] = used
-        for k, v in mine.items():
-            LLM.pop(k, None) if v is None else LLM.update({k: v})
-    state["proofs"], state["proofTest"] = rows[-PROOF_KEEP:], test
+        rows += proofread(rang, stocks_by_id, now) or []
+    used, calls, mine = BUDGET["used"], CALLS.get("proof"), {k: LLM.get(k) for k in ("ok", "model", "error")}
+    test = proof_trial(kept, told_log, {r["id"] for r in rows}) if test is None else test
+    by_id = {e["id"]: e for e in kept}
+    for _ in range(PROOF_A_SCAN):
+        part = test[:proof.ITEMS]
+        got = proofread([by_id[i] for _, i in part if i in by_id], stocks_by_id, now) if part and not slow() else None
+        if got is None:
+            break
+        rows += [dict(r, test=next(k for k, i in part if i == r["id"])) for r in got]
+        test = test[proof.ITEMS:]
+    left = sorted(analysis) if left is None else left
+    lines = [(sid, *x) for sid in left[:SLIPS_A_SCAN] for x in thesis_texts(analysis.get(sid) or {}) if x[2]]
+    got = proof.texts([x[3] for x in lines], proof_ask) if lines and not slow() else None
+    if got is not None:
+        slips += [dict({"at": iso(now), "s": lines[r["i"]][0], "f": f"{lines[r['i']][1]}.{lines[r['i']][2]}", "was": lines[r["i"]][3]},
+                       wrong=r["wrong"], right=r["right"], ok=r["ok"]) for r in got[0]]
+    if got is not None or not lines:
+        left = left[SLIPS_A_SCAN:]
+    BUDGET["used"] = used
+    for book, k, v in [(CALLS, "proof", calls), *((LLM, k, v) for k, v in mine.items())]:
+        book.pop(k, None) if v is None else book.update({k: v})
+    state.update(proofs=rows[-PROOF_KEEP:], proofTest=test, slips=slips[-PROOF_KEEP:], slipTest=left)
 
 
 SEARCH_TERMS_SYSTEM = """You help a news scanner not miss material news about one listed company.
@@ -5948,7 +5940,7 @@ def run(now=None):
         borne(late, batch["items"], stocks_by_id, weigh or notify.term_weights(x["title"] for x in events), told_log)
         judged += [look_row(batch["at"], e, e["live"], late.get(e["id"])) for e in batch["items"]]
     if not first_run:
-        safe(proof_step, state, [e for e in new_events if e["id"] in rang], events + shown, told_log, stocks_by_id, now)       # record only: the messages are out
+        safe(proof_step, state, [e for e in new_events if e["id"] in rang], events + shown, told_log, stocks_by_id, analysis, now)       # record only: the messages are out
     judged = judged[-JUDGED_KEEP:]
     if not MEND_LIVE:                      # the messages are out: what would it correct, and how?
         safe(mend, events, analysis, set(), state, now)
@@ -5996,7 +5988,7 @@ def run(now=None):
     private = {"unexplained": unexplained[-60:], "learnedQueries": learned, "alerted": alerted,
                "lastDigest": state.get("lastDigest"), "seen": seen, "tgOffset": state.get("tgOffset", 0),
                "tgChat": TG["chat"],
-               "modelUse": {k: v for k, v in sorted(dict(use_days, **{today_il: USE}).items())[-14:]}, "modelLimits": dict(LIMITS), "heOk": state.get("heOk") or [], "heSeen": state.get("heSeen") or [], "mended": ((state.get("mended") or []) + MENDED)[-60:], "judged": judged, "lookLater": look_later, "proofs": state.get("proofs") or [], "proofTest": state.get("proofTest"),
+               "modelUse": {k: v for k, v in sorted(dict(use_days, **{today_il: USE}).items())[-14:]}, "modelLimits": dict(LIMITS), "heOk": state.get("heOk") or [], "heSeen": state.get("heSeen") or [], "mended": ((state.get("mended") or []) + MENDED)[-60:], "judged": judged, "lookLater": look_later, **{k: state.get(k) for k in ("proofV", "proofs", "proofTest", "slips", "slipTest")},
                "modelCalls": {today_il: BUDGET["used"]}, "calls": dict(CALLS, day=today_il), "llm": dict(LLM, day=today_il),
                "reactions": REACT, "scanN": scan_n, "bench": bench, "fund": fund,
                "newsPauseUntil": state.get("newsPauseUntil"), "sources": sources_state, "cik": state.get("cik"),
