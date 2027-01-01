@@ -1949,7 +1949,8 @@ GUIDE_DOWN_RE = re.compile(r"\b(?:cut\w*|lower\w*|slash\w*|trim\w*|reduc\w+)\b|�
 # A headline that only tells that a chief is back in office, from its first words to its end; and one that tells that a chief left.
 BACK_RE = re.compile(r"^(?:\W*\w[\w.&'’-]*\s+){1,4}(?:reinstates|returns as|returns to (?:the )?(?:helm|post|job|role)|(?:is |was )?reinstated as|is back as)\b[^:;|—–]*$|"
                      r"^[^:;|—–]{0,40}(?:מחזירה|החזירה|חוזר|חזר|שב|הוחזר)\b[^:;|—–]{0,40}(?:לתפקיד|לכהן|למנכ)[^:;|—–]*$", re.I)
-GONE_RE = re.compile(r"\b(?:resign(?:s|ed)|step(?:s|ped) (?:down|aside)|oust(?:s|ed)|fire[sd]|quits?|(?:is|are) out (?:at|as))\b|מתפטר|התפטר|פורש|פרש|הודח|פוטר", re.I)
+GONE_RE = re.compile(r"\b(?:resign(?:s|ed)|step(?:s|ped) (?:down|aside)|oust(?:s|ed)|fire[sd]|quits?|departs|(?:is|are) out (?:at|as))\b|"
+                     r"(?<![א-ת])(?:מתפטר|התפטר|פורש|פרש|הודח|פוטר)(?![א-ת])", re.I)
 CHIEF_BACK_RE = re.compile(r"\breinstat\w*|\b(?:returns?|returned|returning|back) as\b|\breturn(?:s|ed)? to (?:the )?(?:helm|post|job|role)\b|\breturn as\b|חוזר לתפקיד|חזר לתפקיד|חזרתו לתפקיד", re.I)
 GONE_DAYS = 14            # so lately must two outlets have told that he left for his return to be news again
 GUIDE_DAYS, GUIDE_OUTLETS = 10, 3     # days after results in which the change of guidance told with them is reported; outlets at once: it is new
@@ -1960,11 +1961,25 @@ def guided(title):
     return bool(GUIDE_UP_RE.search(title)) - bool(GUIDE_DOWN_RE.search(title)) if GUIDE_RE.search(title) else 0
 
 
-def mark_retold(new_events, archive, stocks_by_id, dates):
+def who_came_back(rows, st):
+    """The surname of the one these headlines on a chief's return are about: that of the full name most of them have. "" in doubt."""
+    firm, seen = {w.lower() for w in re.findall(r"[A-Za-z]+", (st or {}).get("nameEn") or "")}, {}
+    for x in rows:
+        for a, b in set(re.findall(r"(?=\b([A-Z][a-z]+) ([A-Z][a-z]+)\b)", x["title"])):
+            if not {a.lower(), b.lower()} & firm:
+                seen.setdefault((a, b), set()).add(x.get("source"))
+    best = max(seen, key=lambda k: len(seen[k]), default=None)
+    return best[1] if best and len(seen[best]) >= 2 else ""
+
+
+def mark_retold(new_events, archive, stocks_by_id, dates, recent=()):
     """Remember on a new headline that would ring the day its story was first told, when the archive shows that it was told
     more than three days ago (the told list's reach) and the headline adds nothing. Three kinds, all without the model:
-    - the return of a chief who is back already: two outlets told of it, and none since that he left again. On Jan 1 2027
-      "Nvidia reinstates Jensen Huang as CEO" rang, found within two hours of its date, for the news of Nov 24;
+    - the return of a chief who is back already: two outlets told of it, and no two since that he left again. On Jan 1 2027
+      "Nvidia reinstates Jensen Huang as CEO" rang, found within two hours of its date, for the news of Nov 24. And, where a
+      chief came back in the last three months, that he leaves, as long as one lesser outlet alone says so (recent: the
+      headlines of the last days): the pages of his first departure come round with new dates, and a second one would be
+      everywhere within minutes, when the next report of it rings;
     - a sum of money or a vote, all of whose telling was done before (notify.nothing_new);
     - a change of guidance in the direction already reported with the last results. told_long_ago leaves every change of
       guidance alone, since one may come ahead of its filing; on Dec 30 2026 "Palantir lifts 2026 guidance after 95.9%
@@ -1973,21 +1988,26 @@ def mark_retold(new_events, archive, stocks_by_id, dates):
     asked = [e for e in new_events if e.get("weight", 1) >= 3 and e.get("kind") not in ("move", "opinion", "recap") and not e.get("first")]
     figure = lambda e: any(notify.FIGURE_RE.fullmatch(w) for w in notify.gist(bare_title(e["title"], e.get("source", "")), own_words(stocks_by_id.get(e["stockId"]))))
     back = lambda e: e.get("rule") == "management" and bool(BACK_RE.search(bare_title(e["title"], e.get("source", ""))))
-    asked = [e for e in asked if (e.get("rule") == "earnings" and guided(e["title"])) or figure(e) or back(e)]
+    gone = lambda e: e.get("rule") == "management" and bool(GONE_RE.search(e["title"])) and not CHIEF_BACK_RE.search(e["title"])
+    asked = [e for e in asked if (e.get("rule") == "earnings" and guided(e["title"])) or figure(e) or back(e) or (gone(e) and e["stockId"] != "macro")]
     kept = (archive() or []) if asked else []
     weigh = None
     for e in asked:
         sid, at, title = e["stockId"], parse_iso(e["at"]), bare_title(e["title"], e.get("source", ""))
         own = [x for x in kept if x["stockId"] == sid and x["id"] != e["id"] and not x.get("past")]
-        if back(e):
+        if back(e) or gone(e):
             then = [x for x in own if RETOLD_FROM < at - parse_iso(x["at"]) < timedelta(days=CHIEF_DAYS) and x.get("rule") == "management" and CHIEF_BACK_RE.search(x["title"])]
             filed = dates.get((stocks_by_id.get(sid) or {}).get("ticker")) or {}
-            gone = {x.get("source") for x in [*own, *new_events] if x["stockId"] == sid and x.get("rule") == "management" and not x.get("past")
-                    and x.get("weight", 1) >= 4 and timedelta(0) <= at - parse_iso(x["at"]) < timedelta(days=GONE_DAYS) and GONE_RE.search(x["title"])
-                    and not CHIEF_BACK_RE.search(x["title"]) and not told_long_ago(x, filed, [])}
-            if len({x.get("source") for x in then}) >= 2 and len(gone) < 2:
+            # who else says that he left: around a departure, or lately before a return. Reports that were old themselves do not count
+            near = lambda x: -timedelta(hours=1) <= at - parse_iso(x["at"]) < timedelta(days=GONE_DAYS) if back(e) else abs(at - parse_iso(x["at"])) <= timedelta(days=1)
+            say = {x.get("source") for x in [*own, *new_events, *recent] if x["stockId"] == sid and gone(x) and near(x) and (x.get("was") or x).get("weight", 1) >= 4
+                   and not told_long_ago({k: v for k, v in x.items() if k != "first"}, filed, [])}
+            name = who_came_back(then, stocks_by_id.get(sid))
+            if len({x.get("source") for x in then}) >= 2 and len(say) < 2 and (
+                    (back(e) and (HEB_RE.search(title) or name in title)) or (gone(e) and name and name in title and e.get("quality", 0) < 0.9)):
                 e["first"] = min(x["at"] for x in then)
-            continue
+            if back(e) or e.get("first"):
+                continue
         way, last = guided(title), (dates.get((stocks_by_id.get(sid) or {}).get("ticker")) or {}).get("last")
         if e.get("rule") == "earnings" and way and last and at - parse_iso(last) > timedelta(days=GUIDE_DAYS):
             since = parse_iso(last) - timedelta(days=1)
@@ -5168,7 +5188,7 @@ def run(now=None):
     filed_dates, shelf = (state.get("study") or {}).get("results") or {}, []
     kept_rows = lambda: shelf or shelf.extend((research.load(research.ARCHIVE, {}) or {}).get("events") or []) or shelf      # read once a scan, and only when asked
     safe(mark_redated, new_events, kept_rows)
-    safe(mark_retold, new_events if state.get("retoldV") == RETOLD_V else events + new_events, kept_rows, stocks_by_id, filed_dates)
+    safe(mark_retold, new_events if state.get("retoldV") == RETOLD_V else events + new_events, kept_rows, stocks_by_id, filed_dates, events)
     mark_old_news(events + new_events, stocks_by_id, filed_dates, filed_at, results_on)
     in_memory = events
     events = retain_events(events + new_events, now)
