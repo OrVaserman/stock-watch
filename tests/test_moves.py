@@ -287,4 +287,21 @@ assert "change_last_session_pct" in fa and "change_today_pct" not in fa and "cha
 assert "change_last_session_pct" in asked["system"]
 scan.ask_model, scan.llm_ready = (lambda *a, **k: None), (lambda: False)
 print("9 ok: yesterday's change is not reported as today's")
+
+# 10. Hapoalim jumps, and no other bank is on the list: the alert says whether the others did
+sent.clear()
+scan.STATE.write_text('{"seen": ["earlier"]}')
+scan.fetch_news = lambda *a, **k: []
+tues = datetime(2026, 12, 29, 12, 0, tzinfo=timezone.utc)
+quiet, jump = prices(tues, (0.1,), (0.1, 0.2)), prices(tues, (0.1,), (0.1, 4.0))
+asked_ = []
+scan.fetch_prices = lambda t: asked_.append(t) or (jump if t in ("POLI.TA", "LUMI.TA", "DSCT.TA", "MZTF.TA") else quiet)(t)
+scan.run(tues)
+text = "\n".join(sent)
+assert "בנק הפועלים" in text and "מניות בנקים אחרות: " in text and "לאומי" in text and "נראה כמו תנועה של כל הענף" in text, text
+assert {"LUMI.TA", "FIBI.TA"} <= set(asked_)
+asked_.clear()
+scan.run(tues + timedelta(minutes=5))
+assert not {"LUMI.TA", "FIBI.TA"} & set(asked_), "the others are asked only for an alert"
+print("10 ok: the other banks when one of them jumps")
 print("ALL OK")

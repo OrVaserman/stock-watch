@@ -28,6 +28,8 @@ FEEDS = [
      "url": "https://www.globes.co.il/webservice/rss/rssfeeder.asmx/FeederNode?iID=2"},
     {"id": "ynet", "name": "ynet כלכלה", "source": "ynet", "macro": True, "url": "https://www.ynet.co.il/Integration/StoryRss6.xml"},
     {"id": "maariv", "name": "מעריב כלכלה", "source": "מעריב", "macro": True, "url": "https://www.maariv.co.il/rss/rssfeedskalkalabaarez"},
+    {"id": "funder", "name": "פאנדר", "source": "פאנדר", "url": "https://www.funder.co.il/rssNews.aspx"},
+    {"id": "calcalist", "name": "כלכליסט", "source": "כלכליסט", "macro": True, "url": "https://www.calcalist.co.il/GeneralRSS/0,16335,L-8,00.xml"},
     # TheMarker's feed (themarker.com/srv/tm-all-articles) was tried on Dec 22 for the Tel Aviv companies and
     # answered HTTP 403 to the scanner, like Maya and GlobeNewswire before it: not read.
     # GlobeNewswire's feed answered HTTP 403 to the scanner on every day from Dec 12 to Dec 21 and was removed;
@@ -48,10 +50,9 @@ FEEDS = [
      "url": "https://www.defensenews.com/arc/outboundfeeds/rss/category/industry/?outputType=xml"},
     {"id": "twz", "name": "The War Zone", "source": "The War Zone", "lead": True, "url": "https://www.twz.com/feed"},
     {"id": "orangeslices", "name": "OrangeSlices AI, חוזים ממשלתיים", "source": "OrangeSlices AI", "lead": True, "url": "https://orangeslices.ai/feed/"},
-    {"id": "govconwire", "name": "GovConWire", "source": "GovConWire", "lead": True, "url": "https://www.govconwire.com/feed/"},
     {"id": "dronexl", "name": "DroneXL", "source": "DroneXL", "lead": True, "url": "https://dronexl.co/feed/"},
-    {"id": "israeldefense", "name": "ישראל דיפנס", "source": "ישראל דיפנס", "lead": True, "url": "https://www.israeldefense.co.il/rss.xml"},
-    # The Pentagon's own daily list of contracts (war.gov, ContentType=400) answered HTTP 403 on Jan 2 2027: the trade papers above tell of them
+    # Answered HTTP 403 to the scanner on Jan 2 2027, and are not read: the Pentagon's own daily list of contracts (war.gov,
+    # ContentType=400), GovConWire and Israel Defense
 ]
 LEAD = 260                   # letters of an article's opening in which a trade paper names the company it is about
 HALTS_URL = "https://www.nasdaqtrader.com/rss.aspx?feed=tradehalts"

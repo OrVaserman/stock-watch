@@ -1084,6 +1084,44 @@ _src = Path(scan.__file__).read_text(encoding="utf-8")
 assert "for e in feed.entries[:100]:" in _src and "entries[:100 if window else 30]" not in _src, "the whole feed is read"
 print("focus search checks passed")
 
+
+# ---- a bank's sector: read by its own name, looked up when the stock jumps ----
+asked = []
+def _sector(q, lang, window=None, fresh=False):
+    asked.append(q)
+    now_ = datetime(2026, 12, 29, 12, 0, tzinfo=timezone.utc)
+    return [{"title": t, "source": "כלכליסט", "url": "u", "at": now_} for t in
+            ("מס הבנקים אושר בוועדת הכספים", "הבנקים המרכזיים צפויים להוריד ריבית", "בנק הפועלים ושאר הבנקים עלו", "הבורסה ננעלה בירידות")]
+_old_news, scan.fetch_news = scan.fetch_news, _sector
+bank = {"id": "poli", "name": "בנק הפועלים", "nameEn": "Bank Hapoalim", "category": "banks", "ticker": "POLI.TA", "queries": ["בנק הפועלים"], "match": ["הפועלים"]}
+_t = datetime(2026, 12, 29, 13, 0, tzinfo=timezone.utc)
+got = scan.collect_events(bank, set(), _t, full=True, sector=True)
+assert {e["title"]: (e.get("sect"), e.get("subject")) for e in got} == {"בנק הפועלים ושאר הבנקים עלו": (None, None), "מס הבנקים אושר בוועדת הכספים": (1, 1)}, got
+assert set(scan.SECTOR_NEWS[("banks", ".TA")]["queries"]) < set(asked)
+asked.clear()
+assert all(e["title"] != "מס הבנקים אושר בוועדת הכספים" for e in scan.collect_events(bank, set(), _t, full=True)) and asked and not set(asked) & set(scan.SECTOR_NEWS[("banks", ".TA")]["queries"]), (asked, "only in the wide scans")
+asked.clear()
+scan.collect_events(dict(bank, ticker="JPM"), set(), _t, full=True, sector=True)
+assert asked and not set(asked) & set(scan.SECTOR_NEWS[("banks", ".TA")]["queries"]), "the banks of Tel Aviv are not those of New York"
+scan.fetch_news = _old_news
+payloads = []
+_old_ask, scan.ask_model = scan.ask_model, lambda kind, system, user, **k: payloads.append(json.loads(user)) or {"items": []}
+scan.refine_with_model([dict(e) for e in got], {"poli": bank}, granted=1)
+assert sorted(bool(x.get("about")) for x in payloads[0]) == [False, True] and '"about": "sector"' in scan.CLASSIFY_SYSTEM
+scan.ask_model = _old_ask
+assert scan.reason_from(dict(got[1], sect=1), "poli", {}) == "ידיעה על הענף" and scan.reason_from({"stockId": "poli"}, "poli", {}) == ""
+# the other banks on the same session, the dividend of one of them taken out, and one whose bar is of another day left out
+_d = lambda *c, last=29: [(datetime(2026, 12, last - len(c) + 1 + i, tzinfo=scan.IL), x) for i, x in enumerate(c)]
+_kin = {"LUMI.TA": (_d(5000.0, 5100.0), "ILA", [], [], {}), "DSCT.TA": (_d(3000.0, 2940.0), "ILA", [], [], {"2026-12-29": 90.0}), "MZTF.TA": (_d(100.0, 101.0, last=28), "ILS", [], [], {}), "FIBI.TA": None}
+_old_prices, scan.fetch_prices = scan.fetch_prices, lambda t: _kin[t]
+kin = scan.kin_moves(bank, "2026-12-29")
+assert [(n, c) for n, c, _ in kin] == [("לאומי", 2.0), ("דיסקונט", 1.03)], kin
+assert scan.kin_moves(dict(bank, category="defense"), "2026-12-29") == []
+scan.fetch_prices = _old_prices
+block = scan.notify.sharp_block("בנק הפועלים", 2.59, 1.6, True, "new", None, [k[:2] for k in kin], 0.1, ".TA", "banks")
+assert "מניות בנקים אחרות: לאומי" in block and "נראה כמו תנועה של כל הענף" in block, block
+print("sector checks passed")
+
 # similar past news: shown for the stock's latest story, and it calls only once promoted
 t_m = datetime(2026, 12, 17, 18, 0, tzinfo=timezone.utc)
 mem_m = {"byKey": {"pltr|contract|1": {"n": 6, "up": 4, "down": 1, "flat": 2, "sum1": 4.2, "n5": 5, "up5": 3, "down5": 1, "sum5": 6.0}},

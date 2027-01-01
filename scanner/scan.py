@@ -1688,6 +1688,7 @@ Rules:
 - kind matters as much as dir. "X shares jump after...", "Why X stock is falling today", "X hits record high": the price already moved, so kind is "move" (dir is the direction of the cause). A price target, a rating, a "should you buy" piece, a prediction: "opinion". A weekly summary or a story from days ago told again: "recap". Only something that newly happened or was newly disclosed is "fact".
 - subject: 2 only when the headline is about this company itself; 1 when it shares the headline with others (a sector story, a list); 0 when it is merely mentioned.
 - An item may carry "already_told": the headlines about this company the reader was already alerted to in the last three days. The list holds for every item of that company here. again is 1 when the headline brings no new event beyond that list: the same deal, contract, ruling or decision reported again or in other words, the same people repeating the same position, or reactions and commentary on it. again is 0 when something new happened: a decision after a call for one, an approval after a proposal, another contract, a new number, a different subject. When unsure, 0.
+- An item with "about": "sector" was found by the name of the company's sector, not by its own. It is relevant when it bears on that sector's shares in the company's own market (a tax or a rule for all the banks, the regulator's decision, the sector's index rising or falling), and then subject is 1; about a single other company, or about the sector in another country, it is not relevant.
 - A law firm advertising for clients ("investor alert", "class action deadline", "investigation on behalf of shareholders") is not news about the company: relevant false.
 - Never invent facts beyond the headline and the snippet.
 Hebrew style for "he", "why" and "effect":
@@ -2196,7 +2197,7 @@ def best_reason(events, sid, mv, peer_ids=(), view="", category=None):
 def reason_from(why, sid, names):
     """Whose news the reason is, when it is not the company's own."""
     if not why or why["stockId"] == sid:
-        return ""
+        return "ידיעה על הענף" if why and why.get("sect") else ""
     return f"ידיעה על {names[why['stockId']]}" if why["stockId"] in names else "חדשות כלליות"
 
 
@@ -2341,6 +2342,8 @@ def refine_with_model(candidates, stocks_by_id, granted=None, waits=None, ripe=N
                             "headline": bare_title(e["title"], e.get("source", "")), "source": e["source"]})
             if e.get("snippet"):
                 payload[-1]["snippet"] = e["snippet"]
+            if e.get("sect"):
+                payload[-1]["about"] = "sector"
             if CAPS.get(e["stockId"]):
                 payload[-1]["marketCap"] = cap_text(e["stockId"])
             if TOLD.get(e["stockId"]) and e["stockId"] not in told_given:      # once a company, on its first item
@@ -2896,6 +2899,8 @@ def extra_sources(stocks, known, now, book, today, hour, get=None, macro=None):
             known.add(eid)
             match = [m.lower() for m in st.get("match", []) + st.get("leaders", [])]
             e = build_event(st, it, eid, "", src, now, MACRO_RULES if st["id"] == "macro" else COMPANY_RULES, match, quality)
+            if st.get("sect"):
+                e.update(sect=1, subject=1)
             if shape:
                 shape(e)
             out.append(e)
@@ -2914,6 +2919,10 @@ def extra_sources(stocks, known, now, book, today, hour, get=None, macro=None):
         low = it["title"].lower()
         out_ = [s for s in stocks if ((feed.get("tickers") and us.get(s["id"]) in it["tickers"]) or sources.mentions(text, terms[s["id"]]))
                 and not any(m.lower() in low for m in s.get("notMatch", []))]
+        for s in stocks:
+            b = SECTOR_NEWS.get((s.get("category"), side_of(s)))
+            if b and s not in out_ and any(m in low for m in b["match"]) and not any(m in low for m in b["not"]):
+                out_.append(dict(s, sect=1))
         return out_ + ([macro] if macro and feed.get("macro") and match_rule(it["title"], MACRO_RULES) else [])
     rest = book.setdefault("rest", {})                # feeds that refuse: {"n": times in a row, "until": when to ask again}
     awake = [f for f in sources.FEEDS if (rest.get(f["id"]) or {}).get("until", "") <= iso(now)]
@@ -3044,9 +3053,34 @@ def queries_for(stock, full, extra, ai=(), qstats=None, scan_n=0):
     return out
 
 
-def collect_events(stock, known_ids, now, full=True, extra=(), ai=None, qstats=None, scan_n=0):
+# What moves a whole sector often does not name the company. On Dec 15 2026 the five big banks in Tel Aviv fell by 2.5 to 3.3 percent
+# and on Dec 29 they rose by 1.1 to 2.1, while their index stood nearly still, and both times the owner was told of Hapoalim that no
+# reason was found: the bot knew of no other bank, and read only headlines with Hapoalim in them. So for a sector of which
+# the list holds too little, these are searched and read as well, and the others' moves are looked up when a stock of it jumps.
+SECTOR_NEWS = {("banks", ".TA"): {"queries": ["מניות הבנקים", "מדד הבנקים", "מס הבנקים"], "match": ["הבנקים"],
+                                  "not": ["בנקים מרכזיים", "הבנקים המרכזיים", "הבנקים האמריק", "הבנקים בארה", "הבנקים בארצות", "הבנקים באירופה", "וול סטריט"]}}
+KIN = {("banks", ".TA"): {"LUMI.TA": "לאומי", "DSCT.TA": "דיסקונט", "MZTF.TA": "מזרחי טפחות", "FIBI.TA": "הבינלאומי"}}
+side_of = lambda st: ".TA" if (st.get("ticker") or "").endswith(".TA") else ""
+
+
+def kin_moves(st, bar):
+    """[(name, change in percent, ticker)] of companies like this one that are not on the list, on the session of that day."""
+    out = []
+    for t, name in KIN.get((st.get("category"), side_of(st)), {}).items():
+        got = safe(fetch_prices, t)
+        if not got or len(got[0]) < 2:
+            continue
+        div = 100.0 if got[1] in ("ILA", "ILa") else 1.0
+        closes = merge_bars([(aware(a), c / div) for a, c in got[0]], [(aware(a), c / div) for a, c in (got[2] if len(got) > 2 else [])], None)
+        closes, _ = safe(dividends.adjust, closes, {d: a / div for d, a in (got[4] if len(got) > 4 else {}).items()}, default=(closes, []))
+        if closes[-1][0].date().isoformat() == bar:
+            out.append((name, round((closes[-1][1] / closes[-2][1] - 1) * 100, 2), t))
+    return out
+
+
+def collect_events(stock, known_ids, now, full=True, extra=(), ai=None, qstats=None, scan_n=0, sector=False):
     """New headlines for one stock (or the macro pseudo-stock), classified. Google News runs every scan;
-    on wide scans Bing News and Yahoo Finance's ticker feed are searched too."""
+    on wide scans Bing News and Yahoo Finance's ticker feed are searched too. sector: also those on its whole sector (SECTOR_NEWS)."""
     is_macro = stock["id"] == "macro"
     rules = MACRO_RULES if is_macro else COMPANY_RULES
     ai = ai or {}
@@ -3068,18 +3102,22 @@ def collect_events(stock, known_ids, now, full=True, extra=(), ai=None, qstats=N
         jobs += [("bing", q) for q in dict.fromkeys([qs[0], he]) if q]
         if stock.get("ticker"):
             jobs.append(("yahoo", stock["ticker"]))
+    branch = SECTOR_NEWS.get((stock.get("category"), side_of(stock))) if sector else None
+    jobs += [("sector", q) for q in branch["queries"]] if branch else []
     for engine, q in jobs:
         if time.monotonic() > SEARCH.get("until", float("inf")):
             SEARCH["cut"] = SEARCH.get("cut") or stock["id"]
             break
         lang = "he" if re.search(r"[֐-׿]", q) else "en"
-        what = {"google": (fetch_news, q, lang), "google-day": (fetch_news, q, lang, None, True), "bing": (fetch_bing, q, lang)}.get(engine, (fetch_yahoo, q))
+        what = {"google": (fetch_news, q, lang), "sector": (fetch_news, q, lang), "google-day": (fetch_news, q, lang, None, True), "bing": (fetch_bing, q, lang)}.get(engine, (fetch_yahoo, q))
         try:
             items = safe(*what, default=[], through=net.Late) or []
         except net.Late:                            # no answer in time is not a search that found nothing: it is made again in the next scan
             SEARCH["cut"] = SEARCH.get("cut") or stock["id"]
             continue
-        engine = engine.split("-")[0]
+        whole = engine == "sector"                  # found by its sector's name, not by its own
+        engine = "google" if whole else engine.split("-")[0]
+        by, out_ = (branch["match"], branch["not"]) if whole else (match, skip)
         st_e = SEARCH["engines"].setdefault(engine, {"items": 0, "new": 0})
         st_e["items"] += len(items)
         qkey = f"{stock['id']}|{q}"
@@ -3089,9 +3127,9 @@ def collect_events(stock, known_ids, now, full=True, extra=(), ai=None, qstats=N
             title = item["title"]
             if not title or (now - item["at"]) > timedelta(days=3) or NOT_NEWS_RE.search(title):
                 continue
-            if match and not any(m in title.lower() for m in match):
+            if by and not any(m in title.lower() for m in by):
                 continue
-            if skip and any(m in title.lower() for m in skip):
+            if out_ and any(m in title.lower() for m in out_):
                 continue
             eid = event_id(stock["id"], title)
             if eid in known_ids:
@@ -3100,6 +3138,8 @@ def collect_events(stock, known_ids, now, full=True, extra=(), ai=None, qstats=N
             st_e["new"] += 1
             qrec[1] += 1
             new.append(build_event(stock, item, eid, q, engine, now, rules, match))
+            if whole and not any(m in title.lower() for m in match):
+                new[-1].update(sect=1, subject=1)
     return new
 
 
@@ -5400,7 +5440,7 @@ def run(now=None):
             extra += [f"{en} stock {word}", f"{en} shares why", f"מניית {st['name']}"]
         # focus stocks (the owner's main ones) get the wide search, Bing and Yahoo on every scan, not every third
         new_events += collect_events(st, known, now, full or bool(mv) or bool(st.get("focus")), extra,
-                                     ai_terms.get(st["id"]), qstats, scan_n)
+                                     ai_terms.get(st["id"]), qstats, scan_n, full or bool(mv))
     state["newsFrom"] = SEARCH["cut"] if SEARCH["cut"] != "macro" else None      # where the next scan begins
     more_status = (state.get("more") or {}).get("status") or {}
     if full:        # the feeds read whole and the sources that need a key (Finnhub, X)
@@ -6130,6 +6170,8 @@ def run(now=None):
                  and SECTOR_OF.get(o.get("category"), o.get("category")) == SECTOR_OF.get(st.get("category"), st.get("category"))
                  and st.get("category") not in (None, "other")
                  and (stocks_by_id[o["id"]].get("ticker") or "").endswith(".TA") == bool(side)]
+        if len(peers) < 2:
+            peers += safe(kin_moves, st, m["bar"], default=[]) or []
         index = index_move(bench.get(BENCH[side]), m["bar"])
         why = best_reason(events, st["id"], m["mv"], [p[2] for p in peers],
                           notify.sector_view(m["change"], [p[1] for p in peers], index), st.get("category"))
