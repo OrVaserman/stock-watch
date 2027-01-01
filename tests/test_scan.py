@@ -1562,19 +1562,16 @@ for e, rows, why in ((came(), home[:1], "one outlet is not enough"), (came(at="2
                      (again_("nvda", "Nvidia returns as most valuable company", "other", "2027-01-01T09:00:00Z"), home, "not about a chief")):
     assert not retold_day(e, rows), (why, e["title"])
 assert retold_day(came(), home + left[:1]) == "2026-11-24", "one voice alone says that he left"
-# and that he left is news once two outlets say so, or a leading one: the pages of his first departure come round as well
-def leaves(title="Nvidia CEO Jensen Huang resigns amid widening scandal", recent=(), rows=home, **k):
-    e = story_of("nvda", title, rule="management", at="2027-01-02T09:00:00Z", foundAt="2027-01-02T10:00:00Z", **dict({"id": "l" + k.get("source", ""), "dir": -1, "weight": 5, "quality": 0.6, "source": "APAC Media"}, **k))
-    scan.mark_retold([e], lambda: rows, by_t, d_n, recent)
-    return e
-assert scan.who_came_back(home, by_t["nvda"]) == "" and scan.who_came_back(home + [dict(home[1], id="b9", source="NBC News", title="New details of the campaign to reinstate Jensen Huang")], by_t["nvda"]) == "Huang"
+# of whom they tell is known by the name that two outlets have: another's return is news
 home.append(dict(home[1], id="b9", source="NBC News", title="New details of the campaign to reinstate Jensen Huang"))
-lone = leaves()
-assert lone["first"][:10] == "2026-11-24" and scan.mark_old_news([lone], by_t, d_n) == 1 and lone["weight"] == 2 and not lone["important"]
-assert "first" not in leaves(source="Yonhap", recent=[lone]), "the second outlet: it rings, though the first was held back"
-for e, why in ((leaves(quality=0.95), "a leading outlet"), (leaves("Nvidia CFO Colette Kress resigns"), "another person"), (leaves("Nvidia CEO Jensen Huang resigns", rows=home[:1]), "nobody came back lately"),
-               (leaves("פרשת ג'נסן הואנג: המנכ\"ל התפטר"), "a name in Hebrew is not compared"), (leaves("Why Jensen Huang should resign"), "a call on him to go")):
-    assert "first" not in e, (why, e["title"])
+assert scan.who_came_back(home[:2], by_t["nvda"]) == "" and scan.who_came_back(home, by_t["nvda"]) == "Huang"
+assert retold_day(came(), home) == "2026-11-24" and not retold_day(came("Nvidia reinstates Colette Kress as CFO"), home)
+# that he leaves again rings as ever, and then his next return does too, also when only the page knows of it yet
+gone_ = again_("nvda", "Nvidia CEO Jensen Huang resigns", "management", "2027-01-01T08:00:00Z", source="Yonhap")
+assert not retold_day(gone_, home)
+late_ = came()
+scan.mark_retold([late_], lambda: home, by_t, d_n, left)
+assert "first" not in late_
 assert not scan.GONE_RE.search("פרשת הואנג מסעירה את אנבידיה") and scan.GONE_RE.search("מנכ\"ל אנבידיה התפטר")
 opened = []
 scan.mark_retold([story_of("nvda", "Nvidia wins a contract", rule="contract")], lambda: opened.append(1), by_t, dates)
