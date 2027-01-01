@@ -312,6 +312,7 @@ QUALITY = {  # how much a source counts
     "cnbc": 0.9, "globes": 1.0, "גלובס": 1.0, "calcalist": 1.0, "כלכליסט": 1.0, "themarker": 1.0,
     "דה מרקר": 1.0, "bizportal": 0.9, "ביזפורטל": 0.9, "ynet": 0.8, "sec.gov": 1.0, "maya": 1.0,
     "barron": 0.9, "marketwatch": 0.8, "yahoo": 0.8, "times of israel": 0.8, "ice": 0.7,
+    "breaking defense": 0.8, "defensescoop": 0.8, "defense news": 0.8, "war zone": 0.8, "axios": 0.8, "מעריב": 0.7, "ישראל דיפנס": 0.8,
 }
 DEFAULT_QUALITY = 0.6
 DIR_HE = {"up": "צפויה לעלות", "down": "צפויה לרדת", "flat": "ללא כיוון ברור"}
@@ -2815,7 +2816,7 @@ def cap_text(sid):
 
 def extra_sources(stocks, known, now, book, today, hour, get=None, macro=None):
     """Sources that are read whole rather than searched, and the ones that need a key: the feeds of sources.FEEDS
-    (newspapers, trade press, press releases, the Pentagon's contracts), Finnhub company news, posts on X. A headline
+    (newspapers, trade press, press releases), Finnhub company news, posts on X. A headline
     another source already brought under the same title is not taken again; the same story under another title is grouped
     with it later, and the score counts a story once. macro: the list's entry for general news, for the feeds that bring it.
     Returns (new candidates, ids to remember, state, status per source)."""
@@ -2857,7 +2858,7 @@ def extra_sources(stocks, known, now, book, today, hour, get=None, macro=None):
 
     def about(feed, it):
         """The stocks of the list that an item of a feed is about."""
-        text = it.get("who") or it["title"] + (" " + it["summary"][:sources.LEAD] if feed.get("lead") else "")
+        text = it["title"] + (" " + it["summary"][:sources.LEAD] if feed.get("lead") else "")
         low = it["title"].lower()
         out_ = [s for s in stocks if ((feed.get("tickers") and us.get(s["id"]) in it["tickers"]) or sources.mentions(text, terms[s["id"]]))
                 and not any(m.lower() in low for m in s.get("notMatch", []))]

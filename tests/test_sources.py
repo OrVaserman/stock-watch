@@ -103,7 +103,7 @@ by = {(e["stockId"], e["via"]): e for e in out}
 # no keys: the two feeds only, and the keyed sources say so
 assert status["finnhub"] == {"s": "no-key"} and status["x"] == {"s": "no-key"}
 assert status["prnewswire"]["s"] == "ok" and status["globes"]["s"] == "ok"
-assert {"globes", "prnewswire", "cnbc", "pentagon"} <= {f["id"] for f in sources.FEEDS} <= set(scan.SOURCE_NAMES) and len({f["id"] for f in sources.FEEDS}) == len(sources.FEEDS)
+assert {"globes", "prnewswire", "cnbc", "orangeslices"} <= {f["id"] for f in sources.FEEDS} <= set(scan.SOURCE_NAMES) and len({f["id"] for f in sources.FEEDS}) == len(sources.FEEDS)
 assert all(f["url"].startswith("https://") and f["name"] and f["source"] for f in sources.FEEDS)
 assert set(by) == {("ktos", "prnewswire"), ("poli", "globes")}, set(by)
 k = by[("ktos", "prnewswire")]
@@ -176,31 +176,6 @@ fed = next(e for e in out_ if e["stockId"] == "macro")
 assert fed["type"] == "macro" and fed["label"] == "העלאת ריבית" and fed["id"] == scan.event_id("macro", fed["title"]) and st_["cnbc"] == {"s": "ok", "items": 3, "new": 2}
 wine = rss([("Kratos Wine opens a shop", "", NOW - timedelta(minutes=5), "")])
 assert scan.extra_sources([dict(STOCKS[1], notMatch=["kratos wine"])], set(), NOW, {"started": {"cnbc": "2026-12-01"}}, "2026-12-11", 23, lambda url, **kw: R(content=wine if "cnbc" in url else rss([])))[0] == []
-
-# the Pentagon's contracts: one article a day, a paragraph for each, and only the companies that got it count
-PAPER = ("<p><strong>NAVY</strong></p><p>Kratos Unmanned Aerial Systems Inc., Sacramento, California, was awarded a $99,120,000 firm-fixed-price contract for the production of target drones. "
-         "Work will be performed in Sacramento, California, and is expected to be completed by March 2029.</p>"
-         "<p>Acme Corp., Dayton, Ohio, is awarded a $12,000,000 contract for parts of the Kratos target drone and for the Air and Missile Defense (AMD) program. Work will be performed in Dayton.</p>"
-         "<p><strong>ARMY</strong></p><p>Lockheed Martin Corp., Orlando, Florida (W31P4Q-27-D-0001); and Kratos Defense &amp; Security Solutions, San Diego, California (W31P4Q-27-D-0002), have been awarded "
-         "a combined $400,000,000 contract for hypersonic targets. Bids were solicited via the internet.</p>")
-day_ = rss([("Contracts For Dec. 11, 2026", PAPER, NOW - timedelta(minutes=20), "")])
-pent = next(f for f in sources.FEEDS if f["id"] == "pentagon")
-rows_ = sources.fetch_feed(pent, lambda url, **kw: R(content=day_))
-assert [r["title"] for r in rows_] == ["Kratos Unmanned Aerial Systems Inc. awarded Pentagon contract worth $99.1 million: for the production of target drones",
-                                       "Acme Corp. awarded Pentagon contract worth $12 million: for parts of the Kratos target drone and for the Air and Missile Defense (AMD) program",
-                                       "Lockheed Martin Corp., Kratos Defense & Security Solutions awarded Pentagon contract worth $400 million: for hypersonic targets"], rows_
-assert sources.contract_title("Anduril Industries Inc.,* Costa Mesa, California", "a $1,812,000,000 modification (P00012) to a previously awarded indefinite-delivery contract to expand the network") == \
-    "Anduril Industries Inc. awarded Pentagon contract change worth $1.81 billion: to expand the network"
-only = lambda content, body=None: scan.extra_sources(STOCKS, set(), NOW, {"started": {"pentagon": "2026-12-01"}}, "2026-12-11", 23,
-                                                     lambda url, **kw: R(content=content) if url == pent["url"] else (R(data=body) if body and "example.com" in url else R(content=rss([]))))
-out_, _, _, st_ = only(day_)
-assert [e["stockId"] for e in out_] == ["ktos", "ktos"] and all(e["quality"] == 1.0 and e["rule"] == "contract" and e["source"] == "U.S. Department of War" for e in out_), out_
-assert st_["pentagon"] == {"s": "ok", "items": 3, "new": 2}, "a part for somebody else's drone, and a program whose letters are AMD, are not their contracts"
-# when the feed has only the opening, the article is read
-class Page(R):
-    text = PAPER
-short = rss([("Contracts For Dec. 11, 2026", "Today's contracts ...", NOW - timedelta(minutes=20), "")])
-assert len(sources.fetch_feed(pent, lambda url, **kw: R(content=short) if url == pent["url"] else Page())) == 3
 
 # ---- halts of trading ---------------------------------------------------------
 def halt(sym, hour, why, back=""):
