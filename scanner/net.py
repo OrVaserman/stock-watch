@@ -91,6 +91,11 @@ def boxed(seconds):
     return wrap
 
 
+def dropped():
+    """The names that were given up in this scan: too late too many times in a row."""
+    return sorted(k for k, v in SPENT.items() if v[3] >= GIVE_UP)
+
+
 def spent(n=6):
     """Where the time of this scan went: {name: [calls, seconds, the longest]}, the longest first."""
     return {k: [v[0], round(v[1], 1), round(v[2], 1)] for k, v in sorted(SPENT.items(), key=lambda kv: -kv[1][1])[:n]}

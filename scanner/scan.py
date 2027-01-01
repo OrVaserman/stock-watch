@@ -2727,9 +2727,12 @@ def daily_thesis(watch_stocks, stocks_out, events, forecasts, analysis, now, clo
 LAST_ERROR = {}
 
 
-def safe(fn, *args, default=None):
+def safe(fn, *args, default=None, through=()):
+    """The function's answer, or the default when it fails. through: the errors its caller wants to see."""
     try:
         return fn(*args)
+    except through:
+        raise
     except Exception as exc:  # one broken source must not stop the scan
         told = ", ".join(str(a)[:80] if isinstance(a, (str, int, float)) else type(a).__name__ for a in args)      # the log is public, and the state is long
         print(f"[warn] {fn.__name__}({told}): {exc}")
@@ -3013,15 +3016,13 @@ def collect_events(stock, known_ids, now, full=True, extra=(), ai=None, qstats=N
             SEARCH["cut"] = SEARCH.get("cut") or stock["id"]
             break
         lang = "he" if re.search(r"[֐-׿]", q) else "en"
-        if engine == "google":
-            items = safe(fetch_news, q, lang, default=[]) or []
-        elif engine == "google-day":
-            items = safe(fetch_news, q, lang, None, True, default=[]) or []
-            engine = "google"
-        elif engine == "bing":
-            items = safe(fetch_bing, q, lang, default=[]) or []
-        else:
-            items = safe(fetch_yahoo, q, default=[]) or []
+        what = {"google": (fetch_news, q, lang), "google-day": (fetch_news, q, lang, None, True), "bing": (fetch_bing, q, lang)}.get(engine, (fetch_yahoo, q))
+        try:
+            items = safe(*what, default=[], through=net.Late) or []
+        except net.Late:                            # no answer in time is not a search that found nothing: it is made again in the next scan
+            SEARCH["cut"] = SEARCH.get("cut") or stock["id"]
+            continue
+        engine = engine.split("-")[0]
         st_e = SEARCH["engines"].setdefault(engine, {"items": 0, "new": 0})
         st_e["items"] += len(items)
         qkey = f"{stock['id']}|{q}"
@@ -6216,8 +6217,9 @@ def run(now=None):
     reactions = {k: REACT.get(k) or {} for k in ("byType", "byType3", "byTypeC", "byStock", "byReader")}
     reactions["bySource"] = top_sources
     took = round(time.monotonic() - CLOCK["start"])
-    if took >= SLOW_SCAN:
-        state["slowScans"] = ((state.get("slowScans") or []) + [{"at": iso(now), "n": scan_n, "sec": took, "on": net.spent()}])[-30:]
+    if took >= SLOW_SCAN or SEARCH["cut"] or net.dropped():          # the limits of net.py keep a slow network from showing in the time alone
+        state["slowScans"] = ((state.get("slowScans") or []) + [{"at": iso(now), "n": scan_n, "sec": took, "on": net.spent(), **({"cut": SEARCH["cut"]} if SEARCH["cut"] else {}),
+                                                                  **({"gone": net.dropped()} if net.dropped() else {})}])[-30:]
     public = {"meta": {"lastRun": iso(now), "took": took, "newEvents": len(new_events), "alertSent": sent,
                        "telegram": telegram_state(), "newsPaused": NEWS["paused"], "sources": sources_state,
                        "newYork": {s["ticker"]: {"got": (dual.get(s["ticker"]) or {}).get("got"),

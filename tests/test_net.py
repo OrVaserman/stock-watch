@@ -50,7 +50,7 @@ except ValueError as exc:
     assert str(exc) == "refused"
 assert late("drip") == (0.3, "no whole answer in 0.3 seconds") and fetch("d") == "dd" and runs[-1] is not runs[0], "another thread takes over"
 assert [late("drip")[0] for _ in range(4)] == [0.3, 0.3, 0.3, 0.0], "after three in a row it is not asked again"
-assert late("e") == (0.0, "given up for this scan")
+assert late("e") == (0.0, "given up for this scan") and net.dropped() == ["fetch"]
 net.start()
 assert fetch("f") == "ff" and net.spent() == {"fetch": [1, 0.0, 0.0]}, "the next scan begins anew"
 hold.set()
@@ -109,18 +109,34 @@ scan.NEWS_SECONDS = 0.5
 first, _ = go()
 at = state()["newsFrom"]
 assert first and len(first) < len(stocks) and at in stocks and first == stocks[:len(first)], (first, at)
+assert [(r["n"], r["cut"]) for r in state()["slowScans"]] == [(1, at)] and not flag.exists(), "cut short: a slow scan, whatever time it took"
 second, _ = go()
 assert second[0] == at and second != first, "the next scan begins with the stock the last one did not get to"
+assert flag.read_text() == "two slow scans in a row", "two in a row: another machine"
 SLOW[0], scan.NEWS_SECONDS = 0, 150
 third, _ = go()
 assert sorted(third) == sorted(stocks) and state()["newsFrom"] is None and go()[0] == stocks, "on a good network all of them, in their order"
-assert not state()["slowScans"] and not flag.exists() and json.loads(scan.DATA.read_text(encoding="utf-8"))["meta"]["took"] >= 0
+assert len(state()["slowScans"]) == 2 and not flag.exists() and json.loads(scan.DATA.read_text(encoding="utf-8"))["meta"]["took"] >= 0
 limit, scan.SLOW_SCAN = scan.SLOW_SCAN, 0
 go()
-assert len(state()["slowScans"]) == 1 and not flag.exists(), "one slow scan is written down"
-go()
-assert [r["n"] for r in state()["slowScans"]] == [5, 6] and flag.read_text() == "two slow scans in a row", "two in a row: another machine"
+assert [r["n"] for r in state()["slowScans"]] == [1, 2, 5] and not flag.exists(), "one slow scan by the clock"
 scan.SLOW_SCAN = limit
 go()
-assert not flag.exists()
+# searches that never answer: given up after three, not counted as searches that found nothing, and the scan is a slow one
+runs_before, hang = {k: v[0] for k, v in state()["qstats"].items()}, threading.Event()
+
+
+@net.boxed(0.1)
+def fetch_news(query, *a, **k):
+    asked.append(query)
+    hang.wait(20)
+
+
+scan.fetch_news = scan.fetch_bing = scan.fetch_yahoo = fetch_news
+go()
+assert len(asked) == net.GIVE_UP and {k: v[0] for k, v in state()["qstats"].items()} == runs_before, (len(asked), "no answer is no search")
+assert state()["slowScans"][-1]["gone"] == ["fetch_news"] and state()["slowScans"][-1]["cut"] and not flag.exists()
+go()
+assert flag.exists()
+hang.set()
 print("2 ok: a slow network\nALL OK")
