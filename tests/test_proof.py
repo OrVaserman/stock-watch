@@ -1,9 +1,9 @@
-"""The check of the Hebrew the owner reads: which corrections can take the place of wrong words, and what is written down.
+"""Slips of writing in the analyses: which corrections can take the place of wrong words, and what is written down.
 Run: python tests/test_proof.py"""
 import json
 import os
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 
 os.environ["GEMINI_API_KEY"] = "test-key"
@@ -32,15 +32,10 @@ for text, wrong, right, why in (
     assert proof.swap(text, wrong, right) == "", why
 print("1 ok: whole words, once")
 
-# 2. What may stand in a headline, and in an analysis.
-EN, HE = "Critical Metals jumps 20% as chip law sparks fears", "מניות המתכות הקריטיות מזנקות ב-20%"
-assert proof.headline_fits(EN, HE, "מניית Critical Metals מזנקת ב-20%")
-for new, why in (("מניית Critical Metals מזנקת ב-25%", "another figure"), ("מניית Intel מזנקת ב-20%", "a name the headline does not have"), ("Critical Metals jumps 20%", "not Hebrew"),
-                 ("מניות המתכות הקריטיות מזנקות ב-20% שצקמנטיות", "a word that does not exist"), ("סין", "no headline")):
-    assert not proof.headline_fits(EN, HE, new), why
-assert proof.headline_fits("Palantir revenue jumps 95.9%", "זינוק של תשעים וחמישה אחוזים", "זינוק של 95.9%"), "a figure of the English"
+# 2. A correction leaves the figures and the Latin names as they are, and brings no word that does not exist.
 assert proof.text_fits("הבנק נסחר שווי שוק של 99.55 מיליארד", "הבנק נסחר בשווי שוק של 99.55 מיליארד")
 assert not proof.text_fits("עלייה של 5% במכירות", "עלייה של 6% במכירות") and not proof.text_fits("החוזה עם SpaceX", "החוזה עם ספייס אקס")
+assert not proof.text_fits("צבר הזמנות", "צבר שצקמנטיות")
 print("2 ok: what fits")
 
 # 3. A correction of writing looks like the word it replaces.
@@ -82,25 +77,7 @@ n = len(asked)
 assert proof.texts(["משפט"], ask) == ([], ["משפט"]) and proof.texts([], ask) == ([], []) and len(asked) == n + 1
 print("4 ok: an analysis")
 
-# 5. A second translation: it passes the checks, and is chosen blind over the first or not.
-items = [{"id": "a", "company": "general news", "en": "China vows countermeasures", "he": "סין מאיצה תגובות נגד"},
-         {"id": "b", "company": "Nvidia", "en": "Nvidia shares jump", "he": "מניות אנבידיה קופצות"},
-         {"id": "c", "company": "Nvidia", "en": "Nvidia shares slip 2%", "he": "מניות אנבידיה צונחות ב-2%"}]
-ANSWERS[proof.TRANSLATE_SYSTEM] = {"items": [{"i": 0, "he": "סין מבטיחה צעדי נגד"}, {"i": 1, "he": "מניות אנבידיה קופצות"}, {"i": 2, "he": "מניות אנבידיה יורדות ב-3%"}, {"i": 2, "he": "פעמיים"}, {"i": 9}, "?"]}
-ANSWERS[proof.PICK_SYSTEM] = choose("מבטיחה")
-asked.clear()
-rows = proof.translations(items, ask)
-assert [(r["id"], r["fits"], r.get("pick")) for r in rows] == [("a", 1, 1), ("b", 1, None), ("c", 0, None)], rows
-assert set(asked[0][1][0]) == {"i", "company", "en"} and len(asked[1][1]) == 1 and set(asked[1][1][0]) == {"i", "company", "en", "a", "b"}, "the first translation is not shown to the second translator"
-assert proof.translations(items, ask, lambda eid, new: eid != "a")[0]["fits"] == 0, "the caller's own test"
-order = {proof.translations([dict(items[0], id=f"n{i}")], ask) and asked[-1][1][0]["a"] for i in range(12)}
-assert len(order) == 2, "which comes first is not always the same"
-ANSWERS[proof.TRANSLATE_SYSTEM] = None
-n = len(asked)
-assert proof.translations(items, ask) is None and proof.translations([], ask) == [] and len(asked) == n + 1
-print("5 ok: a second translation")
-
-# 6. In a scan: the analyses, three at a time until each was read over once; a record alone until it is switched on.
+# 5. In a scan: the analyses, three at a time until each was read over once; a record alone until it is switched on.
 calls = []
 
 
@@ -115,16 +92,16 @@ def model(kind, system, user, max_tokens=0, **k):
         return {"slips": [{"i": x["i"], "wrong": "נהנת", "right": "נהנית"} for x in q if "נהנת" in x["he"]]}
     if system == proof.WORD_SYSTEM:
         return choose("נהנית")(q)
-    return {"items": [{"i": x["i"], "he": f"אנבידיה פתחה מעבדה מספר {x['en'].split()[-1]}", "best": "a"} for x in q]}
+    raise AssertionError(system[:60])
 
 
 scan.ask_model, scan.OUTAGE["on"], scan.CLOCK["start"] = model, False, 0.0
 a_text = lambda **k: dict({"source": "model", "summary": "החברה נהנת מביקוש", "bull": ["צמיחה במכירות", "היא נהנת מכך"], "bear": [], "watch": ["הדוח הבא"]}, **k)
-book, an = {"proofV": 2, "proofs": [{"id": "old"}], "slipTest": ["x"]}, {sid: a_text() for sid in "abcd"}
+book, an = {}, {sid: a_text() for sid in "abcd"}
 an["claude"] = a_text(source="claude")
 scan.CALLS.clear()
-assert scan.proof_theses(book, an, AT) is True and an["a"] == dict(a_text(), read=scan.PROOF_V), "a record: the text is left alone"
-assert scan.CALLS == {"slips": 2} and len(book["slips"]) == 6 and book["proofs"] == [] and "slipTest" not in book and "read" not in an["d"], (scan.CALLS, book)
+assert scan.proof_theses(book, an, AT) is True and an["a"] == dict(a_text(), read=scan.SLIPS_V), "a record: the text is left alone"
+assert scan.CALLS == {"slips": 2} and len(book["slips"]) == 6 and "read" not in an["d"], (scan.CALLS, book)
 assert {k: book["slips"][1][k] for k in ("s", "f", "ok", "pick")} == {"s": "a", "f": "bull.1", "ok": 1, "pick": 1}, book["slips"][1]
 scan.SLIPS_LIVE = True
 assert scan.proof_theses(book, an, AT) is True and an["d"]["summary"] == "החברה נהנית מביקוש" and an["d"]["bull"] == ["צמיחה במכירות", "היא נהנית מכך"]
@@ -136,26 +113,4 @@ scan.CALLS["slips"], ANSWERS["silent"] = 0, 1
 assert scan.proof_theses(book, an, AT) is False and "read" not in an["b"], "no answer: again with the next scan"
 scan.SLIPS_LIVE = False
 ANSWERS.pop("silent")
-print("6 ok: the analyses in a scan")
-
-# 7. The trial of a second translation: once, in parts, outside the day's calls, on headlines that never rang.
-nv = {"nvda": {"id": "nvda", "name": "אנבידיה", "nameEn": "Nvidia", "match": ["nvidia"]}}
-head = lambda i, title, he, w=3, **k: dict({"id": i, "stockId": "nvda", "title": title, "titleHe": he, "at": scan.iso(AT), "source": "X", "weight": w, "classifiedBy": "model"}, **k)
-quiet = [head(f"q{i}", f"Nvidia opens lab number {i}", f"אנבידיה פותחת מעבדה מספר {i}") for i in range(30)]
-rest = [head("rang", "Nvidia closes lab", "אנבידיה סוגרת מעבדה", 4), head("light", "Nvidia fan art", "ציורים של אנבידיה", 1), head("he", "אנבידיה זכתה בחוזה", "אנבידיה זכתה בחוזה"),
-        head("rules", "Nvidia wins deal", "אנבידיה זוכה בעסקה", 4, classifiedBy="rules")]
-log = [{"s": "nvda", "t": "Nvidia closes lab", "at": scan.iso(AT)}]
-scan.PROOF_TEST, state = 20, {}
-scan.BUDGET["used"], scan.LLM["ok"] = 7, "before"
-scan.CALLS.clear()
-scan.proof_trial(state, quiet + rest, log, nv, AT)
-assert len(state["proofs"]) == 16 and len(state["proofTest"]) == 4 and scan.BUDGET["used"] == 7 and scan.LLM["ok"] == "before" and scan.CALLS == {}, (state, scan.CALLS)
-assert all(r["fits"] and r["id"].startswith("q") and r["new"].startswith("אנבידיה פתחה") for r in state["proofs"])
-scan.proof_trial(state, quiet + rest, log, nv, AT)
-n = len(calls)
-scan.proof_trial(state, quiet + rest, log, nv, AT)
-assert len(calls) == n and len({r["id"] for r in state["proofs"]}) == 20 and state["proofTest"] == [], "once"
-ANSWERS["silent"], other = 1, {}
-scan.proof_trial(other, quiet, log, nv, AT)
-assert len(other["proofTest"]) == 20 and other["proofs"] == [], "no answer: the same ones next time"
-print("7 ok: the trial")
+print("5 ok: the analyses in a scan")
