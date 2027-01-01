@@ -116,6 +116,10 @@ told = lambda title, **k: dict(ev(-1, 3, 5), kind="move", title=title, stockId="
 assert not scan.explains(told("AMD Stock (AMD) Falls 4.2% Premarket to $484, a $35B Drop"), mv)
 assert not scan.explains(told("Why Anthropic shares are down 3% in premarket trading on Tuesday?"), mv)
 assert scan.explains(told("AMD Stock Falls 2.4% on China Chip Curbs"), mv) and scan.explains(told("מניית AMD יורדת על רקע מגבלות הייצוא"), mv)
+# the whole sector moved, and a headline on it says so: that is why this one did. Its opinions and looks back are not
+bank = lambda d=-1, kind="move", w=2: dict(ev(d, w, 5), kind=kind, sect=1, title="הבנקים צונחים לפני החלטת הריבית")
+assert scan.explains(bank(), mv) and scan.explains(bank(kind="fact"), mv) and not scan.explains(bank(1), mv) and not scan.explains(bank(0), mv)
+assert not scan.explains(bank(kind="opinion"), mv) and not scan.explains(bank(kind="recap"), mv) and not scan.explains(bank(w=1), mv) and not scan.explains(dict(bank(), sect=0), mv)
 law = dict(ev(-1, 4, 20), kind="fact", title="House passes the chip export bill", stockId="nvda")
 view = dict(ev(-1, 3, 5), kind="opinion", title="Analyst cuts AMD to hold", stockId="amd")
 why = lambda pool, peers=(), seen="": scan.best_reason(pool, "amd", mv, peers, seen)

@@ -1873,11 +1873,13 @@ def explains(e, mv):
     "explained" by an article about a new market for the company's drone."""
     seen = parse_iso(mv["at"])
     start = parse_iso(mv["from"]) - timedelta(hours=2) if mv.get("from") else seen - timedelta(hours=36)
-    if e.get("kind") == "move" and not CAUSE_RE.search(e.get("title") or ""):
+    # of a whole sector it is enough that it moved so: "the banks jump ahead of the rate decision" (Jan 1 2027) says why one of them did
+    whole = bool(e.get("sect")) and e.get("kind") in ("move", "fact") and (e.get("dir") or 0) * mv["changePct"] > 0
+    if e.get("kind") == "move" and not whole and not CAUSE_RE.search(e.get("title") or ""):
         return False                     # "AMD falls 4.2% premarket" is the move told again, not its reason
     if not e.get("dir") and says_move(e.get("title") or "") * mv["changePct"] < 0:
         return False                     # on Dec 23 a rise of 8% was "explained" by "Anthropic Shares Slip Below IPO Price"
-    return (e.get("weight", 1) >= 3 and (e.get("dir") or 0) * mv["changePct"] >= 0
+    return (e.get("weight", 1) >= (2 if whole else 3) and (e.get("dir") or 0) * mv["changePct"] >= 0
             and start <= parse_iso(e["at"]) <= seen + timedelta(hours=24))
 
 
