@@ -5,9 +5,9 @@
 # chain continues; the hourly schedule in scan.yml restarts it if a run ever dies.
 set -u
 LOOP_MINUTES=${LOOP_MINUTES:-330}
-# a scan takes one to four minutes. One that hangs on a site's answer is ended after twelve, before it has sent or saved
-# anything, and the next round starts anew
-SCAN_CMD=${SCAN_CMD:-"timeout -k 20 720 python -u scanner/scan.py"}
+# a scan takes one minute, and ten at the very most when every source drags (net.py). One that hangs is ended after 25, and
+# the next round starts anew
+SCAN_CMD=${SCAN_CMD:-"timeout -k 20 1500 python -u scanner/scan.py"}
 PUBLISH_CMD=${PUBLISH_CMD:-"sh scanner/pages.sh publish"}
 DISPATCH_CMD=${DISPATCH_CMD:-"gh api -X POST repos/${GITHUB_REPOSITORY:-x/y}/actions/workflows/scan.yml/dispatches -f ref=main"}
 
@@ -27,8 +27,9 @@ while :; do
   wait=$(( gap - now % gap ))           # line up with :00/:05/:10... (or :00/:15/:30/:45)
   [ "$wait" -lt 45 ] && wait=$(( wait + gap ))
   if [ $(( now + wait )) -ge "$end" ]; then break; fi
-  # a key was refused: hand over to a fresh run after 20 minutes, since only a new run sees fixed secrets
-  if [ -f /tmp/stock-watch-restart ] && [ $(( now - start )) -ge 1200 ]; then echo "=== key problem: restarting to pick up secrets"; break; fi
+  # a key was refused, or the machine's network is slow: hand over to a fresh run after 20 minutes. Only a new run sees fixed
+  # secrets, and it gets another machine
+  if [ -f /tmp/stock-watch-restart ] && [ $(( now - start )) -ge 1200 ]; then echo "=== $(cat /tmp/stock-watch-restart): handing over to a fresh run"; break; fi
   sleep "$wait"
 done
 

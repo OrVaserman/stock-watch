@@ -24,6 +24,7 @@ import requests
 import dividends
 import hebrew
 import model as fmodel
+import net
 import paper
 import proof
 import research
@@ -387,6 +388,7 @@ def impact_word(d):
 
 
 # ---- data sources (each returns plain data; failures return empty) ----------
+@net.boxed(40)
 def fetch_prices(ticker):
     """The last 3 months: daily closes [(datetime, close)], their currency, quarter-hour closes of the last days, daily
     volumes, and the dividends {ex-dividend day: amount}, which are not taken out of the closes (see dividends.py)."""
@@ -409,6 +411,7 @@ def fetch_prices(ticker):
     return closes, currency, intraday, volumes, divs
 
 
+@net.boxed(30)
 def fetch_outside(ticker):
     """Quarter-hour prices of the last days with the trading outside regular hours in them: [(time, price)].
     Only outside.py reads these: they must not reach the daily bars, the paper account or the price alerts."""
@@ -467,6 +470,7 @@ def last_report(info, now=None):
     return dict(out, q=ended.isoformat()) if out else {}
 
 
+@net.boxed(30)
 def fetch_fundamentals(ticker):
     """Slow-changing facts about a listed company, read once a day: size, valuation, yearly range,
     analyst targets, its last published quarter and the next earnings date."""
@@ -512,6 +516,7 @@ def category_of(facts):
     return next((cat for word, cat in INDUSTRY_CATEGORY if word in ind), None)
 
 
+@net.boxed(20)
 def fetch_symbol(name):
     """Look a company up on Yahoo Finance: {symbol, name, exchange} or None."""
     r = requests.get("https://query2.finance.yahoo.com/v1/finance/search", headers=UA, timeout=20,
@@ -690,6 +695,7 @@ def tg_chat():
     return os.environ.get("TELEGRAM_CHAT_ID") or TG["chat"]
 
 
+@net.boxed(25)
 def fetch_commands(offset):
     """New Telegram messages from the owner: list of (update_id, text).
     Without TELEGRAM_CHAT_ID, the first private chat that writes to the bot becomes the owner's chat."""
@@ -716,6 +722,7 @@ def fetch_commands(offset):
     return out
 
 
+@net.boxed(25)
 def fetch_news(query, lang, window=None, fresh=False):
     """Headlines from Google News RSS: list of {title, source, url, at}. The last three days, or with
     window=(first day, last day) the headlines of those dates, or with fresh=True only the last day.
@@ -751,8 +758,10 @@ def fetch_news(query, lang, window=None, fresh=False):
 
 NEWS = {"fail": 0, "ok": 0, "paused": False}
 SEARCH = {"engines": {}, "queries": {}, "n": 0}   # per run: what each engine and query found
+NEWS_SECONDS = 150           # a scan searches for news so long at most. It takes 30 to 60 seconds; what a slow hour leaves out is searched first next time
 
 
+@net.boxed(25)
 def fetch_bing(query, lang):
     """Headlines from Bing News RSS: a second index, which catches stories Google News misses."""
     import feedparser
@@ -773,6 +782,7 @@ def fetch_bing(query, lang):
     return out
 
 
+@net.boxed(25)
 def fetch_yahoo(ticker):
     """Yahoo Finance's own headline feed for one ticker."""
     import feedparser
@@ -813,6 +823,7 @@ def make_event(stock_id, eid, at, kind, label, d, weight, title, title_he, url, 
             "important": weight >= 4 if important is None else important, "source": source, "url": url}
 
 
+@net.boxed(45)
 def sec_ciks():
     r = requests.get("https://www.sec.gov/files/company_tickers.json", headers=SEC_UA, timeout=30)
     if r.status_code == 200:
@@ -822,6 +833,7 @@ def sec_ciks():
     return {a.upper(): int(b) for a, b in (ln.split("\t") for ln in t.text.splitlines() if "\t" in ln)}
 
 
+@net.boxed(35)
 def fetch_sec_recent(cik):
     """Everything EDGAR lists as recent for one company (about a thousand filings, several years)."""
     r = requests.get(f"https://data.sec.gov/submissions/CIK{int(cik):010d}.json", headers=SEC_UA, timeout=30)
@@ -829,6 +841,7 @@ def fetch_sec_recent(cik):
     return r.json()["filings"]["recent"]
 
 
+@net.boxed(35)
 def fetch_sec_filings(cik):
     r = requests.get(f"https://data.sec.gov/submissions/CIK{int(cik):010d}.json", headers=SEC_UA, timeout=30)
     r.raise_for_status()
@@ -864,6 +877,7 @@ def parse_form4(xml):
     return out
 
 
+@net.boxed(35)
 def fetch_form4(cik, f):
     acc = f["accessionNumber"].replace("-", "")
     doc = re.sub(r"^xslF345X\d+/", "", f.get("primaryDocument") or "")
@@ -941,6 +955,7 @@ def sec_events(stock, cik, known, now):
     return out
 
 
+@net.boxed(40)
 def fetch_maya(now):
     """Immediate reports of Tel Aviv companies from the exchange's Maya system. Maya may refuse
     servers outside Israel; the site shows the source's state."""
@@ -1001,6 +1016,7 @@ BULL_WORDS = ("calls", "moon", "buy", "bull", "long", "undervalued", "breakout",
 BEAR_WORDS = ("puts", "short", "sell", "bear", "overvalued", "dump", "crash", "bagholder", "bubble")
 
 
+@net.boxed(60)
 def reddit_posts(terms):
     """Posts of the last day in the main investing communities that mention any of the terms.
     Needs a free Reddit app (REDDIT_CLIENT_ID and REDDIT_CLIENT_SECRET); Reddit refuses anonymous servers."""
@@ -1043,6 +1059,7 @@ def reddit_counts(posts, stocks):
     return out
 
 
+@net.boxed(25)
 def fetch_sentiment(symbol):
     """Stocktwits bullish/bearish tags for a US symbol: (score -100..100, tagged count) or None."""
     r = requests.get(f"https://api.stocktwits.com/api/2/streams/symbol/{symbol}.json", headers=UA, timeout=20)
@@ -1186,6 +1203,7 @@ def telegram_state():
     return "connected" if tg_chat() else "waiting-start"
 
 
+@net.boxed(20)
 def translate_he(text):
     """Free machine translation into Hebrew, used when no language model translated a headline."""
     text = bare_title(text)
@@ -2988,6 +3006,9 @@ def collect_events(stock, known_ids, now, full=True, extra=(), ai=None, qstats=N
         if stock.get("ticker"):
             jobs.append(("yahoo", stock["ticker"]))
     for engine, q in jobs:
+        if time.monotonic() > SEARCH.get("until", float("inf")):
+            SEARCH["cut"] = SEARCH.get("cut") or stock["id"]
+            break
         lang = "he" if re.search(r"[֐-׿]", q) else "en"
         if engine == "google":
             items = safe(fetch_news, q, lang, default=[]) or []
@@ -5052,6 +5073,7 @@ def study_step(prev, res_info, stocks, today, hour):
 def run(now=None):
     now = now or datetime.now(timezone.utc)
     CLOCK["start"] = time.monotonic()
+    net.start()
     watch = load_json(WATCH, {"stocks": []})
     state = load_json(DATA, {})
     state.update(load_json(STATE, {}))       # bookkeeping lives in its own file (older runs kept it in data.json)
@@ -5214,11 +5236,12 @@ def run(now=None):
 
     open_moves = {u["stockId"]: u for u in unexplained
                   if not u.get("explainedBy") and (now - parse_iso(u["at"])) < timedelta(hours=48)}
-    SEARCH.update(engines={}, queries={})
+    SEARCH.update(engines={}, queries={}, until=time.monotonic() + NEWS_SECONDS, cut=None)
     qstats = state.get("qstats") or {}
     ai_terms = state.get("aiSearch") or {}
     new_events += collect_events(dict(watch.get("macro", {}), id="macro"), known, now, full)
-    for st in watch["stocks"]:
+    k = next((i for i, st in enumerate(watch["stocks"]) if st["id"] == state.get("newsFrom")), 0)
+    for st in watch["stocks"][k:] + watch["stocks"][:k]:
         extra = list(learned.get(st["id"], []))
         mv = open_moves.get(st["id"])
         if mv:   # still looking for the reason behind a sharp move: search harder for this stock
@@ -5227,6 +5250,7 @@ def run(now=None):
         # focus stocks (the owner's main ones) get the wide search, Bing and Yahoo on every scan, not every third
         new_events += collect_events(st, known, now, full or bool(mv) or bool(st.get("focus")), extra,
                                      ai_terms.get(st["id"]), qstats, scan_n)
+    state["newsFrom"] = SEARCH["cut"] if SEARCH["cut"] != "macro" else None      # where the next scan begins
     more_status = (state.get("more") or {}).get("status") or {}
     if full:        # the feeds read whole and the sources that need a key (Finnhub, X)
         got_more = safe(extra_sources, watch["stocks"], known, now, state.get("more"), today_il, hour_il, None, dict(watch.get("macro", {}), id="macro"))
@@ -6172,7 +6196,7 @@ def run(now=None):
     reactions["bySource"] = top_sources
     took = round(time.monotonic() - CLOCK["start"])
     if took >= SLOW_SCAN:
-        state["slowScans"] = ((state.get("slowScans") or []) + [{"at": iso(now), "sec": took, "on": {k: v["sec"] for k, v in ((sources_state or {}).get("more") or {}).items() if (v or {}).get("sec")}}])[-30:]
+        state["slowScans"] = ((state.get("slowScans") or []) + [{"at": iso(now), "n": scan_n, "sec": took, "on": net.spent()}])[-30:]
     public = {"meta": {"lastRun": iso(now), "took": took, "newEvents": len(new_events), "alertSent": sent,
                        "telegram": telegram_state(), "newsPaused": NEWS["paused"], "sources": sources_state,
                        "newYork": {s["ticker"]: {"got": (dual.get(s["ticker"]) or {}).get("got"),
@@ -6210,12 +6234,14 @@ def run(now=None):
                "outside": {k: v for k, v in outs.items() if k in stocks_by_id},
                "outsideLog": {k: v for k, v in out_log.items() if k in stocks_by_id},
                "kpi": kpis, "research": state.get("research"), "study": state.get("study"), "dual": dual,
-               "backfill": state.get("backfill"), "more": state.get("more"), "slowScans": state.get("slowScans") or []}
+               "backfill": state.get("backfill"), "more": state.get("more"), "slowScans": state.get("slowScans") or [], "newsFrom": state.get("newsFrom")}
     # a refused key can only be fixed in GitHub's secrets, which a running job does not see: ask the loop
     # to hand over to a fresh run soon, so a corrected key takes effect within about 20 minutes
     flag = Path(os.environ.get("RESTART_FLAG", "/tmp/stock-watch-restart"))
     if LLM.get("badKey") or telegram_state().startswith("error"):
         flag.write_text("key problem")
+    elif [r.get("n") for r in (state.get("slowScans") or [])[-2:]] == [scan_n - 1, scan_n]:
+        flag.write_text("two slow scans in a row")       # the next run gets another machine, with another way to the sources
     elif flag.exists():
         flag.unlink()
     DATA.parent.mkdir(parents=True, exist_ok=True)

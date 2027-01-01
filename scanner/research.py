@@ -19,6 +19,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import dividends
+import net
 import outside
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -107,6 +108,7 @@ def universe(stocks):
     return out
 
 
+@net.boxed(45)
 def fetch_daily(ticker):
     """Years of daily bars, adjusted for splits and dividends: {d, o, h, l, c, v} as parallel lists.
 
@@ -161,6 +163,7 @@ def refresh_bars(bars, tickers, today, fetch=fetch_daily, per_scan=BARS_PER_SCAN
     return done
 
 
+@net.boxed(60)
 def fetch_hours(ticker, first):
     """Hourly prices with the trading outside regular hours in them: two years the first time, then the last month."""
     import yfinance as yf
