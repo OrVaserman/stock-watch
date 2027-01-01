@@ -370,8 +370,8 @@ scan.CALLS.update(read=20, backfill=5, judge=25)
 assert scan.READ_CAP == 100 and scan.read_cap() == 100, (scan.READ_CAP, scan.read_cap())      # ten for the others, 25 for the second look
 scan.BUDGET["used"] = 60 + 27
 assert scan.read_cap() == 100, scan.read_cap()         # 37 for the others, their busiest day so far (Dec 22)
-scan.BUDGET["used"] = 60 + 40
-assert scan.read_cap() == 97, scan.read_cap()          # beyond their 52 with the alerts' Hebrew, and the last five, it comes off the reader
+scan.BUDGET["used"] = 60 + 42
+assert scan.read_cap() == 97, scan.read_cap()          # beyond their 54 with the Hebrew of the analyses, and the last five, it comes off the reader
 scan.CALLS.clear()
 scan.BUDGET["used"] = 0
 print("4 ok: the budget")
