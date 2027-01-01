@@ -31,6 +31,7 @@ BAR_PERIOD = "5y"
 BARS_V = 2                   # 2: dividends taken out by dividends.py; what an older version kept is fetched anew
 BARS_PER_SCAN = 25           # tickers refreshed in one scan at most, and
 BARS_SECONDS = 40            # the time one scan may spend on it
+BARS_RETRY = 6               # hours until a ticker that never gave any is asked again; the others wait for the next day
 ARCHIVE_MAX = 40000          # events kept; at the present pace that is most of a year
 SEC_KEEP = ("8-K", "10-Q", "10-K", "S-1", "S-3", "S-3ASR", "424B5", "424B4", "SC 13D", "SC 13D/A", "6-K", "20-F")
 SEC_REFRESH_DAYS = 7
@@ -135,7 +136,9 @@ def refresh_bars(bars, tickers, today, fetch=fetch_daily, per_scan=BARS_PER_SCAN
     for t in list(book):
         if t not in dict(tickers):
             del book[t]                         # a stock that left the watchlist
-    due = sorted((t for t, _ in tickers if book.get(t, {}).get("asof") != today),
+    clock = datetime.now(timezone.utc)
+    again = lambda b: b.get("err") and not b["d"] and (b.get("tried") or "") < (clock - timedelta(hours=BARS_RETRY)).isoformat()
+    due = sorted((t for t, _ in tickers if book.get(t, {}).get("asof") != today or again(book[t])),
                  key=lambda t: (bool(book.get(t, {}).get("d")), book.get(t, {}).get("asof") or ""))
     done, started = 0, time.monotonic()
     for t in due[:per_scan]:
@@ -149,11 +152,11 @@ def refresh_bars(bars, tickers, today, fetch=fetch_daily, per_scan=BARS_PER_SCAN
         if got and len(got["d"]) >= 20:          # a stock listed a month ago counts too (see model.OUT_YOUNG)
             book[t] = dict(got, asof=today, role=dict(tickers)[t])
             done += 1
-        elif t in book:
+        elif book.get(t, {}).get("d"):
             book[t]["asof"] = today             # keep what we have; try again tomorrow
         else:
             book[t] = {"d": [], "o": [], "h": [], "l": [], "c": [], "v": [], "asof": today, "role": dict(tickers)[t],
-                       "err": True}
+                       "err": True, "tried": clock.isoformat()}
     bars["v"] = BARS_V
     return done
 

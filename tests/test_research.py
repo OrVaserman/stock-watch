@@ -57,6 +57,10 @@ def main():
     assert n == len(names), "each ticker once a day"
     research.refresh_bars(book, uni, "2026-12-12", fetch, per_scan=3)
     assert len(calls) == n
+    book["t"]["POLI.TA"]["tried"] = "2026-12-12T00:00:00+00:00"           # or six hours later the same day: a stock just listed may have some by then
+    research.refresh_bars(book, uni, "2026-12-12", fetch, per_scan=3)
+    assert calls[n:] == ["POLI.TA"] and book["t"]["POLI.TA"]["tried"] > "2026-12-13"
+    n += 1
     research.refresh_bars(book, uni, "2026-12-13", fetch, per_scan=3)
     assert len(calls) == n + 3 and calls[n] == "POLI.TA", "the one that failed is first in line the next day"
     research.refresh_bars(book, [("AMD", "watch")], "2026-12-13", fetch)
