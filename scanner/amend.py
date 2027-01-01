@@ -1,0 +1,102 @@
+"""What the bot takes back, and what the owner tells it about its alerts.
+
+An alert that went out may turn out to be an old story: a rule finds it a scan later, when more of the same outlet's articles
+have come in, or a new rule does. Until Jan 2 2027 the headline was then marked on the page and nothing more: the owner was
+not told, and the false alert stayed for three days on the list of what he has heard, where it could silence a true one.
+Now it leaves that list, and he gets one message that says which alerts were old.
+
+And he sees mistakes that no rule does. A reply to an alert with the word "ישן" (old) or "שגוי" (wrong) takes its headline
+out of the forecast and the analyses, and an outlet he has marked twice rings only when another one tells the same.
+"""
+import re
+from datetime import datetime, timedelta
+
+BACK_HOURS = 30            # an alert older than this is not worth a message of its own any more
+REPLY_HOURS = 24 * 7       # how far back an alert may be marked by its stock's name alone
+MARK_DAYS, MARKS = 90, 2   # so many marks of an outlet in so many days, and it needs a second voice
+KEEP = 200
+WORDS = {"ישן": "old", "ישנה": "old", "old": "old", "שגוי": "wrong", "שגויה": "wrong", "טעות": "wrong", "wrong": "wrong"}
+REPLY = "\n↩ "             # fetch_commands puts the text that was replied to after this
+
+_at = lambda t: datetime.fromisoformat(str(t).replace("Z", "+00:00"))
+_flat = lambda t: re.sub(r"[\s\u200e\u200f\u2066-\u2069]+", " ", str(t or "")).strip()
+
+
+def standing(told):
+    """The alerts that still count as told: all but the ones taken back."""
+    return [t for t in told or [] if not t.get("x")]
+
+
+def take_back(told, events, now_iso):
+    """The alerts whose headline is marked old by now and that were not taken back yet: [(log entry, event)]. Marks the entries."""
+    past = {(e["stockId"], (e.get("title") or "")[:140]): e for e in events if e.get("past")}
+    out = []
+    for t in told or []:
+        e = past.get((t["s"], t["t"]))
+        if e and not t.get("x"):
+            t["x"] = now_iso
+            out.append((t, e))
+    return out
+
+
+def recent(pairs, now):
+    """Those worth a message of its own: a false alert of last week is no news."""
+    return [(t, e) for t, e in pairs if now - _at(t["at"]) <= timedelta(hours=BACK_HOURS)]
+
+
+def message(pairs, names, esc, day):
+    """One message for them all. day: how the day of an old story is written."""
+    n = len(pairs)
+    head = "התראה שנשלחה הייתה ידיעה ישנה שחזרה לכותרות" if n == 1 else f"{n} התראות שנשלחו היו ידיעות ישנות שחזרו לכותרות"
+    lines = [f"• {esc(names.get(t['s'], t['s']))}: {esc((e.get('titleHe') or e['title'])[:160])} {day(e['past'])}" for t, e in pairs[:6]]
+    more = [f"• ועוד {n - 6}"] if n > 6 else []
+    return "\n".join([f"✏️ <b>תיקון</b>: {head}:", *lines, *more, "הן יצאו מהתחזית ומהניתוח." if n > 1 else "היא יצאה מהתחזית ומהניתוח."])
+
+
+def parse(text):
+    """("old" or "wrong", the words after it, the message replied to) when the owner marks an alert, else None."""
+    said, _, reply = (text or "").partition(REPLY)
+    parts = said.strip().strip(".!").split(None, 1)
+    v = WORDS.get(parts[0].strip(",.!:").lower()) if parts else None
+    return (v, parts[1].strip() if len(parts) > 1 else "", reply) if v else None
+
+
+def which(told, events, reply, sid, now):
+    """The alerts meant: those whose headline stands in the message replied to, or without a reply the last one on the named
+    stock. [(log entry, event)]. sid: the stock named, if any."""
+    by = {(e["stockId"], (e.get("title") or "")[:140]): e for e in events}
+    rows = [(t, by.get((t["s"], t["t"]))) for t in told or [] if now - _at(t["at"]) <= timedelta(hours=REPLY_HOURS)]
+    rows = [(t, e) for t, e in rows if e and (not sid or t["s"] == sid)]
+    if reply:
+        text = _flat(reply)
+        return [(t, e) for t, e in rows if any(h and _flat(h) in text for h in (e.get("titleHe"), e.get("title")))]
+    return rows[-1:] if sid else []
+
+
+def mark(pairs, verdict, marks, now_iso):
+    """Mark their headlines, and write the marks down. Returns the marks to keep."""
+    for t, e in pairs:
+        t["x"] = now_iso
+        e["undated" if verdict == "old" else "wrong"] = True
+        marks = [m for m in marks or [] if m["id"] != e["id"]] + [{"at": now_iso, "id": e["id"], "s": t["s"], "v": verdict, "source": e.get("source", ""), "title": e["title"][:140]}]
+    return (marks or [])[-KEEP:]
+
+
+def doubted(source, marks, now):
+    """Has the owner marked this outlet's headlines often enough lately for it not to ring by itself?"""
+    return bool(source) and sum(m.get("source") == source and now - _at(m["at"]) <= timedelta(days=MARK_DAYS) for m in marks or []) >= MARKS
+
+
+def answer(pairs, verdict, marks, now, names):
+    """What the bot says back."""
+    if not pairs:
+        return ("לא מצאתי על איזו התראה מדובר. משיבים על ההתראה עצמה במילה \"ישן\" או \"שגוי\", או כותבים את המילה ואחריה את שם המניה, "
+                "למשל: ישן AMD")
+    if len(pairs) > 1:
+        return ("בהודעה הזאת יש כמה התראות: " + ", ".join(dict.fromkeys(names.get(t["s"], t["s"]) for t, _ in pairs))
+                + ". כדי לסמן אחת, משיבים על אותה הודעה עם המילה ואחריה שם המניה, למשל: ישן AMD")
+    e = pairs[0][1]
+    text = f"תודה. הידיעה סומנה כ{'ישנה' if verdict == 'old' else 'שגויה'}: {e.get('titleHe') or e['title']}\nהיא לא נחשבת יותר בתחזית ובניתוח."
+    if doubted(e.get("source"), marks, now):
+        text += f"\nהאתר {e['source']} סומן כבר פעמיים, ולכן מעכשיו ידיעה שלו תצלצל רק אם עוד אתר מספר אותה."
+    return text

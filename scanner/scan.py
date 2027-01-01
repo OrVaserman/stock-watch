@@ -22,6 +22,7 @@ from zoneinfo import ZoneInfo
 import requests
 
 import ahead as dates_ahead
+import amend
 import dividends
 import hebrew
 import model as fmodel
@@ -717,7 +718,8 @@ def fetch_commands(offset):
             TG["chat"], TG["claimed"] = str(c["id"]), True
         chat = tg_chat()
         if chat and str(c.get("id")) == str(chat) and m.get("text"):
-            out.append((u["update_id"], m["text"].strip()))
+            said, replied = m["text"].strip(), (m.get("reply_to_message") or {}).get("text")
+            out.append((u["update_id"], said + (amend.REPLY + replied if replied and amend.parse(said) else "")))
         else:
             out.append((u["update_id"], ""))   # someone else's message: skip it but move past it
     return out
@@ -1922,6 +1924,8 @@ def told_long_ago(e, dates, filed, results_on=None, names=()):
     words speak of a change of guidance, a warning or a delay, which may run ahead of the filing. Of the 5,800 headlines
     on the seven American stocks collected from Dec 9 to 26 it finds about fifty; read by hand, the ten that mattered
     (weight 4 and 5) were all old."""
+    if e.get("wrong"):                       # the owner said so (amend.py)
+        return "!"
     if e.get("undated"):                     # see mark_undated: old, and nobody knows how old
         return "?"
     if e.get("first"):
@@ -2138,7 +2142,7 @@ def mark_old_news(events, stocks_by_id, dates, filed=None, results_on=None):
     for e in events:
         sid = e["stockId"]
         d = dates.get((stocks_by_id.get(sid) or {}).get("ticker"))
-        if not e.get("first") and not e.get("undated") and (not d or (e.get("rule") not in ("earnings", "ipo", "management") and not e.get("past"))):
+        if not e.get("first") and not e.get("undated") and not e.get("wrong") and (not d or (e.get("rule") not in ("earnings", "ipo", "management") and not e.get("past"))):
             continue
         d = d or {}
         was = e.get("was") or {}
@@ -3679,14 +3683,14 @@ def held_lines(since, stocks_out):
 
 
 def old_day(past):
-    return f"(מ-{int(past[8:10])}.{int(past[5:7])} או קודם)" if past != "?" else "(כתבה ישנה שקיבלה תאריך חדש)"
+    return {"?": "(כתבה ישנה שקיבלה תאריך חדש)", "!": "(סימנת אותה כשגויה)"}.get(past) or f"(מ-{int(past[8:10])}.{int(past[5:7])} או קודם)"
 
 
 def old_lines(since, stocks_out):
     """The old stories that came round again and would have rung, by name and with the day they are from: should one of
     them be news after all, the owner sees it in the next summary."""
     names, seen, out = dict({s["id"]: s["name"] for s in stocks_out}, macro="מאקרו"), set(), []
-    for e in sorted((e for e in since if e.get("past") and (e.get("was") or {}).get("important")), key=lambda e: -(e["was"].get("weight") or 1)):
+    for e in sorted((e for e in since if e.get("past") and e["past"] != "!" and (e.get("was") or {}).get("important")), key=lambda e: -(e["was"].get("weight") or 1)):
         if (e["stockId"], e["past"]) in seen:
             continue
         seen.add((e["stockId"], e["past"]))
@@ -4440,7 +4444,20 @@ def handle_commands(watch, state):
             safe(say, "מחובר ✅ מעכשיו ההתראות של מעקב מניות יגיעו לכאן.\n"
                                 "פקודות: /list, /add <שם חברה>, /remove <שם>, /mute <שם>, /unmute <שם>, "
                                 "/alert <שם> above|below <מחיר>, /quiet 00:00 07:00 (שעות שקט) או /quiet off, "
-                                "/open off (בלי ההודעה שלפני הפתיחה בניו יורק)")
+                                "/open off (בלי ההודעה שלפני הפתיחה בניו יורק).\n"
+                                "התראה על ידיעה ישנה או לא נכונה? משיבים עליה במילה \"ישן\" או \"שגוי\", והיא יוצאת מהתחזית.")
+        said = amend.parse(text)
+        if said:                                # the owner marks an alert as old or wrong: see amend.py
+            at, names = datetime.now(timezone.utc), dict({s["id"]: s["name"] for s in watch["stocks"]}, macro="מאקרו")
+            word = said[1].lower()
+            sid = next((s["id"] for s in watch["stocks"] if word and word in (s["name"].lower(), s["id"], s.get("display", "").lower(), (s.get("nameEn") or "").lower())),
+                       "macro" if word == "מאקרו" else None)
+            pairs = amend.which(state.get("toldLog"), state.get("updates") or [], said[2], sid, at) if sid or said[2] else []
+            if len(pairs) == 1:
+                state["marks"] = amend.mark(pairs, said[0], state.get("marks"), iso(at))
+                state["toldStories"] = [x for x in state.get("toldStories") or [] if x != pairs[0][1].get("story")]
+            safe(say, amend.answer(pairs, said[0], state.get("marks"), at, names))
+            continue
         cmd, _, arg = text.partition(" ")
         cmd, arg = cmd.lower().split("@")[0], arg.strip()
         if cmd == "/start" and arg:
@@ -5212,7 +5229,7 @@ def run(now=None):
                 once.discard(e["story"])
                 notify.remember(told_log, e, e.get("foundAt") or e["at"])
     TOLD.clear()
-    TOLD.update(notify.told_titles(told_log, now))
+    TOLD.update(notify.told_titles(amend.standing(told_log), now))
     CAPS.update({k: (v["marketCap"], "₪" if str(v.get("currency", "")).upper() in ("ILS", "ILA") else "$")
                  for k, v in fund.items() if isinstance(v, dict) and v.get("marketCap")})
     CAPS["fx"] = state.get("fx") or 3.5              # shekels per dollar, for a sum named in the other currency
@@ -6009,8 +6026,15 @@ def run(now=None):
                                    reason_from(why, st["id"], names))
         heavy[block] = 5
         alerts.append(block)
+    # alerts of the last day that are known by now to have been old stories: said once, and no longer counted as told
+    back = safe(amend.take_back, told_log, events + shown, iso(now)) or []
+    if amend.recent(back, now):
+        block = amend.message(amend.recent(back, now), dict({s["id"]: s["name"] for s in watch["stocks"]}, macro="מאקרו"), esc, old_day)
+        heavy[block] = 4
+        alerts.append(block)
     # one alert per story: when several outlets report the same thing, the best report speaks for all of them
-    told = state.get("toldStories") or []
+    withdrawn = {e.get("story") for _, e in back}
+    told = [x for x in state.get("toldStories") or [] if x not in withdrawn]
     late_why = {e["id"]: (e, mv) for e, mv in found_why if not mv.get("exDiv")}
     by_story = {}
     for e in new_events:
@@ -6021,7 +6045,7 @@ def run(now=None):
                 by_story.setdefault(e.get("story") or e["id"], []).append(e)
     weigh = notify.term_weights(x["title"] for x in events) if by_story else None
     priced = {s["id"] for s in traded}
-    ready, spoken = [], list(told_log)
+    ready, spoken = [], amend.standing(told_log)
     for story, group in by_story.items():
         for x in group:                  # a report of a price move does not ring, nor does it speak for its story's others
             if notify.only_a_move(x, x["stockId"] in priced):
@@ -6031,6 +6055,8 @@ def run(now=None):
             continue
         e = group[0]
         held_back = notify.hold_back(e, spoken, now, own_words(stocks_by_id.get(e["stockId"])), weigh)
+        if not held_back and amend.doubted(e.get("source"), state.get("marks"), now) and not {x["source"] for x in [*group, *(u for u in events if u.get("story") == story)]} - {e["source"]}:
+            held_back = "doubt"
         if held_back:                    # kept on the site and in the next summary, without an alert of its own
             for x in group:
                 x["noAlert"] = held_back
@@ -6041,7 +6067,7 @@ def run(now=None):
         ready.append((story, group))
     # The second look: the model, given every alert of the last three days on any company, says which of these tell
     # something the owner has already got. Without its answer, or when the words do not bear it out, they ring.
-    judged, before = list(state.get("judged") or []), list(told_log)
+    judged, before = list(state.get("judged") or []), amend.standing(told_log)
     ready.sort(key=lambda g: (-g[1][0].get("weight", 1), g[1][0]["stockId"] == "macro", -g[1][0].get("quality", 0)))
     en_names = {s["id"]: s.get("nameEn") or s["name"] for s in watch["stocks"]}
     # every report is looked at, the best of each story first: the stories are put together loosely, and what is said of one
@@ -6182,7 +6208,7 @@ def run(now=None):
                                                      for e in asked[:JUDGE_ITEMS]]})
     while look_later:
         batch = look_later[0]
-        late = safe(lambda: second_look(batch["items"], [t for t in told_log if t["at"] < batch["at"]], en_names, now, record=True))
+        late = safe(lambda: second_look(batch["items"], [t for t in amend.standing(told_log) if t["at"] < batch["at"]], en_names, now, record=True))
         if late is None:
             break
         look_later.pop(0)
@@ -6253,7 +6279,7 @@ def run(now=None):
                "divLog": {k: v for k, v in div_log.items() if v and k in stocks_by_id}, "judgeV": state.get("judgeV"), "memV": state.get("memV"), "retoldV": RETOLD_V, "alertV": 2,
                "waiting": state.get("waiting") or [],
                "quiet": state.get("quiet"), "held": held, "toldLog": told_log, "sharp": sharp_log, "unsent": unsent,
-               "future": future, "filedAt": state.get("filedAt"), "halts": state.get("halts") or {}, "preopen": state.get("preopen"),
+               "future": future, "filedAt": state.get("filedAt"), "halts": state.get("halts") or {}, "preopen": state.get("preopen"), "marks": state.get("marks") or [],
                "outside": {k: v for k, v in outs.items() if k in stocks_by_id},
                "outsideLog": {k: v for k, v in out_log.items() if k in stocks_by_id},
                "kpi": kpis, "research": state.get("research"), "study": state.get("study"), "dual": dual,
