@@ -1863,6 +1863,7 @@ CHIEF_RE = re.compile(r"\b(?:resign\w*|step(?:s|ped|ping)? (?:down|aside)|oust\w
 # "After Jensen Huang's Resignation, the banquet becomes a thing of the past": the change is the background, not the news
 CHIEF_AFTER_RE = re.compile(r"^\W*(?:after|since|following|in the wake of|weeks after|months after)\b[^.;:|,]{0,45}?\b(?:resignation|resigning|ouster|exit|departure)\b", re.I)
 REDATED_DAYS = 3          # the same headline, first seen with a date this much earlier, is an old article under a new date
+REDATED_LONG = 60         # letters in a headline on a price move, for the same one to be no coincidence ("Why Nvidia stock fell today" is)
 NEW_FIGURES_RE = re.compile(r"\b(?:cuts?|cutting|lowers?|lowered|slash\w*|trims?|raises?|raised|hikes?|lifts?|boosts?|withdr[ae]w\w*|suspends?|warns?|"
                             r"warning|preliminary|pre-?announce\w*|restat\w*|delay\w*|late)\b|\b(?:says|estimates)\W*$|מוריד|הוריד|מעל[הת]|העל[הת]|אזהר|מזהיר|מקדמי", re.I)
 IPO_SELF_RE = re.compile(r"\b(?:prices?|priced|pricing|sets?|announces?|upsizes?|files?|filed|launch(?:es)?)\b[^.;|]{0,40}\bIPO\b|"
@@ -1900,6 +1901,8 @@ def told_long_ago(e, dates, filed, results_on=None, names=()):
     words speak of a change of guidance, a warning or a delay, which may run ahead of the filing. Of the 5,800 headlines
     on the seven American stocks collected from Dec 9 to 26 it finds about fifty; read by hand, the ten that mattered
     (weight 4 and 5) were all old."""
+    if e.get("undated"):                     # see mark_undated: old, and nobody knows how old
+        return "?"
     if e.get("first"):
         return e["first"][:10]
     at, title = parse_iso(e["at"]), e.get("title") or ""
@@ -1934,11 +1937,99 @@ def mark_redated(new_events, archive):
     """Remember on a new headline the day it was first dated, when the archive has the very same one from days before. Search
     engines give an old article a new date: on Dec 27 2026 "Nvidia subpoenaed by Justice Department", of Dec 2, rang as new,
     and on Dec 18 "Fed holds interest rates steady", of another meeting, the day after the Fed had raised them."""
-    asked = [e for e in new_events if e.get("weight", 1) >= 3 and e.get("kind") not in ("move", "opinion")]
+    asked = [e for e in new_events if e.get("weight", 1) >= 3 and (e.get("kind") not in ("move", "opinion") or len(re.sub(r"\W+", "", e["title"])) >= REDATED_LONG)]
     seen = {e["id"]: e["at"] for e in archive() or []} if asked else {}
     for e in asked:
         if e["id"] in seen and parse_iso(e["at"]) - parse_iso(seen[e["id"]]) > timedelta(days=REDATED_DAYS):
             e["first"] = seen[e["id"]]
+
+
+LATE_HOURS, SOON_HOURS = 6, 2          # a headline is late when it is found this long after its date, and is usually found so soon
+UNDATED_DAY, UNDATED_KNOWN = 5, 10     # so many late ones of an outlet in a day, and so many of its headlines from before, to doubt its dates
+
+
+def found_after(e):
+    """Hours between a headline's date and the moment the search found it."""
+    return (parse_iso(e["foundAt"]) - parse_iso(e["at"])).total_seconds() / 3600 if e.get("foundAt") else 0.0
+
+
+def mark_undated(rows, now):
+    """Some days an outlet puts a new date on its old articles. On Jan 1 2027 Stocktwits did it to 32 of the 33 that were found
+    that day, and three of them rang: "Anthropic Hits $16.8B Revenue Ahead Of Planned Holiday Listing" six weeks after the
+    listing. What gives it away is the finding: this outlet's new articles are found within minutes, and these all came hours
+    after the time written on them. So when most of an outlet's headlines used to be found soon, and on one day five or more
+    are found late and hardly any soon, the late ones of that day are old, and nobody knows from when. An outlet that is
+    always found late (scanx.trade) is only slow. Over Dec 9 to Jan 1 this marks three days of two outlets, Stocktwits and
+    Notebookcheck, and nothing that was new. The leading press is left alone. Returns how many it marked."""
+    by = {}
+    for e in rows:
+        if e.get("foundAt") and e.get("source") and e.get("quality", 0) < 0.9 and 0 <= found_after(e) <= 120:
+            by.setdefault(e["source"], []).append(e)
+    n = 0
+    for mine in by.values():
+        today = {e["title"]: found_after(e) for e in mine if now - parse_iso(e["foundAt"]) <= timedelta(hours=24)}
+        late = [t for t, h in today.items() if h >= LATE_HOURS]
+        if len(late) < UNDATED_DAY or sum(h < SOON_HOURS for h in today.values()) > len(late) / 5:
+            continue
+        before = {e["title"]: found_after(e) for e in mine if now - parse_iso(e["foundAt"]) > timedelta(hours=24)}
+        if len(before) < UNDATED_KNOWN or sum(h < SOON_HOURS for h in before.values()) * 2 < len(before):
+            continue
+        for e in mine:
+            if e["title"] in late and today.get(e["title"]) is not None and now - parse_iso(e["foundAt"]) <= timedelta(hours=24) and not e.get("undated"):
+                e["undated"] = True
+                n += 1
+    return n
+
+
+LONE_BACK = timedelta(days=200)        # how far back the archive is asked whether a late headline is an old one
+LONE_FIGURE, LONE_WORDS = 0.3, 0.45    # what it must share with the old one: of the shorter when both name the same sum, or of both together
+
+
+def told_by(e, rows, stocks_by_id, weigh):
+    """Who else tells what a headline found hours after its date does? (does another outlet tell it, the day an older headline
+    told it or ""). Only for an English headline of a lesser outlet that a search brought: the leading press is believed by
+    itself, and Hebrew headlines have too few words to be matched; for these it says that somebody does."""
+    if (e.get("quality", 0) >= 0.9 or e.get("via") not in ("google", "bing", "yahoo") or HEB_RE.search(e["title"]) or found_after(e) < LATE_HOURS):
+        return True, ""
+    own, at = own_words(stocks_by_id.get(e["stockId"])), parse_iso(e["at"])
+    words_of = lambda x: notify.gist(bare_title(x["title"], x.get("source", "")), own)
+    total = lambda ws: sum(max(0.1, weigh(w)) for w in ws)
+    mine, then = words_of(e), []
+    for x in rows:
+        if x["stockId"] != e["stockId"] or x is e:
+            continue
+        ahead = at - parse_iso(x["at"])
+        near = ahead <= timedelta(hours=notify.TOLD_HOURS)
+        if ahead > LONE_BACK or (near and (x["id"] == e["id"] or x.get("source") == e.get("source"))):
+            continue
+        its = words_of(x)
+        both = mine & its
+        if len(both) < 2 or notify.other_sums(mine, its):
+            continue
+        share = total(both) / total(mine | its)
+        if near:
+            if len(both) >= 3 and share >= REPEAT_SHARE:
+                return True, ""
+        elif (len(both) >= 4 and share >= LONE_WORDS) or (any(notify.FIGURE_RE.fullmatch(w) for w in both)
+                                                         and total(both) >= LONE_FIGURE * min(total(mine), total(its))):
+            then.append(x["at"])
+    return False, min(then, default="")
+
+
+def mark_lone(new_events, archive, stocks_by_id):
+    """A late headline that no other outlet tells these days, and that an older one told: an old article under a new date. On
+    Jan 1 2027 "AMD Stock Spikes 6% After CFO Claims Total Addressable Market To Hit $3 Trillion" rang, of Sep 8, and
+    "Anthropic Hits $16.8B Revenue Ahead Of Planned Holiday Listing", of Oct 14. Late and alone is not enough: of the 21 that
+    rang so from Dec 10 to Jan 1 four were news, that Anthropic joins the Nasdaq 100 among them. Those ring with a word of
+    warning (see run)."""
+    asked = [e for e in new_events if e.get("weight", 1) >= 3 and e.get("kind") != "opinion" and not e.get("first") and found_after(e) >= LATE_HOURS
+             and e["stockId"] != "macro"]                 # a central bank raises rates again and again, in the same words
+    rows = (archive() or []) if asked else []
+    weigh = notify.term_weights(x["title"] for x in rows) if rows else None
+    for e in asked if rows else []:
+        others, then = told_by(e, [*rows, *new_events], stocks_by_id, weigh)
+        if not others and then:
+            e["first"] = then
 
 
 RETOLD_FROM, RETOLD_BACK = timedelta(hours=notify.TOLD_HOURS), timedelta(days=60)
@@ -2026,7 +2117,7 @@ def mark_old_news(events, stocks_by_id, dates, filed=None, results_on=None):
     for e in events:
         sid = e["stockId"]
         d = dates.get((stocks_by_id.get(sid) or {}).get("ticker"))
-        if not e.get("first") and (not d or (e.get("rule") not in ("earnings", "ipo", "management") and not e.get("past"))):
+        if not e.get("first") and not e.get("undated") and (not d or (e.get("rule") not in ("earnings", "ipo", "management") and not e.get("past"))):
             continue
         d = d or {}
         was = e.get("was") or {}
@@ -3498,6 +3589,10 @@ def held_lines(since, stocks_out):
     return ["", "🔕 <b>נמצאו ולא נשלחו כהתראה</b>, כי הן חוזרות על מה שכבר נשלח:", *out[:5], *more] if out else []
 
 
+def old_day(past):
+    return f"(מ-{int(past[8:10])}.{int(past[5:7])} או קודם)" if past != "?" else "(כתבה ישנה שקיבלה תאריך חדש)"
+
+
 def old_lines(since, stocks_out):
     """The old stories that came round again and would have rung, by name and with the day they are from: should one of
     them be news after all, the owner sees it in the next summary."""
@@ -3506,7 +3601,7 @@ def old_lines(since, stocks_out):
         if (e["stockId"], e["past"]) in seen:
             continue
         seen.add((e["stockId"], e["past"]))
-        out.append(f"• {esc(names.get(e['stockId'], e['stockId']))}: {esc(clip(e.get('titleHe') or e['title'], 110))} (מ-{int(e['past'][8:10])}.{int(e['past'][5:7])} או קודם)")
+        out.append(f"• {esc(names.get(e['stockId'], e['stockId']))}: {esc(clip(e.get('titleHe') or e['title'], 110))} {old_day(e['past'])}")
     return ["", "🕰 <b>ידיעות ישנות שחזרו לכותרות</b>, ולכן בלי התראה:", *out[:4]] if out else []
 
 
@@ -5183,6 +5278,9 @@ def run(now=None):
     kept_rows = lambda: shelf or shelf.extend((research.load(research.ARCHIVE, {}) or {}).get("events") or []) or shelf      # read once a scan, and only when asked
     safe(mark_redated, new_events, kept_rows)
     safe(mark_retold, new_events if state.get("retoldV") == RETOLD_V else events + new_events, kept_rows, stocks_by_id, filed_dates, events)
+    safe(mark_lone, new_events, kept_rows, stocks_by_id)
+    if any(found_after(e) >= LATE_HOURS for e in new_events):
+        safe(mark_undated, [*{e["id"]: e for e in [*kept_rows(), *events, *new_events]}.values()], now)
     mark_old_news(events + new_events, stocks_by_id, filed_dates, filed_at, results_on)
     in_memory = events
     events = retain_events(events + new_events, now)
@@ -5842,6 +5940,8 @@ def run(now=None):
             src += " · דווח גם במקור נוסף" if len(others) == 1 else f" · דווח גם ב-{len(others)} מקורות נוספים"
         if notify.age_line(e["at"], now):
             lines.append(notify.age_line(e["at"], now))
+        if len({x["source"] for x in group}) + len(others) < 2 and not (safe(told_by, e, [*kept_rows(), *events], stocks_by_id, weigh) or (True,))[0]:
+            lines.append("⚠️ נמצאה באיחור ורק באתר הזה. ייתכן שזו כתבה ישנה שקיבלה תאריך חדש")
         lines.append(src)
         heavy["\n".join(lines)] = e.get("weight", 1)
         alerts.append("\n".join(lines))

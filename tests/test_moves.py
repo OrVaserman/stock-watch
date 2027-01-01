@@ -199,6 +199,32 @@ copy = {"id": "zz", "stockId": target["id"], "title": "Nvidia awarded $2 billion
         "at": scan.iso(day - timedelta(hours=20)), "foundAt": scan.iso(day + timedelta(hours=5))}
 assert scan.told_before(copy, stored, names)
 assert not scan.told_before(dict(copy, title="NVIDIA recalls graphics cards after fire reports"), stored, names)
+# told by one lesser outlet alone and found nine hours late: it rings with a word of warning. One found at once has none
+WARNING = "ייתכן שזו כתבה ישנה שקיבלה תאריך חדש"
+sent.clear()
+wed = day + timedelta(days=2)
+scan.fetch_prices = prices(wed, (0.2, 0.1, 0.1))
+scan.fetch_news = news_for("NVIDIA wins $4 billion contract for Lumora photonic racks in Poland", 9, "Some Blog")
+scan.run(wed)
+assert sum("Some Blog" in t and WARNING in t for t in sent) == 1, sent
+sent.clear()
+wed = day + timedelta(days=3)
+scan.fetch_prices = prices(wed, (0.2, 0.1, 0.1, 0.1))
+scan.fetch_news = news_for("NVIDIA sued for $7 billion by European publishers over training data", 1, "Some Blog")
+scan.run(wed)
+assert sum("Some Blog" in t for t in sent) == 1 and not any(WARNING in t for t in sent), sent
+# and the same story, as the archive shows, of weeks ago: on the site as an old one, and no alert
+sent.clear()
+book = json.loads(scan.research.ARCHIVE.read_text(encoding="utf-8"))
+book["events"].append(dict(book["events"][-1], id="dec1", stockId=target["id"], source="Reuters", at="2026-12-01T10:00:00Z", foundAt="2026-12-01T10:05:00Z", rule="contract",
+                           title="NVIDIA lands $5 billion Quantara supercomputer order from Norway"))
+scan.research.ARCHIVE.write_text(json.dumps(book), encoding="utf-8")
+wed = day + timedelta(days=4)
+scan.fetch_prices = prices(wed, (0.2, 0.1, 0.1, 0.1, 0.1))
+scan.fetch_news = news_for("NVIDIA wins $5 billion order for Quantara supercomputer in Norway", 9, "Some Blog")
+res, _ = scan.run(wed)
+old_one = next(e for e in res["updates"] if "Quantara" in e["title"])
+assert old_one["past"] == "2026-12-01" and not any("Some Blog" in t for t in sent), (old_one, sent)
 print("5 ok: late finds are measured to the find, counted once a story and once a day")
 
 # 6. Lessons shown: the late-find lessons no longer crowd out the rest.

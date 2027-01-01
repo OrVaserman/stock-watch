@@ -1578,3 +1578,51 @@ scan.mark_retold([story_of("nvda", "Nvidia wins a contract", rule="contract")], 
 assert opened == [], "the archive is opened only for a figure or a change of guidance"
 scan.mark_retold([dict(two)], lambda: None, by_t, dates)
 print("retold story checks passed")
+
+# ---- an outlet that puts a new date on its old articles, and a late headline that nobody else tells ----
+_ago = lambda h, base=scan.parse_iso("2027-01-01T18:20:00Z"): scan.iso(base - timedelta(hours=h))
+def paper(src, i, found, lag, title=None, **kw):
+    return story_of("nvda", title or f"{src} story number {i}", rule="other", id=f"{src}{i}", source=src, quality=0.6, via="google", foundAt=_ago(found), at=_ago(found + lag), **kw)
+_now = scan.parse_iso("2027-01-01T18:30:00Z")
+soon = [paper("Stocktwits", i, 48 + i, 0.2) for i in range(12)]                       # found within minutes, on earlier days
+flood = [paper("Stocktwits", 20 + i, i, 9) for i in range(6)]                        # and today six, hours after their dates
+slow = [paper("scanx.trade", i, 30 + 6 * i, 11) for i in range(12)] + [paper("scanx.trade", 40 + i, i, 12) for i in range(6)]
+press = [paper("CNBC", i, 48 + i, 0.2) for i in range(12)] + [paper("CNBC", 40 + i, i, 12) for i in range(6)]
+for e in press:
+    e["quality"] = 1.0
+few = [paper("Benzinga", i, 48 + i, 0.2) for i in range(12)] + [paper("Benzinga", 40 + i, i, 12) for i in range(4)]
+mixed = [paper("Reuters MSN", i, 48 + i, 0.2) for i in range(12)] + [paper("Reuters MSN", 40 + i, i, 12 if i < 5 else 0.3) for i in range(8)]
+young = [paper("New Site", i, 48 + i, 0.2) for i in range(4)] + [paper("New Site", 40 + i, i, 12) for i in range(6)]
+assert scan.mark_undated([*soon, *flood, *slow, *press, *few, *mixed, *young], _now) == 6
+assert all(e.get("undated") for e in flood) and not any(e.get("undated") for e in [*soon, *slow, *press, *few, *mixed, *young])
+assert scan.mark_undated([*soon, *flood], _now) == 0, "once is enough"
+assert scan.mark_old_news([*soon, *flood], by_t, {}) == 6 and all(e["past"] == "?" and e["noAlert"] == "past" and e["weight"] == 2 and not e["important"] for e in flood)
+assert scan.mark_old_news([*soon, *flood], by_t, {}) == 0, "and it stays so"
+assert "כתבה ישנה שקיבלה תאריך חדש" in "\n".join(scan.old_lines(flood, [{"id": "nvda", "name": "Nvidia"}]))
+_w = scan.notify.term_weights(["Nvidia halts shipments of four AI chips to China", "Fed raises rates", "AMD wins an order", "Palantir signs Poland", "Kratos opens a plant"] * 3)
+lone = paper("Blog", 1, 0, 11, "Nvidia halts shipments of four AI chips to China")
+same = paper("Other", 2, 9, 3, "Nvidia Halts China Shipments of Four AI Chips, Report Says")
+heard = lambda e, *rows: scan.told_by(e, list(rows), by_t, _w)
+assert heard(lone) == (False, "") and heard(lone, dict(same, source="Blog")) == (False, "") and heard(lone, dict(same, stockId="amd")) == (False, ""), "nobody else tells it"
+assert heard(lone, same) == (True, ""), "a second outlet does"
+long_ago = dict(same, at="2026-12-16T08:00:00Z")
+assert heard(lone, long_ago, dict(long_ago, at="2026-12-20T08:00:00Z")) == (False, "2026-12-16T08:00:00Z") and heard(lone, long_ago, same) == (True, "")
+assert heard(lone, dict(long_ago, at="2026-05-16T08:00:00Z")) == (False, ""), "too long ago to be the same"
+sixteen = paper("Stocktwits", 3, 0, 11, "Anthropic Hits $16.8B Revenue Ahead Of Planned Holiday Listing: Report", stockId="ant")
+oct14 = dict(sixteen, id="ft", source="Financial Times", at="2026-10-14T07:00:00Z", title="Anthropic tells investors quarterly revenue up nearly 50% to $16.8bn ahead of IPO")
+assert heard(sixteen, oct14)[1][:10] == "2026-10-14" and heard(sixteen, dict(oct14, title="Anthropic revenue run rate at $30bn ahead of IPO")) == (False, "")
+for other, why in ((dict(lone, quality=1.0), "the leading press"), (dict(lone, foundAt=lone["at"]), "found at once"), (dict(lone, via="finnhub"), "read whole, not searched"),
+                   (dict(lone, title="אנבידיה עוצרת משלוחי שבבים לסין"), "Hebrew"), ({k: v for k, v in lone.items() if k != "foundAt"}, "not known when it was found")):
+    assert heard(other, long_ago) == (True, ""), why
+late_ones = [dict(lone), dict(sixteen), dict(lone, id="o", kind="opinion"), dict(lone, id="w", weight=2), dict(lone, id="m", stockId="macro")]
+scan.mark_lone(late_ones, lambda: [long_ago, oct14, dict(long_ago, stockId="macro")], by_t)
+assert [e.get("first", "")[:10] for e in late_ones] == ["2026-12-16", "2026-10-14", "", "", ""], [e.get("first") for e in late_ones]
+assert scan.mark_old_news(late_ones, by_t, {}) == 2 and late_ones[1]["past"] == "2026-10-14" and late_ones[1]["noAlert"] == "past"
+opened = []
+scan.mark_lone([dict(lone, foundAt=lone["at"])], lambda: opened.append(1), by_t)
+assert opened == [], "the archive is opened only for what was found late"
+spike = "AMD Stock Spikes 6% After CFO Claims Total Addressable Market To Hit $3 Trillion In 2030"
+again_then = [story_of("amd", spike, rule="move", kind="move", id="sp", at="2027-01-01T07:38:00Z"), story_of("amd", "AMD stock jumps 6% today", rule="move", kind="move", id="sh", at="2027-01-01T07:38:00Z")]
+scan.mark_redated(again_then, lambda: [{"id": "sp", "at": "2026-09-08T07:00:00Z"}, {"id": "sh", "at": "2026-09-08T07:00:00Z"}])
+assert again_then[0].get("first") == "2026-09-08T07:00:00Z" and "first" not in again_then[1], "word for word, and long enough to be no coincidence"
+print("undated and lone headline checks passed")
