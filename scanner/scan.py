@@ -38,6 +38,7 @@ warnings.filterwarnings("ignore", message=".*fast_info.*")
 import notify
 import outside
 import preopen
+import ranges
 import tuesday
 import webpush
 
@@ -1914,6 +1915,17 @@ def filing_dates(sec):
     return out
 
 
+def results_hours(sec):
+    """{ticker: "before" or "after"}: when the American companies publish their results, before the open or after the close, as their
+    last four filings of them show. On the day itself it tells whether the session of that day reacts or the next one."""
+    out = {}
+    for t, rec in (sec or {}).items():
+        at = [parse_iso(x[0]).astimezone(outside.NY) for x in (rec or {}).get("f") or [] if x[1] == "8-K" and "2.02" in x[2]][-4:]
+        if len(at) >= 3:
+            out[t] = "after" if sum(x.hour >= outside.close_hour(x.date()) for x in at) * 2 > len(at) else "before"
+    return out
+
+
 def told_long_ago(e, dates, filed, results_on=None, names=()):
     """Is this headline about results, a listing or a change of chief that the company's own filings date to long before it? Returns that
     day, or "". From Christmas Eve to Dec 26 four of eighteen alerts were such: "Palantir Q2 2026: Revenue $1.935B" on
@@ -3287,6 +3299,8 @@ def grade_extras(f, ref, price, h):
     official call), and how far the price went from where one could actually have bought to the close."""
     if "newsDir" in f and f["newsDir"]:
         f["newsOk"] = bool(_outcome(f["newsDir"], (price / ref - 1) * 100, h))
+    if h == 1 and "lo" in f:                       # the range it was given with (ranges.py): did the close fall inside?
+        f["in"] = bool(f["lo"] <= round((price / ref - 1) * 100, 2) <= f["hi"])
     if f.get("fillPrice"):
         k = dividends.factor(EXDIV.get(f["stockId"], ()), f["fillAt"][:10]) if f.get("fillAt") else 1.0
         f["trd"] = round((price / (f["fillPrice"] * k) - 1) * 100, 2)
@@ -3708,6 +3722,24 @@ def digest(stocks_out, events, now, markets=()):
                       else " · לפי המסחר מחוץ לשעות" if fc.get("basis") == "outside" else ""))
     out.append(f"\n<i>{len(since)} כותרות חדשות ב-{hours} השעות האחרונות</i>")
     return "\n".join(out + held_lines(since, stocks_out) + old_lines(since, stocks_out) + again_line(since, stocks_out))
+
+
+def reach_block(stocks_out, forecasts, now):
+    """For the 09:00 summary: between which prices the owner's main stocks are expected to close today, and how many closes of the last
+    judged day fell inside theirs. "" when none of them trades today."""
+    today, rows = now.astimezone(IL).date().isoformat(), []
+    for s in stocks_out:
+        r, money = s.get("reach") or {}, money_of(s.get("currency"))
+        if s.get("focus") and not s.get("muted") and r.get("d") == today:
+            note = {"results": ", היא מגיבה לדוחות", "weekend": ", אחרי סוף שבוע"}.get(r.get("why"), "")
+            rows.append(f"• {esc(s['name'])}: בין {money(r['pLo'])} ל-{money(r['pHi'])} ({pct(r['lo'])} עד {pct(r['hi'])}{note})")
+    if not rows:
+        return ""
+    done = [f for f in forecasts if "in" in f]
+    last = max((f.get("targetDate") or "" for f in done), default="")
+    mine = [f for f in done if f.get("targetDate") == last]
+    said = f"ב-{int(last[8:10])}.{int(last[5:7])} נפלו בתוך הטווח {sum(f['in'] for f in mine)} מתוך {len(mine)} סגירות. " if last else ""
+    return "\n".join(["📐 <b>היכן צפויה הסגירה היום</b>", *rows, f"<i>בערך {ranges.model.RANGE_IN} מכל 100 סגירות נופלות בתוך טווח כזה. {said}הטווח של שאר המניות מופיע באתר.</i>"])
 
 
 def held_lines(since, stocks_out):
@@ -4207,6 +4239,40 @@ def early_call(rules, now, closes, mine, future, ticker=None):
     got = fmodel.outside_call(own, future, fmodel.ewma_vol(fmodel.np.append(r, 0.0))[-1], rec)
     return got and dict(got, own=own, future=future, price=(mine or {}).get("p"), k=(mine or {}).get("k"),
                         **{k: rec[k] for k in ("used", "usedHit", "usedHabit")}, **({"young": len(closes)} if young else {}))
+
+
+def coming_session(ticker, now):
+    """The date of the session a call made now is about: today's until its close is final, else the next one. Weekends are
+    known for both markets, holidays for New York's alone."""
+    suffix = ".TA" if ticker.endswith(".TA") else ""
+    d = now.astimezone(MARKET_CLOSE[suffix][0])
+    shut = lambda x: x.weekday() > 4 or (not suffix and x.date() in outside.calendar(x.year)[0])
+    if not shut(d) and now >= _settled_time(d, suffix):
+        d += timedelta(days=1)
+    while shut(d):
+        d += timedelta(days=1)
+    return d.date()
+
+
+def reach_now(ticker, closes, now, study, results="", own=None, future=None, gap=None):
+    """Between which two prices the coming session is expected to close, 80 times of 100 (ranges.py): {"d": its day, "ref": the
+    close before it, "lo", "hi": percent from there, "pLo", "pHi": the prices, "why"}, or None. closes: the daily ones,
+    dividends taken out. results: "out" when that session reacts to results already published, "due" when they come before it, "" on
+    any other day, None when that is not known. own, future: the moves outside regular hours since that close; gap: Elbit's from
+    its price in New York, as dual_now measured it."""
+    st = (study or {}).get("reach") or {}
+    suffix, day = ".TA" if ticker.endswith(".TA") else "", coming_session(ticker, now)
+    past = [(t, c) for t, c in closes if t.date() < day]
+    if not st.get("kinds") or len(past) < fmodel.OUT_YOUNG or results is None:
+        return None
+    last, ref = past[-1][0].date(), past[-1][1]
+    r = fmodel._ret(fmodel.np.array([c for _, c in past], dtype=float))
+    vol = fmodel.ewma_vol(fmodel.np.append(r, 0.0))[-1]
+    rec = (((study or {}).get("outside") or {}).get(outside.moment(now) or "night") or {}) if not suffix else {}
+    watched = ticker in rec.get("of", ()) or ((rec.get("young") or {}).get(ticker) or {}).get("on")       # a young one whose price outside hours says nothing goes by its days
+    got = ranges.expected(st, vol, ranges.kind_of(ticker, (day - last).days, results), rec if watched and results != "due" else None, own, future,
+                          ((study or {}).get("dual") or {}).get(ticker), None if gap is None else 100 * math.log1p(gap / 100))
+    return got and dict(got, d=day.isoformat(), ref=round(ref, 2), pLo=round(ref * (1 + got["lo"] / 100), 2), pHi=round(ref * (1 + got["hi"] / 100), 2))
 
 
 def daily_book(closes):
@@ -5133,7 +5199,7 @@ def study_step(prev, res_info, stocks, today, hour):
     if not res_info or res_info.get("tickers", 0) < 0.9 * max(1, res_info.get("wanted", 1)):
         return None                                   # the bars are still being collected
     if (prev and (prev.get("trainedOn") == today or hour < STUDY_HOUR) and prev.get("tickers") == res_info.get("tickers")
-            and "filings" in prev and "dual" in prev and "rates" in prev and "ranges" in prev and prev.get("resV") == RES_V and (prev.get("outside") is not None or not OUT_LIVE)):
+            and "filings" in prev and "dual" in prev and "rates" in prev and "ranges" in prev and "reach" in prev and prev.get("resV") == RES_V and (prev.get("outside") is not None or not OUT_LIVE)):
         return None
     bars = research.load(research.BARS, None)
     if not bars:
@@ -5144,8 +5210,12 @@ def study_step(prev, res_info, stocks, today, hour):
     research.save(research.MODEL, m)
     sec = (research.load(research.ARCHIVE, {}) or {}).get("sec")
     filings = safe(fmodel.filing_study, bars, sec)
-    early = (safe(fmodel.outside_study, bars, research.load(research.HOURS, None)) or {}) if OUT_LIVE else None     # {}: tried, not again today
-    return {"ranges": safe(year_ranges, bars, [s["ticker"] for s in stocks if s.get("ticker")], today) or {}, "filings": filings, "dual": safe(fmodel.dual_study, bars), "rates": safe(fmodel.rate_study, bars) or {}, "results": safe(filing_dates, sec) or {}, "resV": RES_V, "outside": early, "trainedOn": today, "tickers": res_info.get("tickers"), "stockDays": m["stockDays"], "stocks": m["stocks"],
+    reacts = safe(fmodel.results_sessions, bars, sec) or {}
+    early = (safe(fmodel.outside_study, bars, research.load(research.HOURS, None), 17, reacts) or {}) if OUT_LIVE else None     # {}: tried, not again today
+    reach = safe(ranges.study, bars, reacts) or {}
+    if reach:
+        reach["results"] = safe(results_hours, sec) or {}
+    return {"reach": reach, "ranges": safe(year_ranges, bars, [s["ticker"] for s in stocks if s.get("ticker")], today) or {}, "filings": filings, "dual": safe(fmodel.dual_study, bars), "rates": safe(fmodel.rate_study, bars) or {}, "results": safe(filing_dates, sec) or {}, "resV": RES_V, "outside": early, "trainedOn": today, "tickers": res_info.get("tickers"), "stockDays": m["stockDays"], "stocks": m["stocks"],
             "firstBar": res_info.get("firstBar"), "grades": m["grades"],
             "promoted": sorted(k for k, f in m["fits"].items() if f["promote"])}
 
@@ -5741,6 +5811,16 @@ def run(now=None):
                 alerts.append(f"🔄 <b>{esc(st['name'])}</b>: התחזית התהפכה\n{DIR_ICON[fc['dir']]} עכשיו {DIR_HE[fc['dir']]}"
                               f" (ביטחון {fc['confidence']}%)\n{esc(clip(fc['reason'], 300))}")
             fid = f"{st['id']}-{today_il}"
+            reach = None
+            if st["id"] in hist_by_id:
+                # results due today: a company that publishes after the close moves tomorrow. Of one in Tel Aviv nothing was measured
+                us = "." not in st["ticker"]
+                hour_r = (((state.get("study") or {}).get("reach") or {}).get("results") or {}).get(st["ticker"])
+                told_r = "out" if reacting_to_results(events, st["id"], now) else "" if e_in != 0 or hour_r == "after" else "due" if hour_r == "before" else None
+                mine_r = (outs.get(st["id"]) or {}) if us else {}
+                moved = mine_r.get("p") and future.get("after") == mine_r.get("after") and now - parse_iso(future["t"]) < timedelta(hours=3)
+                reach = safe(reach_now, st["ticker"], hist_by_id[st["id"]][1], now, state.get("study"), told_r, mine_r.get("pc") if moved else None,
+                             future.get("pc") if moved else None, (ny or {}).get("gap"))
             # on a holiday in New York nothing is recorded: the call of the day after is about the same session, and
             # one session would be graded twice
             weekday = now.astimezone(IL).weekday() < 5 and not ("." not in (st.get("ticker") or ".") and outside.closed_today(now))
@@ -5754,7 +5834,13 @@ def run(now=None):
                                       "signal": dominant, "barDate": prices[st["id"]][1].date().isoformat(),
                                       "chg": round(change, 2) if change is not None else None,
                                       "basis": fc["basis"], "newsDir": fc.get("newsDir"),
-                                      **({"without": without} if fc["basis"] in PRICE_BASES else {})})
+                                      **({"without": without} if fc["basis"] in PRICE_BASES else {}),
+                                      **({"lo": reach["lo"], "hi": reach["hi"], "rw": reach["why"]} if reach and h == 1 else {})})
+            if reach:          # on the page: the range the call was given with, until its session closes
+                said = next((f for f in forecasts if f["id"] == fid and "lo" in f and not f.get("outcome")), None)
+                if said:
+                    reach.update(lo=said["lo"], hi=said["hi"], why=said["rw"], at=said["at"], **{k: round(reach["ref"] * (1 + said[v] / 100), 2) for k, v in (("pLo", "lo"), ("pHi", "hi"))})
+                out["reach"] = reach
             # The move is the last daily bar's, so the alert and the record are kept per bar. Until Dec 22 they
             # were kept per Israeli date: at every midnight the same bar alerted again, and the repeat took the
             # coming day's key, so that session's own alert was held back until the next midnight.
@@ -6208,6 +6294,8 @@ def run(now=None):
             opened = safe(preopen.morning, state.get("preopen")) if hour_il == DIGEST_HOURS[0] else ""
             due = safe(dates_ahead.morning, now, stocks_out, esc, default=[]) if hour_il == DIGEST_HOURS[0] else []
             summary.append(digest(stocks_out, events, now, [*market_line(bench, future, now), *([opened] if opened else []), *(due or [])]))
+            if hour_il == DIGEST_HOURS[0]:
+                summary += [x for x in [safe(reach_block, stocks_out, forecasts, now)] if x]
             if hour_il == DIGEST_HOURS[-1] and kpis:   # the evening digest carries the day's improvement report
                 report = safe(improvement_report, kpis, lessons, paper_sum, now, state.get("study"), state.get("research"))
                 if report:
@@ -6306,7 +6394,7 @@ def run(now=None):
                                   "sp500": day_change(bench.get("^GSPC")), "ta125": day_change(bench.get("^TA125.TA"))}},
               "stocks": stocks_out, "updates": [{k: v for k, v in e.items() if k != "snippet"} for e in sorted(events + shown, key=lambda e: e["at"], reverse=True)], "forecasts": forecasts, "weights": weights, "model": model,
               "reactions": reactions, "lessons": trim_lessons(lessons), "adjust": ADJ,
-              "search": search_info, "paper": paper_sum, "tuesday": tue_sum, "preopen": safe(preopen.summary, state.get("preopen"), state.get("study")), "ahead": safe(dates_ahead.rows, now, stocks_out, 21), "kpi": kpis[-60:], "research": state.get("research"), "study": state.get("study"),
+              "search": search_info, "paper": paper_sum, "tuesday": tue_sum, "preopen": safe(preopen.summary, state.get("preopen"), state.get("study")), "reachLive": safe(ranges.score, forecasts), "ahead": safe(dates_ahead.rows, now, stocks_out, 21), "kpi": kpis[-60:], "research": state.get("research"), "study": state.get("study"),
               "backfill": {k: v for k, v in (state.get("backfill") or {}).items() if k != "queue"}}
     private = {"unexplained": unexplained[-60:], "learnedQueries": learned, "alerted": alerted,
                "lastDigest": state.get("lastDigest"), "seen": seen, "tgOffset": state.get("tgOffset", 0),

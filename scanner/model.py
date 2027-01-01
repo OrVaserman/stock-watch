@@ -592,6 +592,29 @@ OUT_BIN_MIN = 40                        # graded calls a size needs before its r
 OUT_YOUNG, OUT_YOUNG_JUDGE = 20, 5
 
 
+# What is left open once the price outside hours is known: between which ends the close fell, in usual days from the expected
+# move, for moves of each size. After a big one more is open than after a small one (see ranges.py).
+RANGE_IN = 80                           # closes of 100 that are to fall inside
+RANGE_SIZES = (0.0, 0.2, 0.5, 1.0)      # the expected move in usual days, from which on a size has ends of its own
+RANGE_MIN = 40                          # days a kind needs for that
+
+
+def ends(e):
+    """The two ends between which RANGE_IN percent of these fell, and how many they are."""
+    a, b = np.quantile(e, [(100 - RANGE_IN) / 200, (100 + RANGE_IN) / 200])
+    return [round(float(a), 3), round(float(b), 3), len(e)]
+
+
+def results_sessions(bars, sec):
+    """{ticker: the days, as ordinals, of the sessions that reacted to the company's results}, from its filings (8-K, item 2.02)."""
+    book, out = bars.get("t", bars), {}
+    for t, v in (sec or {}).items():
+        days = [date.fromisoformat(d).toordinal() for d in (book.get(t) or {}).get("d") or []]
+        hits = {reacting_session(days, at) for at, form, items in v.get("f", []) if form == "8-K" and "2.02" in items}
+        out[t] = {days[i] for i in hits if 0 < i < len(days)}
+    return out
+
+
 def _last(prices):
     return next((p for p in reversed(prices or []) if p), None)
 
@@ -654,10 +677,11 @@ def outside_call(own, future, vol, rec):
             **({"bin": size} if size else {})}
 
 
-def outside_study(bars, hours, seed=17):
+def outside_study(bars, hours, seed=17, reacts=None):
     """Every moment of OUT_MOMENTS graded month by month on months it was not fitted on, against the live habit on the
     same sessions, pooled over the American stocks. Per moment: "on" when it beat the habit in the earlier sessions
-    with the whole 90% interval above zero, still did in the latest ones, and did on the watched stocks alone."""
+    with the whole 90% interval above zero, still did in the latest ones, and did on the watched stocks alone.
+    reacts: results_sessions, whose days have ends of their own."""
     book, hours = bars.get("t", bars), hours or {}
     fut = {int(k): v for k, v in (((hours.get("f") or {}).get(OUT_FUTURE) or {}).get("x") or {}).items()}
     rows, moves, of = {m: [] for m in OUT_MOMENTS}, {}, {m: set() for m in OUT_MOMENTS}
@@ -684,12 +708,13 @@ def outside_study(bars, hours, seed=17):
                     if b["role"] == "watch":
                         of[m].add(t)
                     rest = (b["c"][i] / opens[i] - 1) * 100 if len(opens) == len(d) and opens[i] else 0.0
-                    rows[m].append((d1.toordinal(), own, moves[k], vol[i], r[i], hab, b["role"] == "watch", d1.year * 12 + d1.month, seen, rest))
+                    rows[m].append((d1.toordinal(), own, moves[k], vol[i], r[i], hab, b["role"] == "watch", d1.year * 12 + d1.month, seen, rest,
+                                    d1.toordinal() in (reacts or {}).get(t, ())))
     out = {}
     for m, got in rows.items():
         if len(got) < 1000:
             continue
-        day, own, fmove, vol, r, habit, watch, month, seen, rest = (np.array(c) for c in zip(*got))
+        day, own, fmove, vol, r, habit, watch, month, seen, rest, told = (np.array(c) for c in zip(*got))
         X = np.column_stack([np.clip(100 * np.log1p(own / 100) / vol, -OUT_CLIP, OUT_CLIP), 100 * np.log1p(fmove / 100) / vol])
         z = np.clip(r / vol, -6, 6)
 
@@ -723,6 +748,19 @@ def outside_study(bars, hours, seed=17):
         way = turn & (rest != 0)
         on_side = rest[way] * np.where(calls[way] == 0, 1, -1)
         left = {"n": int(way.sum()), "share": pct(on_side > 0), "avg": round(float(np.mean(on_side)), 2)} if way.sum() >= 100 else None
+        # where the close fell around the expected move: graded month by month like the calls, then taken from all the days
+        off, size = r / vol - mu, np.digitize(np.abs(mu), RANGE_SIZES)
+        inside = np.full(len(r), np.nan)
+        for q in np.unique(month[done]):
+            for k in np.unique(size):
+                past, now = done & ~told & (month < q) & (size == k), done & ~told & (month == q) & (size == k)
+                if past.sum() >= RANGE_MIN and now.any():
+                    a, b, _ = ends(off[past])
+                    inside[now] = (off[now] >= a) & (off[now] <= b)
+        graded = watch & np.isfinite(inside)
+        span = {"ends": [[RANGE_SIZES[k - 1], *ends(off[s])] for k in np.unique(size) if (s := done & ~told & (size == k)).sum() >= RANGE_MIN],
+                "endsIn": pct(inside[graded]), "endsN": int(graded.sum()),
+                "endsResults": ends((r / vol - X @ beta)[told]) if told.sum() >= RANGE_MIN else None}      # few: all of them, by the last fit
         bins = []
         for a, b in zip(OUT_BINS, OUT_BINS[1:] + (99.0,)):
             s = w & (np.abs(mu) >= a) & (np.abs(mu) < b)
@@ -733,7 +771,7 @@ def outside_study(bars, hours, seed=17):
                   "used": int(w.sum()), "usedHit": pct(ok[w]), "usedHabit": pct(hok[w]), "gainLow": round(lo, 1), "gainHigh": round(hi, 1),
                   "devLow": round(dlo, 1), "devHigh": round(dhi, 1), "lateN": int(late.sum()), "lateHit": pct(ok[late]), "lateHabit": pct(hok[late]),
                   "turns": int(turn.sum()), "turnHit": pct(ok[turn]), "said": pct(said[w]), "over": round(pct(said[w]) - pct(ok[w]), 1),
-                  "seen": round(float(np.mean(seen)), 2), "left": left,
+                  "seen": round(float(np.mean(seen)), 2), "left": left, **span,
                   "on": bool(dlo > 0 and pct(ok[late]) > pct(hok[late]) and pct(ok[w]) > pct(hok[w]) and np.mean(seen) >= OUT_SEEN),
                   "fit": {"beta": [round(float(v), 4) for v in beta], "q": [round(float(v), 4) for v in res]}}
         out[m]["young"] = young_calls(book, hours, fut, m, out[m])

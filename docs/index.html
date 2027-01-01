@@ -201,6 +201,11 @@ svg.spark{width:96px;height:30px;flex:none}
 .r52{position:relative;height:8px;border-radius:4px;background:linear-gradient(270deg,var(--downbg),var(--flatbg),var(--upbg));margin:6px 0 2px}
 .r52 i{position:absolute;top:-4px;width:4px;height:16px;border-radius:2px;background:var(--ink);transform:translateX(50%)}
 .r52l{display:flex;justify-content:space-between;font-size:12px;color:var(--mute)}
+.reach{margin:12px 0 4px;padding-top:12px;border-top:1px solid var(--line)}
+.reach p{margin:0}
+.reach .track{position:relative;height:10px;border-radius:5px;background:var(--flatbg);margin:12px 0 4px}
+.reach .track b{position:absolute;top:0;height:10px;border-radius:5px;background:var(--accent);opacity:.35}
+.reach .track i{position:absolute;top:-4px;width:3px;height:18px;border-radius:2px;background:var(--ink);transform:translateX(50%)}
 .badges{display:flex;flex-wrap:wrap;gap:6px}
 .badges .pill{font-size:12px}
 .st{display:flex;gap:10px;align-items:flex-start;border-top:1px solid var(--line);padding-top:10px;font-size:14px}
@@ -313,6 +318,7 @@ details.fold[open]>summary::after{transform:rotate(-135deg)}
   <div class="chips jump" id="learnJump"></div>
   <div class="panel" id="kpiPanel"></div>
   <div id="openRoot" hidden></div>
+  <div id="reachRoot" hidden></div>
   <div class="panel" id="studyPanel" hidden></div>
   <div class="panel" id="accPanel"></div>
   <div class="panel" id="weeklyPanel" hidden></div>
@@ -529,6 +535,15 @@ function divK(s,a,b){var D=s.divs;if(!Array.isArray(D)||!D.length)return 1;var A
   return D.reduce(function(k,x){return x&&isNum(x.k)&&x.d>A&&x.d<=B?k*x.k:k},1)}
 function net(s,P){if(!Array.isArray(s.divs)||!s.divs.length||!P.length)return P;var e=P[P.length-1].t;
   return P.map(function(p){return {t:p.t,p:p.p*divK(s,p.t,e)}})}
+function reachBox(s){var R=s.reach,bx=el("div","reach"),T=((S.study||{}).reach)||{},mine=(T.by||{})[s.ticker]||(T.by||{})[s.ticker+".TA"],P=function(v){return divSum(s,v)};
+  var t0=new Date().toLocaleDateString("en-CA",{timeZone:"Asia/Jerusalem"});
+  bx.appendChild(el("p",null,(R.d===t0?"הסגירה היום":"הסגירה הבאה, ב-"+shortDay(R.d+"T12:00:00Z")+",")+" צפויה בין "+P(R.pLo)+" ל-"+P(R.pHi)+"."));
+  var now=isNum(s.price)?s.price:R.ref,a=Math.min(R.pLo,now),b=Math.max(R.pHi,now),pad=(b-a)*.12,lo=a-pad,hi=b+pad,at=function(v){return (100*(v-lo)/(hi-lo)).toFixed(1)+"%"},tr=el("div","track"),bar=el("b"),mk=el("i");
+  bar.style.right=at(R.pLo);bar.style.width=(100*(R.pHi-R.pLo)/(hi-lo)).toFixed(1)+"%";mk.style.right=at(now);add(tr,bar,mk);bx.appendChild(tr);
+  var lab=el("div","r52l");add(lab,el("span",null,fpi(R.lo)),el("span",null,"הקו: המחיר עכשיו, "+P(now)),el("span",null,fpi(R.hi)));bx.appendChild(lab);
+  var W={weekend:"אחרי סוף שבוע המניות בתל אביב זזות יותר, ולכן הטווח רחב יותר. ",results:"המניה מגיבה לדוחות, ולכן הטווח רחב פי כמה מביום רגיל. ",outside:"הטווח סביב המחיר שלה מחוץ לשעות המסחר. ",newyork:"הטווח סביב המחיר שלה בניו יורק. "}[R.why]||"";
+  bx.appendChild(el("p","sub",W+"בערך 80 מכל 100 סגירות נופלות בתוך טווח כזה"+(mine?". במבחן על השנתיים האחרונות של המניה הזאת: "+mine[0]+"% מ-"+mine[1]+" ימים":"")+". זה לא אומר לאן היא תלך, רק עד כמה."));
+  return bx}
 function divSum(s,a){return "\u2066"+fmtPrice({price:a,currency:s.currency})+"\u2069"}
 function exNow(s){var x=s.exDiv;return x&&x.d&&(x.a==null||x.y>=0.5)?x:null}
 function exNext(s){var x=(s.fund||{}).div,n=x&&x.d?daysTo(x.d+"T12:00:00"):null;return n!==null&&n>=0&&!(s.exDiv&&s.exDiv.d===x.d)?{d:x.d,a:x.a,n:n}:null}
@@ -835,6 +850,7 @@ function renderDetailInner(){var box=clear($("detail")),s=stock(S.sel);
     fp.appendChild(row);
     if(f.at)fp.appendChild(el("p","sub","רמת ביטחון "+(isNum(f.confidence)?Math.round(f.confidence)+"%":"לא ידועה")+" · עודכנה "+ago(f.at)));
     if(isNum(f.week))fp.appendChild(el("p","sub","לחמישה ימי מסחר: "+(d==="up"?"עלייה של יותר מאחוז":d==="down"?"ירידה של יותר מאחוז":"הישארות בטווח של 3.35% לכל כיוון")+", בביטחון של "+Math.round(f.week)+"%."));
+    if(s.reach)fp.appendChild(reachBox(s));
     if(f.strong)fp.appendChild(el("p","sub","תחזית חזקה: בחמש שנים של המניות במעקב, תחזיות בביטחון של 60% ומעלה פגעו ב-63% מהמקרים, בכל שנה בין 59% ל-66%. הן כ-20% מהתחזיות, ורובן \"ללא כיוון\"."));
     else if(f.basis==="base"&&(d==="up"||d==="down"))fp.appendChild(el("p","sub","כיוון של יום אחד קשה לחזות: בחמש שנים, תחזיות עלייה או ירידה לפי ההרגל פגעו ב-46% מהמקרים, כמו \"תמיד עלייה\" באותם ימים."));
     else if(f.basis==="newyork")fp.appendChild(el("p","sub","זאת תחזית ולא עסקה: היא נמדדת מהסגירה האחרונה בתל אביב, ורוב הפער נסגר כבר במחיר הפתיחה."));
@@ -843,7 +859,7 @@ function renderDetailInner(){var box=clear($("detail")),s=stock(S.sel);
     var past=S.forecasts.filter(function(x){return x.stockId===s.id}).slice(0,5);
     if(past.length){fp.appendChild(el("p","sub","תחזיות שנרשמו ונבדקות מול המחיר"));
       past.forEach(function(x){var rw=el("div","fh"),dd=dirOf(x.dir),o=x.outcome==="correct"?["pill up","פגעה"]:x.outcome==="wrong"?["pill down","החטיאה"]:["pill","ממתינה"];
-        add(rw,el("span","num mute",fmtTime(x.at)),el("span",null,DIR[dd]+(isNum(x.horizonDays)?(x.horizonDays===1?" · ליום מסחר":" · ל-"+x.horizonDays+" ימי מסחר"):"")),el("span",o[0],o[1]));fp.appendChild(rw)})}
+        add(rw,el("span","mute",fmtTime(x.at)),el("span",null,DIR[dd]+(isNum(x.horizonDays)?(x.horizonDays===1?" · ליום מסחר":" · ל-"+x.horizonDays+" ימי מסחר"):"")),el("span",o[0],o[1]));fp.appendChild(rw)})}
     main.appendChild(fp)}
   if(tuesdayOn(s.id))main.appendChild(tuesdayPanel(S.tuesday));
 
@@ -932,7 +948,7 @@ function renderDetailInner(){var box=clear($("detail")),s=stock(S.sel);
 function rate(arr){var ok=arr.filter(function(f){return f.outcome==="correct"}).length;return {ok:ok,n:arr.length,p:arr.length?Math.round(100*ok/arr.length):null}}
 function krow(label,r){var row=el("div","rowk"),bar=el("div","bar"),i=el("i");i.style.width=(r.p||0)+"%";bar.appendChild(i);
   add(row,el("span",null,label),bar,el("span","num mute",r.p+"% ("+r.ok+"/"+r.n+")"));return row}
-var JUMPS=[["kpiPanel","מטרה יומית"],["openRoot","לפני הפתיחה"],["studyPanel","מה נלמד מהנתונים"],["accPanel","דיוק"],["lessons","לקחים"],["reactPanel","תגובת השוק"],["searchPanel","חיפוש חדשות"],["modelPanel","הגדרות"]];
+var JUMPS=[["kpiPanel","מטרה יומית"],["openRoot","לפני הפתיחה"],["reachRoot","הטווח הצפוי"],["studyPanel","מה נלמד מהנתונים"],["accPanel","דיוק"],["lessons","לקחים"],["reactPanel","תגובת השוק"],["searchPanel","חיפוש חדשות"],["modelPanel","הגדרות"]];
 function renderJump(){var j=clear($("learnJump"));JUMPS.forEach(function(x){var t=$(x[0]);if(!t||t.hidden)return;var b=el("button","chip",x[1]);b.type="button";b.onclick=function(){t.scrollIntoView({behavior:"smooth",block:"start"})};j.appendChild(b)})}
 function renderStudy(){var T=S.study,R=S.research||{},p=clear($("studyPanel"));p.hidden=!(T&&T.grades&&T.grades.length)&&!R.stockDays;if(p.hidden)return;
   p.appendChild(el("h3",null,"מה נלמד משנים של מסחר"));
@@ -976,7 +992,7 @@ function renderStudy(){var T=S.study,R=S.research||{},p=clear($("studyPanel"));p
       kk.forEach(function(k){var x=N.byKindC[k],dd=x.hit+x.opp,tr=el("tr");add(tr,el("td",null,KIND_ALL[k]||k),el("td","n",String(dd)),el("td","n num",Math.round(100*x.hit/dd)+"%"));tb2.appendChild(tr)});p.appendChild(tb2);
       p.appendChild(el("p","note","המשקלים של אופי הכותרת (עובדה חדשה מלא, דעה חצי, הסבר לתנועה שכבר קרתה חמישית) הם הנחת פתיחה. הטבלה הזאת היא הבדיקה שלה, והמשקלים יתוקנו לפיה."))}}}
   p.appendChild(el("p","note","עודכן ב-"+T.trainedOn+". בארכיון החדשות: "+(R.events||0).toLocaleString("en-US")+" ידיעות, ו-"+(R.secFilings||0).toLocaleString("en-US")+" דיווחים רשמיים של "+(R.secCompanies||0)+" חברות אמריקאיות."))}
-function renderLearn(){renderKpi();var OR=clear($("openRoot")),OP=S.preopen;OR.hidden=!(OP&&(OP.test||(OP.total||{}).n||(OP.last||[]).length));if(!OR.hidden)OR.appendChild(preopenPanel(OP));renderStudy();setTimeout(renderJump,0);var R=resolved(),all=rate(R),p=clear($("accPanel"));
+function renderLearn(){renderKpi();var OR=clear($("openRoot")),OP=S.preopen;OR.hidden=!(OP&&(OP.test||(OP.total||{}).n||(OP.last||[]).length));if(!OR.hidden)OR.appendChild(preopenPanel(OP));var RR=clear($("reachRoot")),RT=(S.study||{}).reach;RR.hidden=!(RT&&RT.n);if(!RR.hidden)RR.appendChild(reachPanel(RT,S.reachLive||{}));renderStudy();setTimeout(renderJump,0);var R=resolved(),all=rate(R),p=clear($("accPanel"));
   var WP=clear($("weeklyPanel")),WK=S.meta&&S.meta.weekly;WP.hidden=!(WK&&WK.text);
   if(WK&&WK.text){WP.appendChild(el("h3",null,"הסיכום השבועי האחרון"));String(WK.text).split("\n").slice(1).forEach(function(l){WP.appendChild(el("p",null,l))});WP.appendChild(el("p","sub","נשלח בטלגרם בכל מוצאי שבת · "+fmtTime(WK.at)))}
   p.appendChild(el("h3",null,"דיוק התחזיות עד עכשיו"));
@@ -1148,6 +1164,11 @@ function renderKpi(){var K=S.kpi||[],kp=clear($("kpiPanel")),last=K[K.length-1];
   var bits=[];if(isNum(last.calGap))bits.push("ביטחון ממוצע "+last.confAvg+"% מול פגיעה של "+last.dirHit+"% בתחזיות כיוון");if(isNum(last.lag))bits.push("חדשות נמצאות בתוך "+last.lag+" שעות (חציון)");
   if(bits.length)kp.appendChild(el("p","note",bits.join(". ")+". הסיכום היומי נשלח בטלגרם ב-22:00."))}
 /* the second call for the American stocks, made twenty minutes before New York opens; graded apart from the morning's */
+function reachPanel(T,L){var p=panel("הטווח הצפוי לסגירה"),K={day:"יום רגיל",weekend:"אחרי סוף שבוע, בתל אביב",results:"יום של תגובה לדוחות"};
+  p.appendChild(el("p",null,"לכל מניה נקבעים בבוקר שני מחירים, וב-80 מכל 100 ימים הסגירה צפויה ליפול ביניהם. הטווח אומר עד כמה המניה עשויה לזוז, לא לאן: את זה אפשר לחזות הרבה יותר טוב מאשר את הכיוון."));
+  var g=el("div","kgrid");add(g,kbox(T.in+"%","בתוך הטווח, במבחן על "+T.n.toLocaleString("en-US")+" ימים"),kbox(L.n?L.in+" מתוך "+L.n:"עוד אין",L.n?"סגירות שנפלו בתוכו בפועל":"סגירות שנבדקו בפועל"));p.appendChild(g);
+  var k=T.kindIn||{};p.appendChild(el("p","sub","במבחן, מ-"+T.from.split("-").reverse().map(Number).join(".")+": "+Object.keys(K).filter(function(x){return k[x]}).map(function(x){return K[x]+" "+k[x][0]+"% (מ-"+k[x][1].toLocaleString("en-US")+" ימים)"}).join(", ")+". כל חודש נבדק לפי החודשים שלפניו בלבד. המספר הנכון הוא בערך 80: גבוה בהרבה פירושו טווח רחב מדי, ונמוך בהרבה פירושו טווח צר מדי."));
+  return p}
 function preopenPanel(O){var T=O.total||{},p=panel("התחזית שלפני הפתיחה בניו יורק"),X=O.test;
   p.appendChild(el("p",null,"התחזית הרשמית נעשית ב-9:00 בבוקר, שבע שעות וחצי לפני שניו יורק נפתחת. בכל יום מסחר, כ-20 דקות לפני הפתיחה, הבוט עושה עוד אחת למניות האמריקאיות, לפי המסחר המוקדם והחוזים העתידיים, ושולח אותה בטלגרם."));
   var v=el("p","goal");v.appendChild(el("b",null,T.n?T.ok+" מתוך "+T.n+" נכונות ("+Math.round(100*T.ok/T.n)+"%). ":"עוד לא נבדקה אף תחזית כזאת. "));
