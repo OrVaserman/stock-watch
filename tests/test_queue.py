@@ -203,6 +203,7 @@ scan.sec_ciks = lambda: {}
 scan.fetch_maya = lambda now: []
 FEED = []
 scan.extra_sources = lambda stocks, known, now, *a, **k: ([dict(e, foundAt=iso(now)) for e in FEED if e["id"] not in known], [], {}, {})
+scan.fetch_halts = lambda: []
 scan.reddit_posts = lambda terms: None
 scan.fetch_sentiment = lambda sym: None
 scan.fetch_outside = lambda ticker: []

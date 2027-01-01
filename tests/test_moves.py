@@ -23,6 +23,7 @@ scan.fetch_yahoo = lambda ticker: []
 scan.sec_ciks = lambda: {}
 scan.fetch_maya = lambda now: []
 scan.extra_sources = lambda *a, **k: ([], [], {}, {})
+scan.fetch_halts = lambda: []
 scan.reddit_posts = lambda terms: None
 scan.fetch_sentiment = lambda sym: None
 scan.ask_model = lambda *a, **k: None

@@ -28,6 +28,7 @@ scan.fetch_yahoo = lambda ticker: []
 scan.sec_ciks = lambda: {}                 # outside sources are faked in part 6; the rest of the tests never call them
 scan.fetch_maya = lambda now: []
 scan.extra_sources = lambda *a, **k: ([], [], {}, {})   # the feeds and keyed sources are tested in test_sources.py
+scan.fetch_halts = lambda: []
 scan.YOUNG_MIN = scan.BASE_MIN   # the made-up 30-session prices below predate the young-listing habit; it is tested in part 12
 scan.reddit_posts = lambda terms: None
 scan.research.BARS = tmp / "bars.json"       # the evidence files and their price source, faked

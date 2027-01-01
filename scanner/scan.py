@@ -14,6 +14,7 @@ import random
 import re
 import time
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote_plus
@@ -2769,7 +2770,8 @@ def event_id(stock_id, title):
 
 SOURCE_CAP = 10              # new items one extra source may add in one scan; the rest wait for the next
 SOURCE_FIRST_HOURS = 3       # a source read for the first time brings only what is this fresh, not days of backlog
-SOURCE_NAMES = {"globes": "גלובס שוק ההון", "prnewswire": "PR Newswire", "finnhub": "Finnhub", "x": "X"}
+SOURCE_NAMES = dict({f["id"]: f["name"] for f in sources.FEEDS}, finnhub="Finnhub", x="X")
+FEED_TRIES, FEED_REST = 4, 6          # after so many refusals in a row a feed is asked again only every so many hours
 
 
 def cap_text(sid):
@@ -2781,11 +2783,12 @@ def cap_text(sid):
     return f"{sign}{v / 1e9:,.1f} billion" if v >= 1e9 else f"{sign}{v / 1e6:,.0f} million"
 
 
-def extra_sources(stocks, known, now, book, today, hour, get=None):
-    """Sources that are read whole rather than searched, and the ones that need a key: Globes' market feed,
-    company press releases, Finnhub company news, posts on X. A headline another source already brought under
-    the same title is not taken again; the same story under another title is grouped with it later, and the
-    score counts a story once. Returns (new candidates, ids to remember, state, status per source)."""
+def extra_sources(stocks, known, now, book, today, hour, get=None, macro=None):
+    """Sources that are read whole rather than searched, and the ones that need a key: the feeds of sources.FEEDS
+    (newspapers, trade press, press releases, the Pentagon's contracts), Finnhub company news, posts on X. A headline
+    another source already brought under the same title is not taken again; the same story under another title is grouped
+    with it later, and the score counts a story once. macro: the list's entry for general news, for the feeds that bring it.
+    Returns (new candidates, ids to remember, state, status per source)."""
     book = dict(book or {})
     started = book.setdefault("started", {})          # source -> the day it was first read
     out, skip, status = [], [], {}
@@ -2809,7 +2812,7 @@ def extra_sources(stocks, known, now, book, today, hour, get=None):
                 continue                              # left unseen: the next scan takes it
             known.add(eid)
             match = [m.lower() for m in st.get("match", []) + st.get("leaders", [])]
-            e = build_event(st, it, eid, "", src, now, COMPANY_RULES, match, quality)
+            e = build_event(st, it, eid, "", src, now, MACRO_RULES if st["id"] == "macro" else COMPANY_RULES, match, quality)
             if shape:
                 shape(e)
             out.append(e)
@@ -2820,17 +2823,33 @@ def extra_sources(stocks, known, now, book, today, hour, get=None):
         rec["new"] += n
         return n
 
-    fresh = lambda it: it.get("title") and it.get("at") is not None and now - timedelta(days=3) <= it["at"] <= now + timedelta(hours=1)
+    fresh = lambda it: it.get("title") and it.get("at") is not None and now - timedelta(days=3) <= it["at"] <= now + timedelta(hours=1) and not NOT_NEWS_RE.search(it["title"])
+
+    def about(feed, it):
+        """The stocks of the list that an item of a feed is about."""
+        text = it.get("who") or it["title"] + (" " + it["summary"][:sources.LEAD] if feed.get("lead") else "")
+        low = it["title"].lower()
+        out_ = [s for s in stocks if ((feed.get("tickers") and us.get(s["id"]) in it["tickers"]) or sources.mentions(text, terms[s["id"]]))
+                and not any(m.lower() in low for m in s.get("notMatch", []))]
+        return out_ + ([macro] if macro and feed.get("macro") and match_rule(it["title"], MACRO_RULES) else [])
+    rest = book.setdefault("rest", {})                # feeds that refuse: {"n": times in a row, "until": when to ask again}
+    awake = [f for f in sources.FEEDS if (rest.get(f["id"]) or {}).get("until", "") <= iso(now)]
+    with ThreadPoolExecutor(6) as pool:               # side by side: one that hangs must not hold up the scan
+        answers = {f["id"]: pool.submit(sources.fetch_feed, f, get) for f in awake}
     for feed in sources.FEEDS:
+        fid, tired = feed["id"], rest.get(feed["id"]) or {}
+        if fid not in answers:
+            status[fid] = dict((book.get("status") or {}).get(fid) or {"s": "error"}, rest=True)
+            continue
         try:
-            items = [it for it in sources.fetch_feed(feed, get) if fresh(it)]
-            pairs = [(s, dict(it, source=feed["source"])) for it in items for s in stocks
-                     if (feed.get("tickers") and us.get(s["id"]) in it["tickers"]) or sources.mentions(it["title"], terms[s["id"]])]
-            status[feed["id"]] = {"s": "ok", "items": len(items), "new": take(feed["id"], pairs, feed["quality"])}
-        except sources.SourceError as exc:            # a feed that moved or refuses us is reported, not fatal
-            status[feed["id"]] = {"s": "error", "why": str(exc)}
-        except Exception as exc:
-            status[feed["id"]] = {"s": "error", "why": type(exc).__name__}
+            items = [it for it in answers[fid].result() if fresh(it)]
+            pairs = [(s, dict(it, source=feed["source"])) for it in items for s in about(feed, it)]
+            status[fid] = {"s": "ok", "items": len(items), "new": take(fid, pairs, feed.get("quality"))}
+            rest.pop(fid, None)
+        except Exception as exc:                      # a feed that moved or refuses us is reported, not fatal
+            status[fid] = {"s": "error", "why": str(exc) if isinstance(exc, sources.SourceError) else type(exc).__name__}
+            k = tired.get("n", 0) + 1
+            rest[fid] = dict({"n": k}, **({"until": iso(now + timedelta(hours=FEED_REST))} if k >= FEED_TRIES else {}))
     key = secret("FINNHUB_API_KEY")
     if not key:
         status["finnhub"] = {"s": "no-key"}
@@ -2873,6 +2892,43 @@ def extra_sources(stocks, known, now, book, today, hour, get=None):
         status["x"] = book["status"]["x"]            # through the night: last reading stands
     book["status"] = status
     return out, skip, book, status
+
+
+def fetch_halts():
+    return sources.halts(lambda url, headers=None, **kw: requests.get(url, headers=dict(UA, **(headers or {})), timeout=15, **kw))
+
+
+HALT_FRESH = timedelta(hours=2)       # a halt first seen later than this is no alert
+HALTS_A_DAY = 2                       # alerts on the halts of one stock in a day; a jumpy small stock may be halted ten times
+
+
+def halt_alerts(rows, book, stocks, now):
+    """What to tell of the halts of trading in the watched American stocks (rows: sources.halts): one alert when a halt is
+    seen, and one when the hour trading resumes becomes known, unless it was there from the start. The halt of a company
+    about to publish something comes before the news itself. Returns (alerts, the book to keep)."""
+    book, out = dict(book or {}), []
+    mine = {st["ticker"].upper(): st for st in stocks if st.get("ticker") and "." not in st["ticker"] and not st.get("muted")}
+    il = lambda t: f"{t.astimezone(notify.IL):%H:%M}"
+    for h in sorted(rows or [], key=lambda h: h["at"]):
+        st = mine.get(h["ticker"])
+        if not st or now - h["at"] > timedelta(hours=20) or h["at"] > now + timedelta(hours=1):
+            continue
+        key = f"{h['ticker']}|{iso(h['at'])}"
+        rec = book.get(key)
+        back = f"המסחר יתחדש ב-{il(h['back'])}." if h["back"] else ""
+        if rec is None:
+            today = sum(k.startswith(h["ticker"] + "|") and v.get("told") and now - parse_iso(k.split("|")[1]) < timedelta(hours=20) for k, v in book.items())
+            tell = now - h["at"] <= HALT_FRESH and today < HALTS_A_DAY
+            book[key] = {"back": iso(h["back"]) if h["back"] else None, "told": tell}
+            if tell:
+                why = sources.HALT_WHY.get(h["why"])
+                out.append("\n".join(x for x in [f"⏸️ <b>{esc(st['name'])}</b>: המסחר במניה הופסק בניו יורק ב-{il(h['at'])}",
+                                                 "הסיבה שהבורסה רשמה: " + (why + f" ({esc(h['why'])})" if why else f"קוד {esc(h['why'] or 'לא ידוע')}"), back] if x))
+        elif h["back"] and not rec.get("back"):
+            rec["back"] = iso(h["back"])
+            if rec.get("told") and h["back"] > now - timedelta(minutes=30):
+                out.append(f"▶️ <b>{esc(st['name'])}</b>: {back}")
+    return out, {k: book[k] for k in sorted(book, key=lambda k: k.split("|")[1])[-40:]}
 
 
 # ---- core logic ------------------------------------------------------------
@@ -5152,7 +5208,7 @@ def run(now=None):
                                      ai_terms.get(st["id"]), qstats, scan_n)
     more_status = (state.get("more") or {}).get("status") or {}
     if full:        # the feeds read whole and the sources that need a key (Finnhub, X)
-        got_more = safe(extra_sources, watch["stocks"], known, now, state.get("more"), today_il, hour_il)
+        got_more = safe(extra_sources, watch["stocks"], known, now, state.get("more"), today_il, hour_il, None, dict(watch.get("macro", {}), id="macro"))
         if got_more:
             new_events += got_more[0]
             seen = seen + got_more[1]
@@ -5262,7 +5318,19 @@ def run(now=None):
                                                  "https://www.reddit.com/search/?q=" + quote_plus(st.get("display") or st["name"]),
                                                  "Reddit", etype="social", important=w >= 3))
             state["reddit"] = rd
-        sources_state = dict(SOURCES, at=iso(now), more=more_status)
+        sources_state = dict(SOURCES, at=iso(now), more=more_status, names=SOURCE_NAMES)
+    halts_was = (sources_state.get("more") or {}).get("halts") or {}
+    if full or (ny_now and halts_was.get("s") == "ok"):             # every scan while New York trades, as long as it answers
+        try:
+            rows_h = fetch_halts()
+            how_h = {"s": "ok", "items": len(rows_h)}
+        except Exception as exc:
+            rows_h, how_h = [], {"s": "error", "why": str(exc) if isinstance(exc, sources.SourceError) else type(exc).__name__}
+        said_h, state["halts"] = safe(halt_alerts, rows_h, state.get("halts"), watch["stocks"], now) or ([], state.get("halts") or {})
+        for text in said_h:
+            heavy[text] = 5
+            alerts.append(text)
+        sources_state = dict(sources_state, more=dict(sources_state.get("more") or {}, halts=dict(how_h, new=len(said_h))))
     reddit_now = {sid: dict(h.get("now") or {}, base=h.get("base")) for sid, h in (state.get("reddit") or {}).items()}
     filed_at = {}
     for sid in {*(state.get("filedAt") or {}), *FILED}:

@@ -1,7 +1,9 @@
 """More places to hear news first, each read in its own format and handed on as plain items:
 {title, summary, source, url, at}.
 
-- news feeds read whole (not searched): Globes' market section and company press releases on PR Newswire,
+- news feeds read whole (not searched): the business sections of Globes, ynet and Maariv, the front pages of CNBC,
+  Bloomberg, the Wall Street Journal and others, the defence trade press, and company press releases on PR Newswire,
+- the Pentagon's daily list of contracts, and the halts of trading on Nasdaq,
 - Finnhub's company news for US tickers (needs a free key, FINNHUB_API_KEY),
 - posts by companies and their leaders on X (needs a paid token, X_BEARER_TOKEN; X charges per post read).
 
@@ -13,16 +15,41 @@ import html
 import re
 from datetime import datetime, timedelta, timezone
 
+# A search finds an article when the search engine has indexed it and ranks it high enough. Of the headlines of Dec 11 to Jan 1,
+# half of Globes' were found more than six hours after they were out, a quarter of Bloomberg's and the Journal's more than
+# three, and trade papers' on the smaller defence companies half a day later. A feed has them within minutes. Fields:
+# lead: the company may be named in the opening lines only; macro: its headlines on rates, chip export rules and wars count too.
 FEEDS = [
     {"id": "globes", "name": "גלובס שוק ההון", "source": "גלובס", "quality": 1.0,
      "url": "https://www.globes.co.il/webservice/rss/rssfeeder.asmx/FeederNode?iID=585"},
+    {"id": "globes-all", "name": "גלובס, דף הבית", "source": "גלובס", "quality": 1.0, "macro": True,
+     "url": "https://www.globes.co.il/webservice/rss/rssfeeder.asmx/FeederNode?iID=2"},
+    {"id": "ynet", "name": "ynet כלכלה", "source": "ynet", "macro": True, "url": "https://www.ynet.co.il/Integration/StoryRss6.xml"},
+    {"id": "maariv", "name": "מעריב כלכלה", "source": "מעריב", "macro": True, "url": "https://www.maariv.co.il/rss/rssfeedskalkalabaarez"},
     # TheMarker's feed (themarker.com/srv/tm-all-articles) was tried on Dec 22 for the Tel Aviv companies and
     # answered HTTP 403 to the scanner, like Maya and GlobeNewswire before it: not read.
     # GlobeNewswire's feed answered HTTP 403 to the scanner on every day from Dec 12 to Dec 21 and was removed;
     # PR Newswire is the wire that answers (the all-releases feed listed on its own RSS page)
     {"id": "prnewswire", "name": "הודעות לעיתונות (PR Newswire)", "source": "PR Newswire", "quality": 0.9, "tickers": True,
      "url": "https://www.prnewswire.com/rss/news-releases-list.rss"},
+    {"id": "cnbc", "name": "CNBC", "source": "CNBC", "macro": True, "url": "https://www.cnbc.com/id/100003114/device/rss/rss.html"},
+    {"id": "cnbc-tech", "name": "CNBC טכנולוגיה", "source": "CNBC", "url": "https://www.cnbc.com/id/19854910/device/rss/rss.html"},
+    {"id": "bloomberg", "name": "Bloomberg שווקים", "source": "Bloomberg", "macro": True, "url": "https://feeds.bloomberg.com/markets/news.rss"},
+    {"id": "bloomberg-tech", "name": "Bloomberg טכנולוגיה", "source": "Bloomberg", "url": "https://feeds.bloomberg.com/technology/news.rss"},
+    {"id": "wsj", "name": "Wall Street Journal", "source": "WSJ", "macro": True, "url": "https://feeds.content.dowjones.io/public/rss/RSSMarketsMain"},
+    {"id": "marketwatch", "name": "MarketWatch", "source": "MarketWatch", "macro": True, "url": "https://feeds.content.dowjones.io/public/rss/mw_topstories"},
+    {"id": "seekingalpha", "name": "Seeking Alpha, מבזקים", "source": "Seeking Alpha", "url": "https://seekingalpha.com/market_currents.xml"},
+    {"id": "axios", "name": "Axios", "source": "Axios", "macro": True, "url": "https://api.axios.com/feed/"},
+    {"id": "breakingdefense", "name": "Breaking Defense", "source": "Breaking Defense", "lead": True, "url": "https://breakingdefense.com/full-rss-feed/"},
+    {"id": "defensescoop", "name": "DefenseScoop", "source": "DefenseScoop", "lead": True, "url": "https://defensescoop.com/feed/"},
+    {"id": "defensenews", "name": "Defense News", "source": "Defense News", "lead": True,
+     "url": "https://www.defensenews.com/arc/outboundfeeds/rss/category/industry/?outputType=xml"},
+    {"id": "twz", "name": "The War Zone", "source": "The War Zone", "lead": True, "url": "https://www.twz.com/feed"},
+    {"id": "pentagon", "name": "חוזי משרד ההגנה האמריקאי", "source": "U.S. Department of War", "quality": 1.0, "shape": "contracts",
+     "url": "https://www.war.gov/DesktopModules/ArticleCS/RSS.ashx?ContentType=400&Site=945&max=10"},
 ]
+LEAD = 260                   # letters of an article's opening in which a trade paper names the company it is about
+HALTS_URL = "https://www.nasdaqtrader.com/rss.aspx?feed=tradehalts"
 X_API = "https://api.x.com/2"
 X_DAILY_POSTS = 150          # posts read a day at most; at X's price of half a cent a post that is under a dollar
 X_PER_POLL = 5
@@ -84,7 +111,87 @@ def parse_feed(content):
 
 def fetch_feed(feed, get):
     r = call(get, feed["url"])
-    return [it for it in parse_feed(r.content) if not AD_RE.search(it["title"])]
+    items = [it for it in parse_feed(r.content) if not AD_RE.search(it["title"])]
+    return contracts(items, get) if feed.get("shape") == "contracts" else items
+
+
+AWARDED_RE = re.compile(r"\b(?:was|is|were|are|has been|have been)\s+(?:each\s+)?(?:being\s+)?awarded\b", re.I)
+BREAK_RE = re.compile(r"<br\s*/?>|</p>|</div>|\n", re.I)
+
+
+FIRM_RE = re.compile(r"\s*(?:and\s+)?(.+?\b(?:Inc|Incorporated|Corp|Corporation|Co|Company|LLC|Ltd|Limited|LP|LLP|Systems|Solutions|Industries|Technologies|Group)\b\.?)(?=\s*(?:,|$))")
+SUM_RE = re.compile(r"\$\s?(\d[\d,]*(?:\.\d+)?)(?:\s*(million|billion))?", re.I)
+
+
+def contract_title(who, said):
+    """A headline out of the Pentagon's sentence: the firms without their towns, the sum in words, and what it is for."""
+    firms = []
+    for part in re.split(r";\s*", re.sub(r"\([^)]*\)", "", who)):
+        m = FIRM_RE.match(part)
+        firms.append((m.group(1) if m else re.sub(r"^\s*and\s+", "", part).split(",")[0]).strip(" ,*"))
+    m, worth = SUM_RE.search(said), ""
+    if m:
+        v = float(m.group(1).replace(",", "")) * {"million": 1e6, "billion": 1e9}.get((m.group(2) or "").lower(), 1)
+        worth = f" worth ${v / 1e9:.3g} billion" if v >= 1e9 else f" worth ${v / 1e6:.3g} million" if v >= 1e6 else ""
+    tail = said[m.end():] if m else said
+    what = re.search(r"\bcontract\b(.*)", tail)
+    what = re.sub(r"^\W+", "", what.group(1)) if what else ""
+    change = " change" if re.search(r"\bmodification\b", said[:200], re.I) else ""
+    return clip_words(", ".join(dict.fromkeys(f for f in firms if f)) + f" awarded Pentagon contract{change}{worth}" + (f": {what}" if len(what) > 8 else ""), 230)
+
+
+def contracts(items, get):
+    """The Pentagon tells at five in the afternoon, New York time, of every contract above 7.5 million dollars: one article a
+    day, a paragraph for a contract. Each becomes an item of its own; "who" is the part before "was awarded", the companies
+    that got it. When the feed holds only the opening, the article itself is read."""
+    out = []
+    for it in items[:3]:
+        raw = it["raw"]
+        if len(AWARDED_RE.findall(raw)) < 2 and it["url"].startswith("https://"):
+            raw = call(get, it["url"]).text
+        for part in BREAK_RE.split(raw):
+            text = strip(part)
+            cut = AWARDED_RE.search(text)
+            if not cut or cut.start() < 8 or len(text) < 90:
+                continue
+            first = re.split(r"(?<=[a-z0-9)])\.\s+(?=[A-Z])", text[cut.end():])[0].strip()
+            out.append({"title": contract_title(text[:cut.start()], first), "summary": text[:600], "who": text[:cut.start()], "url": it["url"], "at": it["at"], "tickers": []})
+    return out
+
+
+def clip_words(text, n):
+    return text if len(text) <= n else text[:n].rsplit(" ", 1)[0].rstrip(",;") + "…"
+
+
+HALT_WHY = {"T1": "החברה עומדת לפרסם הודעה חשובה", "T2": "החברה מפרסמת עכשיו הודעה חשובה", "T3": "הודעה פורסמה, ונקבעה שעה לחידוש המסחר",
+            "T5": "הפסקה קצרה אחרי תנועה חדה", "T6": "פעילות חריגה במסחר", "T12": "הבורסה ביקשה מהחברה מידע נוסף",
+            "LUDP": "הפסקה אוטומטית של כמה דקות אחרי תנועה חדה", "LUDS": "הפסקה אוטומטית אחרי תנועה חדה", "H10": "הרשות לניירות ערך האמריקאית השעתה את המסחר",
+            "H11": "חשש רגולטורי", "M": "הפסקה אוטומטית אחרי תנועה חדה",
+            "MWC1": "ירידה חדה בכל השוק: הבורסות עצרו", "MWC2": "ירידה חדה בכל השוק: הבורסות עצרו", "MWC3": "ירידה חדה בכל השוק: הבורסות נסגרו להיום"}
+
+
+def halts(get):
+    """Halts of trading in American stocks, as Nasdaq publishes them for all the exchanges there, newest first:
+    {ticker, day, at, why (its code), back: when trading resumes, or None}."""
+    import feedparser
+    from zoneinfo import ZoneInfo
+    ny = ZoneInfo("America/New_York")
+
+    def moment(day, hour):
+        for shape in ("%m/%d/%Y %H:%M:%S.%f", "%m/%d/%Y %H:%M:%S", "%m/%d/%Y %H:%M"):
+            try:
+                return datetime.strptime(f"{day} {hour}", shape).replace(tzinfo=ny).astimezone(timezone.utc)
+            except (TypeError, ValueError):
+                continue
+        return None
+    out = []
+    for e in feedparser.parse(call(get, HALTS_URL).content).entries:
+        ticker = (e.get("ndaq_issuesymbol") or e.get("title") or "").strip().upper()
+        at = moment((e.get("ndaq_haltdate") or "").strip(), (e.get("ndaq_halttime") or "").strip())
+        if ticker and at:
+            out.append({"ticker": ticker, "at": at, "why": (e.get("ndaq_reasoncode") or "").strip().upper(),
+                        "back": moment((e.get("ndaq_resumptiondate") or "").strip(), (e.get("ndaq_resumptiontradetime") or "").strip())})
+    return sorted(out, key=lambda h: h["at"], reverse=True)
 
 
 def call(get, url, **kw):

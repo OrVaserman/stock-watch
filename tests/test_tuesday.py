@@ -137,6 +137,7 @@ scan.fetch_commands = lambda offset: []
 scan.fetch_news = scan.fetch_bing = lambda *a, **k: []
 scan.fetch_yahoo = scan.fetch_outside = lambda *a: []
 scan.extra_sources = lambda *a, **k: ([], [], {}, {})
+scan.fetch_halts = lambda: []
 scan.sec_ciks = lambda: {}
 scan.fetch_maya = lambda now: []
 scan.fetch_fundamentals = scan.fetch_sentiment = scan.reddit_posts = scan.research.fetch_daily = none

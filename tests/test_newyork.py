@@ -27,6 +27,7 @@ scan.fetch_yahoo = lambda ticker: []
 scan.sec_ciks = lambda: {}
 scan.fetch_maya = lambda now: []
 scan.extra_sources = lambda *a, **k: ([], [], {}, {})
+scan.fetch_halts = lambda: []
 scan.reddit_posts = lambda terms: None
 scan.ask_model = lambda *a, **k: None
 scan.research.BARS, scan.research.ARCHIVE, scan.research.MODEL = tmp / "bars.json", tmp / "archive.json", tmp / "model.json"

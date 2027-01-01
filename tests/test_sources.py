@@ -67,8 +67,10 @@ def get(url, headers=None, params=None, **kw):
     calls.append((url, headers or {}, params or {}))
     if "prnewswire" in url:
         return R(content=GNW)
-    if "globes" in url:
+    if url.endswith("iID=585"):
         return R(content=GLOBES)
+    if any(f["url"] == url for f in sources.FEEDS):        # the other feeds have tests of their own below
+        return R(content=rss([]))
     if "finnhub" in url:
         assert (headers or {}).get("X-Finnhub-Token") == "fh-secret" and "token" not in (params or {})
         if params["symbol"] == "AMD":
@@ -101,14 +103,15 @@ by = {(e["stockId"], e["via"]): e for e in out}
 # no keys: the two feeds only, and the keyed sources say so
 assert status["finnhub"] == {"s": "no-key"} and status["x"] == {"s": "no-key"}
 assert status["prnewswire"]["s"] == "ok" and status["globes"]["s"] == "ok"
-assert [f["id"] for f in sources.FEEDS] == ["globes", "prnewswire"] and "prnewswire" in scan.SOURCE_NAMES
+assert {"globes", "prnewswire", "cnbc", "pentagon"} <= {f["id"] for f in sources.FEEDS} <= set(scan.SOURCE_NAMES) and len({f["id"] for f in sources.FEEDS}) == len(sources.FEEDS)
+assert all(f["url"].startswith("https://") and f["name"] and f["source"] for f in sources.FEEDS)
 assert set(by) == {("ktos", "prnewswire"), ("poli", "globes")}, set(by)
 k = by[("ktos", "prnewswire")]
 assert k["rule"] == "contract" and k["dir"] == 1 and k["q"] == "" and k["source"] == "PR Newswire" and k["quality"] == 0.9
 assert "production award" in k["snippet"] and k["classifiedBy"] == "rules" and k["url"].startswith("https://")
 assert k["id"] == scan.event_id("ktos", k["title"])          # the same id a searched copy of the story would get
 # first reading of a source: a 30-hour-old item is remembered, not reported; a 5-day-old one is ignored
-assert len(skip) == 1 and book["started"] == {"prnewswire": "2026-12-11", "globes": "2026-12-11"}
+assert len(skip) == 1 and book["started"] == {f["id"]: "2026-12-11" for f in sources.FEEDS}
 assert not any(e["stockId"] == "amd" for e in out)            # "Amdocs" is not AMD
 # a second scan brings nothing twice
 out2, skip2, book, status = scan.extra_sources(STOCKS, known, NOW, book, "2026-12-11", 23, get)
@@ -124,16 +127,87 @@ assert len(out4) == 4
 
 # a feed that refuses: reported by code only, the scan goes on
 def refusing(url, **kw):
-    if "globes" in url:
+    if url.endswith("iID=585"):
         raise ConnectionError("HTTPSConnectionPool(host='x', url=/secret?token=abc)")
     return R(503)
 _, _, _, status = scan.extra_sources(STOCKS, set(), NOW, None, "2026-12-11", 23, refusing)
 assert status["globes"] == {"s": "error", "why": "ConnectionError"} and status["prnewswire"] == {"s": "error", "why": "HTTP 503"}
 
+# a feed that refuses four times in a row is asked again only after six hours, and its last answer stands until then
+book_, asked = None, []
+def one_bad(url, **kw):
+    asked.append(url)
+    return R(403) if "twz.com" in url else R(content=rss([]))
+for k_ in range(6):
+    _, _, book_, st_ = scan.extra_sources(STOCKS, set(), NOW + timedelta(minutes=15 * k_), book_, "2026-12-11", 23, one_bad)
+assert sum("twz.com" in u for u in asked) == scan.FEED_TRIES and st_["twz"] == {"s": "error", "why": "HTTP 403", "rest": True}, (st_["twz"], book_["rest"])
+_, _, book_, st_ = scan.extra_sources(STOCKS, set(), NOW + timedelta(hours=8), book_, "2026-12-12", 5, lambda url, **kw: R(content=rss([])))
+assert st_["twz"]["s"] == "ok" and "twz" not in book_["rest"], "it answers again"
+
+# the press: a stock named in the headline; a trade paper may name it in its opening; general news by its own rules; a namesake is left out
+press = {"cnbc": rss([("Kratos shares jump as drone orders grow", "", NOW - timedelta(minutes=5), ""), ("Fed raises rates by a quarter point", "", NOW - timedelta(minutes=5), ""),
+                      ("A day at the market", "Kratos is mentioned here only", NOW - timedelta(minutes=5), "")]),
+         "breakingdefense": rss([("Army picks two firms for target drones", "WASHINGTON: The Army has chosen Kratos and another firm to build the next target drone, officials said.", NOW - timedelta(minutes=5), ""),
+                                 ("Navy plans a new ship", "WASHINGTON: " + "The Navy said so. " * 30 + "Kratos was not picked.", NOW - timedelta(minutes=5), ""),
+                                 ("Fed raises rates and the Pentagon pays", "", NOW - timedelta(minutes=5), "")])}
+where = {f["url"]: f["id"] for f in sources.FEEDS}
+out_, _, _, st_ = scan.extra_sources([dict(STOCKS[1], notMatch=["kratos wine"])], set(), NOW, {"started": {f["id"]: "2026-12-01" for f in sources.FEEDS}}, "2026-12-11", 23,
+                                     lambda url, **kw: R(content=press.get(where.get(url)) or rss([])), {"id": "macro", "queries": []})
+assert sorted((e["via"], e["stockId"], e["title"][:12]) for e in out_) == [("breakingdefense", "ktos", "Army picks t"), ("cnbc", "ktos", "Kratos share"), ("cnbc", "macro", "Fed raises r")], out_
+fed = next(e for e in out_ if e["stockId"] == "macro")
+assert fed["type"] == "macro" and fed["label"] == "העלאת ריבית" and fed["id"] == scan.event_id("macro", fed["title"]) and st_["cnbc"] == {"s": "ok", "items": 3, "new": 2}
+wine = rss([("Kratos Wine opens a shop", "", NOW - timedelta(minutes=5), "")])
+assert scan.extra_sources([dict(STOCKS[1], notMatch=["kratos wine"])], set(), NOW, {"started": {"cnbc": "2026-12-01"}}, "2026-12-11", 23, lambda url, **kw: R(content=wine if "cnbc" in url else rss([])))[0] == []
+
+# the Pentagon's contracts: one article a day, a paragraph for each, and only the companies that got it count
+PAPER = ("<p><strong>NAVY</strong></p><p>Kratos Unmanned Aerial Systems Inc., Sacramento, California, was awarded a $99,120,000 firm-fixed-price contract for the production of target drones. "
+         "Work will be performed in Sacramento, California, and is expected to be completed by March 2029.</p>"
+         "<p>Acme Corp., Dayton, Ohio, is awarded a $12,000,000 contract for parts of the Kratos target drone and for the Air and Missile Defense (AMD) program. Work will be performed in Dayton.</p>"
+         "<p><strong>ARMY</strong></p><p>Lockheed Martin Corp., Orlando, Florida (W31P4Q-27-D-0001); and Kratos Defense &amp; Security Solutions, San Diego, California (W31P4Q-27-D-0002), have been awarded "
+         "a combined $400,000,000 contract for hypersonic targets. Bids were solicited via the internet.</p>")
+day_ = rss([("Contracts For Dec. 11, 2026", PAPER, NOW - timedelta(minutes=20), "")])
+pent = next(f for f in sources.FEEDS if f["id"] == "pentagon")
+rows_ = sources.fetch_feed(pent, lambda url, **kw: R(content=day_))
+assert [r["title"] for r in rows_] == ["Kratos Unmanned Aerial Systems Inc. awarded Pentagon contract worth $99.1 million: for the production of target drones",
+                                       "Acme Corp. awarded Pentagon contract worth $12 million: for parts of the Kratos target drone and for the Air and Missile Defense (AMD) program",
+                                       "Lockheed Martin Corp., Kratos Defense & Security Solutions awarded Pentagon contract worth $400 million: for hypersonic targets"], rows_
+assert sources.contract_title("Anduril Industries Inc.,* Costa Mesa, California", "a $1,812,000,000 modification (P00012) to a previously awarded indefinite-delivery contract to expand the network") == \
+    "Anduril Industries Inc. awarded Pentagon contract change worth $1.81 billion: to expand the network"
+only = lambda content, body=None: scan.extra_sources(STOCKS, set(), NOW, {"started": {"pentagon": "2026-12-01"}}, "2026-12-11", 23,
+                                                     lambda url, **kw: R(content=content) if url == pent["url"] else (R(data=body) if body and "example.com" in url else R(content=rss([]))))
+out_, _, _, st_ = only(day_)
+assert [e["stockId"] for e in out_] == ["ktos", "ktos"] and all(e["quality"] == 1.0 and e["rule"] == "contract" and e["source"] == "U.S. Department of War" for e in out_), out_
+assert st_["pentagon"] == {"s": "ok", "items": 3, "new": 2}, "a part for somebody else's drone, and a program whose letters are AMD, are not their contracts"
+# when the feed has only the opening, the article is read
+class Page(R):
+    text = PAPER
+short = rss([("Contracts For Dec. 11, 2026", "Today's contracts ...", NOW - timedelta(minutes=20), "")])
+assert len(sources.fetch_feed(pent, lambda url, **kw: R(content=short) if url == pent["url"] else Page())) == 3
+
+# ---- halts of trading ---------------------------------------------------------
+def halt(sym, hour, why, back=""):
+    return (sym, "", NOW, f"<ndaq:HaltDate>12/11/2026</ndaq:HaltDate><ndaq:HaltTime>{hour}</ndaq:HaltTime><ndaq:IssueSymbol>{sym}</ndaq:IssueSymbol><ndaq:ReasonCode>{why}</ndaq:ReasonCode>"
+            + (f"<ndaq:ResumptionDate>12/11/2026</ndaq:ResumptionDate><ndaq:ResumptionTradeTime>{back}</ndaq:ResumptionTradeTime>" if back else "<ndaq:ResumptionDate /><ndaq:ResumptionTradeTime />"))
+halted = lambda *rows: rss(rows).replace(b'<rss version="2.0">', b'<rss version="2.0" xmlns:ndaq="http://www.nasdaqtrader.com/">')
+read = lambda *rows: sources.halts(lambda url, **kw: R(content=halted(*rows)))
+got_h = read(halt("KTOS", "15:41:07.512", "T1"), halt("ZZZ", "10:00:00", "LUDP", "10:05:00"))
+assert got_h[0] == {"ticker": "KTOS", "at": datetime(2026, 12, 11, 20, 41, 7, 512000, tzinfo=timezone.utc), "why": "T1", "back": None} and got_h[1]["back"] == datetime(2026, 12, 11, 15, 5, tzinfo=timezone.utc), got_h
+said, hb = scan.halt_alerts(got_h, {}, STOCKS, NOW)
+assert len(said) == 1 and "קרטוס" in said[0] and "ב-22:41" in said[0] and "עומדת לפרסם הודעה חשובה (T1)" in said[0] and "יתחדש" not in said[0], said
+assert scan.halt_alerts(got_h, hb, STOCKS, NOW + timedelta(minutes=5))[0] == [], "told once"
+said, hb = scan.halt_alerts(read(halt("KTOS", "15:41:07.512", "T3", "16:30:00")), hb, STOCKS, NOW + timedelta(minutes=10))
+assert said == ["▶️ <b>קרטוס</b>: המסחר יתחדש ב-23:30."], said
+assert scan.halt_alerts(read(halt("KTOS", "15:41:07.512", "T3", "16:30:00")), hb, STOCKS, NOW + timedelta(minutes=15))[0] == []
+said, _ = scan.halt_alerts(read(*[halt("KTOS", f"15:{10 + 10 * i}:00", "LUDP", f"15:{15 + 10 * i}:00") for i in range(5)]), {}, STOCKS, NOW)
+assert len(said) == scan.HALTS_A_DAY and "יתחדש ב-22:15" in said[0], said
+assert scan.halt_alerts(read(halt("KTOS", "09:31:00", "LUDP")), {}, STOCKS, NOW)[0] == [], "hours old when first seen"
+assert scan.halt_alerts(read(halt("KTOS", "15:41:00", "T1")), {}, [dict(STOCKS[1], muted=True)], NOW)[0] == []
+assert "קוד Q9" in scan.halt_alerts(read(halt("KTOS", "15:41:00", "Q9")), {}, STOCKS, NOW)[0][0]
+
 # law firms advertising for clients name tickers every day: not company news
 ads = rss([("INVESTOR ALERT: Law Firm Reminds Kratos Investors of Class Action Deadline", "Kratos (Nasdaq: KTOS)", NOW, ""),
            ("Kratos Awarded Navy Contract for Target Drones", "Kratos (Nasdaq: KTOS) said today.", NOW, "")])
-got = sources.fetch_feed(sources.FEEDS[1], lambda url, **kw: R(content=ads))
+got = sources.fetch_feed(next(f for f in sources.FEEDS if f["id"] == "prnewswire"), lambda url, **kw: R(content=ads))
 assert [it["title"] for it in got] == ["Kratos Awarded Navy Contract for Target Drones"] and got[0]["tickers"] == ["KTOS"]
 # Finnhub: the newest forty, whatever order the answer comes in
 rows = [{"headline": f"AMD story {i}", "summary": "", "source": "s", "url": "", "datetime": 1_800_000_000 + i} for i in range(60)]
