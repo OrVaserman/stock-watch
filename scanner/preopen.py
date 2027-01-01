@@ -6,11 +6,12 @@ hour was right on 49.6% of the days, the stock's habit on 47.0, and a call from 
 second call is made twenty minutes before the open, by the same rule, and sent to the owner while it can still serve him.
 
 It is kept apart from the call of the morning, which goes on being the one the bot is graded by: two calls for one session in
-one record would count that session twice. Both are judged alike, from the close before to the close after. That flatters the
-later one, for part of the way is behind it when it is made; so what was left is followed too, from the first price of the
-session to its close.
+one record would count that session twice. Both are judged alike, from the close before to the close after.
 
-A prediction, not a trade: no orders, no advice.
+It is a better forecast of how the day will end against yesterday, and no trade. On the same two years the way the calls
+pointed was 2.24% long on average by the open, and from the open to the close 0.10% (between -0.16 and 0.37), on 49.8% of the
+days: what the early trading knows is in the first price already. The message and the page say so with the nightly study's
+own figures, and what was left is followed on the live calls too. No orders, no advice.
 """
 from datetime import date
 from zoneinfo import ZoneInfo
@@ -80,10 +81,14 @@ def score(rows):
 
 
 def worth(study):
-    """What two years say of a call at this hour and of one in the morning: (percent right, percent right), or None."""
+    """What two years say of a call at this hour and of one in the morning, and on how many of the days the stock went on that way
+    after the open: (percent, percent, percent or None), or None."""
     out = (study or {}).get("outside") or {}
     late, night = out.get("8") or {}, out.get("night") or {}
-    return (round(late["hitAll"]), round(night["hitAll"])) if late.get("hitAll") and night.get("hitAll") else None
+    if not late.get("hitAll") or not night.get("hitAll"):
+        return None
+    left = (late.get("left") or {}).get("share")
+    return round(late["hitAll"]), round(night["hitAll"]), round(left) if left is not None else None
 
 
 def message(calls, names, now, study, rows, pct):
@@ -106,7 +111,9 @@ def message(calls, names, now, study, rows, pct):
     note = (f"במבחן על שנתיים תחזית מהשעה הזאת צדקה ב-{w[0]}% מהימים, ותחזית של 9:00 בבוקר ב-{w[1]}%. " if w else "")
     if s["amN"] >= 8:
         note += f"בפועל עד עכשיו: {s['both']} מתוך {s['amN']}, ובבוקר {s['amOk']} מתוך {s['amN']}. "
-    out.append(f"<i>{note}שתיהן נמדדות מהסגירה הקודמת, ולכן חלק מהתנועה כבר קרה. תחזית, לא ייעוץ. לכיבוי ההודעה הזאת: /open off</i>")
+    way = (f"שתיהן נמדדות מהסגירה הקודמת, ורוב התנועה קורה לפני הפתיחה: מהפתיחה ועד הסגירה המניה המשיכה באותו כיוון רק ב-{w[2]}% מהימים. "
+           if w and w[2] is not None else "היא נמדדת מהסגירה הקודמת, ולכן חלק מהתנועה כבר קרה. ")
+    out.append(f"<i>{note}{way}תחזית, לא ייעוץ. לכיבוי ההודעה הזאת: /open off</i>")
     return "\n".join(out)
 
 
@@ -129,4 +136,4 @@ def summary(state, study):
     last = [r for r in rows if r["d"] == days[-1]] if days else []
     by = [dict(d=d, **{k: v for k, v in score([r for r in rows if r["d"] == d]).items() if k in ("n", "ok", "amN", "amOk")}) for d in days[-SHOWN:]]
     w = worth(study)
-    return {"total": score(rows), "last": last, "day": days[-1] if days else None, "days": [x for x in by if x["n"]], "test": {"late": w[0], "morning": w[1]} if w else None}
+    return {"total": score(rows), "last": last, "day": days[-1] if days else None, "days": [x for x in by if x["n"]], "test": {"late": w[0], "morning": w[1], "left": w[2]} if w else None}

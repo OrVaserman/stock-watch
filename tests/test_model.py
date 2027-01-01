@@ -286,6 +286,12 @@ def test_outside():
     assert st["on"] and st["usedHit"] > st["usedHabit"] + 5 and st["devLow"] > 0 and st["hitAll"] > st["habitAll"], grades
     assert 0.6 < st["fit"]["beta"][0] < 1.1 and st["fit"]["beta"][1] > 0.4, st["fit"]["beta"]
     assert abs(st["over"]) < 8 and set(model.outside_study(*evenings(True))) <= set(model.OUT_MOMENTS)
+    assert st["left"] is None, "these days open at their close"
+    bars_, hours_ = evenings(True)
+    for b in bars_["t"].values():                    # half of every day's way is made before the open, and half after it
+        b["o"] = [b["c"][0]] + [round((a * c) ** 0.5, 6) for a, c in zip(b["c"], b["c"][1:])]
+    half = model.outside_study(bars_, hours_)["night"]["left"]
+    assert half["n"] >= 100 and half["share"] > 55 and half["avg"] > 0, half
     up, dn = model.outside_call(6.0, 0.5, 1.8, st), model.outside_call(-6.0, -0.5, 1.8, st)
     assert up["call"] == "up" and dn["call"] == "down" and up["rate"] > 60 and model.outside_call(0.05, 0.0, 1.8, st) is None, (up, dn)
     assert model.outside_call(60.0, 0.0, 1.8, st)["mu"] == round(4 * st["fit"]["beta"][0], 2) and model.outside_call(6.0, 0.0, 1.8, {}) is None

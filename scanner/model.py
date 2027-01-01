@@ -667,7 +667,7 @@ def outside_study(bars, hours, seed=17):
             continue
         x, days, d = rec["x"], sorted(rec["x"]), b["d"]
         r = _ret(np.array(b["c"], dtype=float))
-        vol = ewma_vol(r)
+        vol, opens = ewma_vol(r), b.get("o") or []
         for i in range(max(61, bisect.bisect_left(d, days[0]) + 1), len(d)):
             ref, path = outside_path(x, days, d[i - 1], d[i])
             if not path or abs(r[i]) > BAD_MOVE:
@@ -683,12 +683,13 @@ def outside_study(bars, hours, seed=17):
                     seen = True if m == "night" else any(x.get(d[i], [0, 0, []])[2][:int(m) - 3])
                     if b["role"] == "watch":
                         of[m].add(t)
-                    rows[m].append((d1.toordinal(), own, moves[k], vol[i], r[i], hab, b["role"] == "watch", d1.year * 12 + d1.month, seen))
+                    rest = (b["c"][i] / opens[i] - 1) * 100 if len(opens) == len(d) and opens[i] else 0.0
+                    rows[m].append((d1.toordinal(), own, moves[k], vol[i], r[i], hab, b["role"] == "watch", d1.year * 12 + d1.month, seen, rest))
     out = {}
     for m, got in rows.items():
         if len(got) < 1000:
             continue
-        day, own, fmove, vol, r, habit, watch, month, seen = (np.array(c) for c in zip(*got))
+        day, own, fmove, vol, r, habit, watch, month, seen, rest = (np.array(c) for c in zip(*got))
         X = np.column_stack([np.clip(100 * np.log1p(own / 100) / vol, -OUT_CLIP, OUT_CLIP), 100 * np.log1p(fmove / 100) / vol])
         z = np.clip(r / vol, -6, 6)
 
@@ -717,6 +718,11 @@ def outside_study(bars, hours, seed=17):
         lo, hi = _boot(day[w], ok[w], hok[w], rng)
         turn = w & (calls != 2)
         beta, res = fit_on(np.ones(len(day), bool))
+        # of the way the calls with a direction pointed, what was still ahead at the open: measured, so that a call that is
+        # right from close to close is not taken for a trade
+        way = turn & (rest != 0)
+        on_side = rest[way] * np.where(calls[way] == 0, 1, -1)
+        left = {"n": int(way.sum()), "share": pct(on_side > 0), "avg": round(float(np.mean(on_side)), 2)} if way.sum() >= 100 else None
         bins = []
         for a, b in zip(OUT_BINS, OUT_BINS[1:] + (99.0,)):
             s = w & (np.abs(mu) >= a) & (np.abs(mu) < b)
@@ -727,7 +733,7 @@ def outside_study(bars, hours, seed=17):
                   "used": int(w.sum()), "usedHit": pct(ok[w]), "usedHabit": pct(hok[w]), "gainLow": round(lo, 1), "gainHigh": round(hi, 1),
                   "devLow": round(dlo, 1), "devHigh": round(dhi, 1), "lateN": int(late.sum()), "lateHit": pct(ok[late]), "lateHabit": pct(hok[late]),
                   "turns": int(turn.sum()), "turnHit": pct(ok[turn]), "said": pct(said[w]), "over": round(pct(said[w]) - pct(ok[w]), 1),
-                  "seen": round(float(np.mean(seen)), 2),
+                  "seen": round(float(np.mean(seen)), 2), "left": left,
                   "on": bool(dlo > 0 and pct(ok[late]) > pct(hok[late]) and pct(ok[w]) > pct(hok[w]) and np.mean(seen) >= OUT_SEEN),
                   "fit": {"beta": [round(float(v), 4) for v in beta], "q": [round(float(v), 4) for v in res]}}
         out[m]["young"] = young_calls(book, hours, fut, m, out[m])

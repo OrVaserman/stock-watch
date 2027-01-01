@@ -44,13 +44,14 @@ late = preopen.record(None, "2027-01-05", {"a": call()}, "x")
 assert preopen.grade(late, "a", bars, {}, lambda d: True) == 0 and "ok" not in late["rows"][0]
 
 # 3. What the owner reads
-study = {"outside": {"8": {"hitAll": 59.9}, "night": {"hitAll": 49.6}}}
+study = {"outside": {"8": {"hitAll": 59.9, "left": {"n": 1171, "share": 49.8, "avg": 0.1}}, "night": {"hitAll": 49.6}}}
 text = preopen.message({"amd": call("up", 2.1, "flat", 76), "nvda": call("flat", 0.1, "flat", 55, basis="base"), "pltr": call("down", None, "down", 58, basis="filing"), "ktos": call("up", 0.2, "up", 47, basis="base")},
                        {"amd": "AMD", "nvda": "NVIDIA", "pltr": "פלנטיר", "ktos": "קרטוס"}, ny(1, 4, 9, 10), study, [], scan.pct)
 rows = text.split("\n")
 assert "עוד 20 דקות" in rows[0] and "AMD" in rows[2] and "עלייה (76%)" in rows[2] and "בבוקר: ללא כיוון" in rows[2] and "+2.1%" in rows[2], rows
 assert "פלנטיר" in rows[3] and "לפני הפתיחה" not in rows[3] and "בבוקר" not in rows[3], rows
 assert rows[4].startswith("בשאר המניות אין סימן") and "קרטוס 🟢 47%, NVIDIA ⚪ 55%" in rows[4], rows
+assert preopen.worth(study) == (60, 50, 50) and "המשיכה באותו כיוון רק ב-50% מהימים" in rows[5] and "חלק מהתנועה כבר קרה" in preopen.message({"amd": call()}, {}, ny(1, 4, 9, 20), None, [], scan.pct)
 assert "ב-60% מהימים" in rows[5] and "ב-50%" in rows[5] and "לא ייעוץ" in rows[5] and "/open off" in rows[5] and "בפועל עד עכשיו" not in text
 assert "בפועל עד עכשיו: 12 מתוך 12, ובבוקר 0 מתוך 12" in preopen.message({"amd": call()}, {}, ny(1, 4, 9, 20), study, [dict(call(), d="x", s="amd", c=2.0, ok=True, amOk=False)] * 12, scan.pct)
 print("1-3 ok: when, how it is judged, and what is said")
@@ -160,7 +161,7 @@ done = {r["s"]: r for r in private()["preopen"]["rows"]}
 assert all("ok" in r for r in done.values()) and done["amd"]["ok"] and done["nvda"]["ok"] and done["ant"]["ok"] and not done["pltr"]["ok"] and done["amd"]["c"] == 5.0, done
 assert done["amd"]["left"] == 1.01, "from the first quarter of an hour to the close"
 total = public()["preopen"]["total"]
-assert total["n"] == 8 and total["amN"] == 8 and len(public()["preopen"]["last"]) == 8 and public()["preopen"]["test"] == {"late": 60, "morning": 50}, public()["preopen"]
+assert total["n"] == 8 and total["amN"] == 8 and len(public()["preopen"]["last"]) == 8 and public()["preopen"]["test"] == {"late": 60, "morning": 50, "left": None}, public()["preopen"]
 text = go(datetime(2027, 1, 5, 9, 1, tzinfo=IL), 0)
 assert f"התחזית שלפני הפתיחה בניו יורק (4.1): {total['ok']} מתוך 8 נכונות" in text, text[:600]
 assert "התחזית שלפני הפתיחה בניו יורק (4.1)" not in go(datetime(2027, 1, 5, 13, 1, tzinfo=IL), 0)
