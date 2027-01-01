@@ -80,6 +80,13 @@ assert wire["classifiedBy"] == "model" and wire["important"] and wire["weight"] 
 assert set(asked[0][:2]) == {bare for bare in (WIRE["title"], KEYWORD["title"])}, asked[0]
 print("1 ok: a new story waits for the reader")
 
+# 1b. An option's quote page that was queued before NOT_NEWS_RE knew it leaves the queue, and is no headline given up.
+start()
+page = head("page", "nvda", "NVDA Feb 2027 670.000 call (NVDA270219C00670000) interactive stock chart")
+kept, left, n = scan.read_with_queue([], [page, dict(WIRE)], STOCKS, AT + timedelta(minutes=5))
+assert kept == [] and ids(left) == ["wire"] and n["lost"] == n["lostRep"] == 0, (ids(left), n)
+print("1b ok: quote pages do not wait")
+
 # 2. While the reader answers they wait as long as it takes. When it has been silent for an hour, the keyword speaks.
 start(minutes_silent=20)
 kept, left, _ = scan.read_with_queue([], [dict(WIRE), dict(KEYWORD)], STOCKS, AT + timedelta(hours=3))

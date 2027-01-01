@@ -224,6 +224,11 @@ print("7 ok: weekly fallers really fell; a silent source is not listed")
 # 8. A site's index page is not news: not taken from a search, and dropped from memory if it is already there.
 assert scan.NOT_NEWS_RE.search("אלביט מערכות - כל הכתבות והמידע הקשורים לאלביט מערכות - עמוד 90")
 assert not scan.NOT_NEWS_RE.search("אלביט מערכות זכתה בחוזה: עמוד התווך של ההגנה האווירית")
+# the quote page of one option is no news; a report on options is
+assert scan.NOT_NEWS_RE.search("AMD Feb 2027 670.000 call (AMD270219C00670000) interactive stock chart")
+assert scan.NOT_NEWS_RE.search("AMD Dec 2026 487.500 put (AMD261230P00487500) Stock Price, News, Quote & History")
+assert not scan.NOT_NEWS_RE.search("AMD call options surge as traders bet on $670 by February 2027")
+assert not scan.NOT_NEWS_RE.search("Nvidia's Market Value Erased by $2.5 Trillion; Historical Data Shows Most Peers Rebounded")
 old = [{"id": "p1", "stockId": "eslt", "at": scan.iso(day), "title": "אל על - כל הכתבות והמידע הקשורים לאל על - עמוד 77"},
        {"id": "p2", "stockId": "eslt", "at": scan.iso(day), "title": "אלביט מערכות זכתה בחוזה בגרמניה"}]
 assert [e["id"] for e in scan.retain_events(old, day)] == ["p2"]

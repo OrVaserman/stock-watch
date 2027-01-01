@@ -600,8 +600,10 @@ def words(title, drop=()):
 
 
 # A site's index page of everything it wrote about a name, which a news search returns as if it were an article
-# ("אלביט מערכות - כל הכתבות והמידע הקשורים לאלביט מערכות - עמוד 90"): 7 of the 589 items stored on Dec 22.
-NOT_NEWS_RE = re.compile(r"כל הכתבות והמידע|[-–|] עמוד \d+\s*$")
+# ("אלביט מערכות - כל הכתבות והמידע הקשורים לאלביט מערכות - עמוד 90"): 7 of the 589 items stored on Dec 22. And the quote
+# page of one option, known by the contract's symbol ("AMD Feb 2027 670.000 call (AMD270219C00670000) interactive stock
+# chart"): on the morning of Jan 1, 2027 they were 17 of the 25 headlines waiting for the reader.
+NOT_NEWS_RE = re.compile(r"כל הכתבות והמידע|[-–|] עמוד \d+\s*$|\b[A-Z]{1,6}\d{6}[CP]\d{8}\b")
 
 
 def retain_events(events, now):
@@ -1728,7 +1730,7 @@ def read_with_queue(new_events, waiting, stocks_by_id, now, feed_ids=(), known=N
     relevant), lost (given up unread, a new story) and lostRep (given up unread, a repeat of a story)."""
     can_wait = llm_ready() and not LLM.get("exhausted") and not LLM.get("badKey")
     fresh, gone = [], []
-    for e in waiting or []:
+    for e in (e for e in waiting or [] if not NOT_NEWS_RE.search(e.get("title") or "")):       # queued before the pattern knew them
         ok = (now - parse_iso(e.get("foundAt") or e["at"]) < timedelta(hours=WAIT_HOURS)
               and (e["stockId"] in stocks_by_id or e["stockId"] == "macro"))      # its stock may have left the list
         (fresh if ok else gone).append(e)
