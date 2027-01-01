@@ -23,6 +23,7 @@ import requests
 
 import ahead as dates_ahead
 import amend
+import checkup
 import dividends
 import hebrew
 import model as fmodel
@@ -4929,7 +4930,17 @@ def news_lines(research_info):
             f"המקרים, וביום המסחר שאחרי ב-{f['rate']}% מ-{f['hit'] + f['opp']}. רק החלק השני יכול לעזור לתחזית"]
 
 
-def improvement_report(kpis, lessons, paper_sum, now, study=None, research_info=None):
+def reach_line(forecasts, now):
+    """How many of the closes judged in the last day fell inside the range they were given with, and how many in all."""
+    done = [f for f in forecasts if "in" in f]
+    late = [f for f in done if f.get("resolvedAt") and now - parse_iso(f["resolvedAt"]) < timedelta(hours=24)]
+    if not late:
+        return []
+    return [f"• הטווח הצפוי לסגירה: ביממה האחרונה {sum(f['in'] for f in late)} מתוך {len(late)} סגירות נפלו בתוכו"
+            + (f", ומאז ההתחלה {round(100 * sum(f['in'] for f in done) / len(done))}% מ-{len(done)}" if len(done) > len(late) else "") + f" (המטרה: בערך {ranges.model.RANGE_IN}%)"]
+
+
+def improvement_report(kpis, lessons, paper_sum, now, study=None, research_info=None, forecasts=()):
     """The nightly line-up: today against yesterday, what changed, tomorrow's goal. No model needed."""
     today = kpis[-1]
     prev = kpis[-2] if len(kpis) >= 2 else None
@@ -4965,7 +4976,7 @@ def improvement_report(kpis, lessons, paper_sum, now, study=None, research_info=
                        f"ב-{today['trdN']} תחזיות חדשות, {today['trdPos']}% מהן ברווח")
     else:
         out.append("• עוד אין תחזיות שנבדקו")
-    out += study_lines(study) + dual_lines(study, today) + early_lines(study, today) + filing_lines(study) + news_lines(research_info)
+    out += reach_line(forecasts, now) + study_lines(study) + dual_lines(study, today) + early_lines(study, today) + filing_lines(study) + news_lines(research_info)
     if today.get("lag") is not None:
         out.append(f"• זמן גילוי חדשות (חציון): {today['lag']} שעות{delta('lag')}")
     if paper_sum:
@@ -5287,6 +5298,7 @@ def run(now=None):
     watch = load_json(WATCH, {"stocks": []})
     state = load_json(DATA, {})
     state.update(load_json(STATE, {}))       # bookkeeping lives in its own file (older runs kept it in data.json)
+    state["gaps"] = safe(checkup.gap, state.get("gaps"), (state.get("meta") or {}).get("lastRun"), iso(now), default=state.get("gaps") or [])
     analysis = load_json(ANALYSIS, {})
     TG["chat"], TG["claimed"] = state.get("tgChat"), False
     if handle_commands(watch, state):
@@ -6221,6 +6233,18 @@ def run(now=None):
                                    reason_from(why, st["id"], names))
         heavy[block] = 5
         alerts.append(block)
+    # once a day the bot looks itself over: what is missing, stuck or impossible in what it holds (checkup.py)
+    book_c = state.get("checkup") or {}
+    if hour_il >= checkup.HOUR and book_c.get("day") != today_il:
+        book_c = dict(book_c, feeds=checkup.feeds(book_c.get("feeds"), (state.get("more") or {}).get("status")))
+        found_c = safe(checkup.look, now, now.astimezone(IL), stocks_out, forecasts, dict(state, checkup=book_c), events, SOURCE_NAMES)
+        if found_c is not None:
+            fresh_c, kept_c = checkup.step(book_c, found_c, today_il)
+            state["checkup"] = dict(kept_c, feeds=book_c["feeds"], at=iso(now))
+            block = checkup.message(fresh_c, esc)
+            if block:
+                heavy[block] = 3
+                alerts.append(block)
     # alerts of the last day that are known by now to have been old stories: said once
     back = safe(amend.take_back, told_log, events + shown, iso(now)) or []
     if amend.recent(back, now):
@@ -6359,7 +6383,7 @@ def run(now=None):
             if hour_il == DIGEST_HOURS[0]:
                 summary += [x for x in [safe(reach_block, stocks_out, forecasts, now)] if x]
             if hour_il == DIGEST_HOURS[-1] and kpis:   # the evening digest carries the day's improvement report
-                report = safe(improvement_report, kpis, lessons, paper_sum, now, state.get("study"), state.get("research"))
+                report = safe(improvement_report, kpis, lessons, paper_sum, now, state.get("study"), state.get("research"), forecasts)
                 if report:
                     summary.append(report)
                 summary += [x for x in [safe(tuesday.evening, tue_sum, today_il, pct), safe(dates_ahead.runs_out, now)] if x]
@@ -6456,7 +6480,7 @@ def run(now=None):
                                   "sp500": day_change(bench.get("^GSPC")), "ta125": day_change(bench.get("^TA125.TA"))}},
               "stocks": stocks_out, "updates": [{k: v for k, v in e.items() if k != "snippet"} for e in sorted(events + shown, key=lambda e: e["at"], reverse=True)], "forecasts": forecasts, "weights": weights, "model": model,
               "reactions": reactions, "lessons": trim_lessons(lessons), "adjust": ADJ,
-              "search": search_info, "paper": paper_sum, "tuesday": tue_sum, "preopen": safe(preopen.summary, state.get("preopen"), state.get("study")), "reachLive": safe(ranges.score, forecasts), "ahead": safe(dates_ahead.rows, now, stocks_out, 21), "kpi": kpis[-60:], "research": state.get("research"), "study": state.get("study"),
+              "search": search_info, "paper": paper_sum, "tuesday": tue_sum, "preopen": safe(preopen.summary, state.get("preopen"), state.get("study")), "reachLive": safe(ranges.score, forecasts), "checkup": {k: (state.get("checkup") or {}).get(k) for k in ("at", "items")}, "ahead": safe(dates_ahead.rows, now, stocks_out, 21), "kpi": kpis[-60:], "research": state.get("research"), "study": state.get("study"),
               "backfill": {k: v for k, v in (state.get("backfill") or {}).items() if k != "queue"}}
     private = {"unexplained": unexplained[-60:], "learnedQueries": learned, "alerted": alerted,
                "lastDigest": state.get("lastDigest"), "seen": seen, "tgOffset": state.get("tgOffset", 0),
@@ -6479,7 +6503,8 @@ def run(now=None):
                "outside": {k: v for k, v in outs.items() if k in stocks_by_id},
                "outsideLog": {k: v for k, v in out_log.items() if k in stocks_by_id},
                "kpi": kpis, "research": state.get("research"), "study": state.get("study"), "dual": dual,
-               "backfill": state.get("backfill"), "more": state.get("more"), "slowScans": state.get("slowScans") or [], "newsFrom": state.get("newsFrom")}
+               "backfill": state.get("backfill"), "more": state.get("more"), "slowScans": state.get("slowScans") or [], "newsFrom": state.get("newsFrom"),
+               "checkup": state.get("checkup"), "gaps": state.get("gaps") or []}
     # a refused key can only be fixed in GitHub's secrets, which a running job does not see: ask the loop
     # to hand over to a fresh run soon, so a corrected key takes effect within about 20 minutes
     flag = Path(os.environ.get("RESTART_FLAG", "/tmp/stock-watch-restart"))

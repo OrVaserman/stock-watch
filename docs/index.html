@@ -1051,6 +1051,7 @@ function connRow(cls,title,text){var r=el("div","st "+cls),d=el("div");r.appendC
 function renderConn(){var cp=clear($("connPanel"));cp.hidden=S.mode!=="static";if(cp.hidden)return;cp.appendChild(el("h3",null,"מצב החיבורים"));
   var M=S.meta||{},lr=M.lastRun&&dt(M.lastRun),mins=lr?Math.round((Date.now()-lr)/6e4):null;
   cp.appendChild(connRow(mins!==null&&mins<=20?"ok":mins!==null&&mins<=60?"warn":"bad","סריקה",mins===null?"עוד לא רצה.":"הסריקה האחרונה "+ago(M.lastRun)+". בימי מסחר הסורק רץ כל 5 דקות, בלילה ובסוף השבוע כל 15 דקות."+(M.newsPaused?" מקור החדשות חסם זמנית, ממשיכים בעוד כמה דקות.":"")));
+  var CK=S.checkup||{};if(CK.at){var bad0=CK.items||[];cp.appendChild(connRow(bad0.length?"warn":"ok","בדיקה עצמית",(bad0.length?bad0.join(" "):"המחירים, התחזיות, הניתוחים והמקורות כולם במקום.")+" נבדק "+ago(CK.at)+", פעם ביום."))}
   var R=(S.model&&S.model.reader)||{};
   if(!R.name)cp.appendChild(connRow("warn","קריאת כותרות: מילות מפתח","אין מפתח מודל שפה. מוסיפים סוד GEMINI_API_KEY במאגר, לפי המדריך."));
   else if(R.exhausted)cp.appendChild(connRow("warn","קריאת כותרות: "+R.name,"המכסה היומית החינמית נגמרה. עד מחר הסיווג לפי מילות מפתח."));
