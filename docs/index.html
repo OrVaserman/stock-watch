@@ -628,7 +628,7 @@ function fcRow(s){var f=s.forecast,box=el("div","fc");
   if(isNum(f.confidence)){box.appendChild(meter(f.confidence,d));box.appendChild(el("span","num mute",Math.round(f.confidence)+"%"))}
   if(f.strong){var sg=el("span","tag","תחזית חזקה");sg.title="בחמש שנים של המניות במעקב, תחזיות בביטחון כזה פגעו ב-63% מהמקרים";tg.appendChild(sg)}
   if(f.basis==="base")tg.appendChild(el("span","tag",f.newsDir?"לפי הרגל, החדשות נבדקות ברקע":"לפי הרגל, בלי חדשות"));if(f.basis==="filing")tg.appendChild(el("span","tag","לפי סוג הדיווח הרשמי, נמדד על שנים של דיווחים"));if(f.basis==="memory")tg.appendChild(el("span","tag","לפי ידיעות דומות מהעבר"));if(f.basis==="newyork")tg.appendChild(el("span","tag","לפי המחיר בניו יורק"));if(f.basis==="outside")tg.appendChild(el("span","tag","לפי המסחר מחוץ לשעות"));
-  var rn=restNow(s);if(rn){var rt=el("span","tag rest "+(rn.p<55?"":rn.up0?"c-up":"c-down"),"עכשיו: "+(rn.p<55?"חצי-חצי אם היום יסתיים בעלייה":restWords(rn)));rt.title="לפי מה שמניות עשו מהשעה הזאת ועד הסגירה בשנתיים האחרונות";tg.insertBefore(rt,tg.firstChild)}
+  var rn=restNow(s);if(rn){var rt=el("span","tag rest "+(rn.p<55?"":rn.up0?"c-up":"c-down"),"עכשיו: "+(rn.p<55?"חצי-חצי אם היום יסתיים בעלייה":restWords(rn)));rt.title="לפי מה שמניות עשו מהשעה הזאת ועד הסגירה בשנתיים האחרונות";clear(tg).appendChild(rt)}
   if(tg.firstChild)box.appendChild(tg);
   return box}
 function chg(n){var p=el("span","pill num "+(n>0?"up":n<0?"down":""),fmtPct(n));return p}
