@@ -98,6 +98,8 @@ def get(url, headers=None, params=None, **kw):
     raise AssertionError("unexpected request " + url)
 
 
+ASKED, real_news = [], scan.fetch_news
+scan.fetch_news = lambda q, lang, window=None, fresh=False: ASKED.append((q, lang, fresh)) or []
 scan.CAPS.clear()
 scan.SEARCH.update(engines={}, queries={})
 known = set()
@@ -114,7 +116,26 @@ assert k["rule"] == "contract" and k["dir"] == 1 and k["q"] == "" and k["source"
 assert "production award" in k["snippet"] and k["classifiedBy"] == "rules" and k["url"].startswith("https://")
 assert k["id"] == scan.event_id("ktos", k["title"])          # the same id a searched copy of the story would get
 # first reading of a source: a 30-hour-old item is remembered, not reported; a 5-day-old one is ignored
-assert len(skip) == 1 and book["started"] == {f["id"]: "2026-12-11" for f in sources.FEEDS}
+assert len(skip) == 1 and book["started"] == {f["id"]: "2026-12-11" for f in [*sources.FEEDS, *sources.SITES]}
+# the papers that are read whole through the news search: the last day of each, once a scan
+assert sorted(ASKED) == sorted((f"site:{f['site']}", "he", True) for f in sources.SITES) and all(status[f["id"]] == {"s": "ok", "items": 0, "new": 0} for f in sources.SITES), (ASKED, status)
+paper = [{"title": "הפועלים יחלק דיבידנד של חצי מיליארד שקל - שוק ההון", "source": "TheMarker", "url": "https://t", "at": NOW - timedelta(hours=9)},
+         {"title": "המפעל שילם דיבידנד", "source": "TheMarker", "url": "https://t", "at": NOW - timedelta(hours=1)}, {"title": "AMD זינקה ב-9%", "source": "TheMarker", "url": "https://t", "at": NOW - timedelta(hours=2)}]
+scan.fetch_news = lambda q, lang, window=None, fresh=False: paper if "themarker" in q else []
+got_, _, _, st_ = scan.extra_sources(STOCKS, set(), NOW, {"started": {f["id"]: "2026-12-01" for f in sources.FEEDS}}, "2026-12-11", 23, get)
+mine_ = {(e["stockId"], e["source"], e["quality"]) for e in got_ if e["via"] == "s-themarker"}
+assert mine_ == {("poli", "TheMarker", 1.0), ("amd", "TheMarker", 1.0)} and st_["s-themarker"]["items"] == 3, (mine_, st_["s-themarker"])
+assert {e["id"] for e in got_ if e["via"] == "s-themarker"} == {scan.event_id("poli", paper[0]["title"]), scan.event_id("amd", paper[2]["title"])}, "the same id a search by the company's name gives it"
+
+
+def down(*a, **k):
+    raise scan.net.Late("late")
+
+
+scan.fetch_news = down
+_, _, _, st_ = scan.extra_sources(STOCKS, set(), NOW, None, "2026-12-11", 23, get)
+assert all(st_[f["id"]]["s"] == "error" for f in sources.SITES) and st_["globes"]["s"] == "ok"
+scan.fetch_news = lambda *a, **k: []
 assert not any(e["stockId"] == "amd" for e in out)            # "Amdocs" is not AMD
 # a second scan brings nothing twice
 out2, skip2, book, status = scan.extra_sources(STOCKS, known, NOW, book, "2026-12-11", 23, get)

@@ -53,6 +53,18 @@ FEEDS = [
     # Answered HTTP 403 to the scanner on Jan 2 2027, and are not read: the Pentagon's own daily list of contracts (war.gov,
     # ContentType=400), GovConWire and Israel Defense
 ]
+# Hebrew papers whose own feeds refuse the scanner, or have no address that is known, read whole as well: the last day of each, as Google News
+# has it. A search by a company's name finds a headline only once it ranks there: from Dec 27 to Jan 1 the weighty headlines of Bizportal,
+# Globes and Ice were found that way a median of 110 to 210 minutes after they were published, those of American sites within 40.
+SITES = [
+    {"id": "s-calcalist", "name": "כלכליסט, דרך Google", "site": "calcalist.co.il"},
+    {"id": "s-themarker", "name": "TheMarker, דרך Google", "site": "themarker.com"},
+    {"id": "s-bizportal", "name": "ביזפורטל, דרך Google", "site": "bizportal.co.il"},
+    {"id": "s-ice", "name": "אייס, דרך Google", "site": "ice.co.il"},
+    {"id": "s-funder", "name": "פאנדר, דרך Google", "site": "funder.co.il"},
+    {"id": "s-passportnews", "name": "פספורטניוז (תעופה), דרך Google", "site": "passportnews.co.il"},
+    {"id": "s-israeldefense", "name": "ישראל דיפנס, דרך Google", "site": "israeldefense.co.il"},
+]
 LEAD = 260                   # letters of an article's opening in which a trade paper names the company it is about
 HALTS_URL = "https://www.nasdaqtrader.com/rss.aspx?feed=tradehalts"
 X_API = "https://api.x.com/2"
