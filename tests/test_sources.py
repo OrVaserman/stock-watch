@@ -199,6 +199,14 @@ assert sum("twz.com" in u for u in asked) == scan.FEED_TRIES and st_["twz"] == {
 _, _, book_, st_ = scan.extra_sources(STOCKS, set(), NOW + timedelta(hours=8), book_, "2026-12-12", 5, lambda url, **kw: R(content=rss([])))
 assert st_["twz"]["s"] == "ok" and "twz" not in book_["rest"], "it answers again"
 
+# one that refused once is asked on the wide scans alone for a day: reading every paper every five minutes may be more than it likes
+book_, asked = None, []
+once = lambda url, **kw: asked.append(url) or (R(403) if "maariv" in url and len([u for u in asked if "maariv" in u]) == 1 else R(content=rss([])))
+turn_ = lambda minutes, wide: scan.extra_sources(STOCKS, set(), NOW + timedelta(minutes=minutes), book_, "2026-12-11", 23, once, None, wide)
+for minutes, wide, count, state_ in ((0, False, 1, "error"), (5, False, 1, "error"), (10, True, 2, "ok"), (15, False, 2, "ok"), (20 + 24 * 60, False, 3, "ok")):
+    _, _, book_, st_ = turn_(minutes, wide)
+    assert sum("maariv" in u for u in asked) == count and st_["maariv"]["s"] == state_ and "rest" not in st_["maariv"] and st_["ynet"]["s"] == "ok", (minutes, asked, st_["maariv"])
+
 # a feed whose answer drips holds its own thread, and not the scan: the others are read, and and when that happens twice in a row it rests
 import threading, time
 hold, limit, scan.FEED_SECONDS = threading.Event(), scan.FEED_SECONDS, 0.4

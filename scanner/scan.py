@@ -3072,7 +3072,8 @@ def extra_sources(stocks, known, now, book, today, hour, get=None, macro=None, w
                 out_.append(dict(s, sect=1))
         return out_ + ([macro] if macro and feed.get("macro") and match_rule(it["title"], MACRO_RULES) else [])
     rest = book.setdefault("rest", {})                # feeds that refuse: {"n": times in a row, "until": when to ask again}
-    awake = [f for f in [*sources.FEEDS, *sources.SITES] if (rest.get(f["id"]) or {}).get("until", "") <= iso(now)]
+    shy = book["shy"] = {k: v for k, v in (book.get("shy") or {}).items() if v > iso(now)}      # feeds that refused once: for a day they are asked on the wide scans only, as all were until Jan 2 2027
+    awake = [f for f in [*sources.FEEDS, *sources.SITES] if (rest.get(f["id"]) or {}).get("until", "") <= iso(now) and (wide or shy.get(f["id"], "") <= iso(now))]
     for f in sources.SITES:                           # what it brings from the day before is not backlog: the searches have most of it
         started.setdefault(f["id"], today)
     key = secret("FINNHUB_API_KEY")
@@ -3087,7 +3088,7 @@ def extra_sources(stocks, known, now, book, today, hour, get=None, macro=None, w
     for feed in [*sources.FEEDS, *sources.SITES]:
         fid, tired = feed["id"], rest.get(feed["id"]) or {}
         if feed not in awake:
-            status[fid] = dict((book.get("status") or {}).get(fid) or {"s": "error"}, rest=True)
+            status[fid] = dict((book.get("status") or {}).get(fid) or {"s": "error"}, **({"rest": True} if tired.get("until", "") > iso(now) else {}))
             continue
         found, bad, took = answers.get(fid) or (None, sources.SourceError("slow"), FEED_SECONDS)
         try:
@@ -3100,6 +3101,7 @@ def extra_sources(stocks, known, now, book, today, hour, get=None, macro=None, w
         except Exception as exc:                      # a feed that moved or refuses us is reported, not fatal
             status[fid] = {"s": "error", "why": code(exc)}
             k = tired.get("n", 0) + (1 if fid in answers else FEED_TRIES // 2)
+            shy[fid] = iso(now + timedelta(hours=24))
             rest[fid] = dict({"n": k}, **({"until": iso(now + timedelta(hours=FEED_REST))} if k >= FEED_TRIES else {}))
         if took >= 5:
             status[fid]["sec"] = took
