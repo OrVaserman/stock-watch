@@ -3854,11 +3854,12 @@ def digest(stocks_out, events, now, markets=()):
                    + (f" · {'לפני הפתיחה' if s['outside']['k'] == 'pre' else 'אחרי הנעילה'} {pct(s['outside']['pc'])}"
                       if abs((s.get("outside") or {}).get("pc") or 0) >= 1 else "")
                    + f" · {DIR_HE[fc['dir']]} ({fc['confidence']}%)"
-                   + ((" · לפי הרגל המניה, החדשות נבדקות ברקע" if fc.get("newsDir") else " · לפי הרגל המניה, בלי חדשות")
-                      if fc.get("basis") == "base" else " · לפי סוג הדיווח הרשמי" if fc.get("basis") == "filing"
+                   + ("" if fc.get("basis") == "base" else " · לפי סוג הדיווח הרשמי" if fc.get("basis") == "filing"
                       else " · לפי המחיר בניו יורק" if fc.get("basis") == "newyork"
                       else " · לפי המסחר מחוץ לשעות" if fc.get("basis") == "outside" else ""))
-    out.append(f"\n<i>{len(since)} כותרות חדשות ב-{hours} השעות האחרונות</i>")
+    plain = sum((s.get("forecast") or {}).get("basis") == "base" for s in stocks_out)      # said once, instead of on every line
+    out.append("\n<i>" + (("התחזיות הן לפי ההרגל של כל מניה ב-60 ימי המסחר האחרונים" + (", חוץ מאלה שכתוב לידן אחרת" if any("forecast" in s and s["forecast"].get("basis") != "base" for s in stocks_out) else "") + ". ") if plain else "")
+               + f"{len(since)} כותרות חדשות ב-{hours} השעות האחרונות.</i>")
     return "\n".join(out + held_lines(since, stocks_out) + old_lines(since, stocks_out) + again_line(since, stocks_out))
 
 
@@ -6200,6 +6201,9 @@ def run(now=None):
     for e in events:    # older keyword-sorted headlines carried a bare label instead of an explanation
         if e.get("classifiedBy") == "rules" and str(e.get("summary", "")).startswith("סווג לפי"):
             e["summary"] = WHY_HE.get(e.get("rule") or "other", "")
+        for k in ("titleHe", "summary", "effect"):       # stored before right_word looked at what comes in
+            if e.get(k):
+                e[k] = right_word(e[k], e["title"])
     earn = state.get("earn") or {}
     for out in stocks_out:
         F = out.get("fund") or {}

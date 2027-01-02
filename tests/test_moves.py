@@ -280,6 +280,11 @@ txt = scan.digest(rows, [], nine)
 la, lb = [l for l in txt.split("\n") if "אלפא" in l][0], [l for l in txt.split("\n") if "ביתא" in l][0]
 assert "ביום המסחר האחרון" in la and "היום" not in la.replace("ביום המסחר האחרון", ""), la
 assert "היום" in lb and "ביום המסחר האחרון" not in lb, lb
+by_habit = [dict(r, forecast=dict(r.get("forecast") or {"dir": "flat", "confidence": 60}, basis="base")) for r in rows]
+said = scan.digest(by_habit, [], nine)          # the plain one: what holds for every line is said once
+assert said.count("ההרגל") == 1 and "חוץ מאלה" not in said, said
+said = scan.digest([dict(by_habit[0], forecast={"dir": "up", "confidence": 61, "basis": "newyork"}), *by_habit[1:]], [], nine)
+assert said.count("ההרגל") == 1 and "חוץ מאלה שכתוב לידן אחרת" in said and said.count("לפי המחיר בניו יורק") == 1, said
 early = scan.digest([dict(r, barDate="2026-12-14") for r in rows], [], nine)          # nothing has traded today: said once
 assert "השווקים עוד לא נפתחו היום" in early and " היום ·" not in early and "ביום המסחר האחרון ·" not in early, early
 asked = {}
