@@ -1662,6 +1662,18 @@ late_ = came()
 scan.mark_retold([late_], lambda: home, by_t, d_n, left)
 assert "first" not in late_
 assert not scan.GONE_RE.search("פרשת הואנג מסעירה את אנבידיה") and scan.GONE_RE.search("מנכ\"ל אנבידיה התפטר")
+# a law on its way, told of again when it is in force already
+law = lambda sid, title, at, src: story_of(sid, title, rule="geopolitics", id=f"w{at}{src}", at=at, source=src)
+made = [law("macro", "Trump refuses to sign chip export bill", "2026-12-27T21:39:00Z", "AOL"), law("macro", "Congress passes AI chip export control bill", "2026-12-22T09:00:00Z", "AP")]
+done_ = [law("amd", "Why AMD Is Slipping as the Chip Export Bill Becomes Law", "2026-12-29T14:50:00Z", "kalkine"), law("macro", "Chip Export Bill Becomes Law Without Trump's Signature", "2026-12-31T09:35:00Z", "BigGo")]
+desk = again_("macro", "Donald Trump says he will not sign US export controls bill on chips; what will happen if he does not veto the bill by January 8", "geopolitics", "2027-01-02T04:40:00Z")
+assert retold_day(desk, made + done_) == "2026-12-27" and retold_day(dict(desk, title="US House passes bill to tighten chip export controls"), made + done_) == "2026-12-22"
+assert retold_day(desk, made + done_[:1]) == "" == retold_day(desk, done_), "one outlet is not enough, and it must have been told before"
+assert retold_day(dict(desk, at="2026-12-31T20:00:00Z"), made + done_) == "", "on the day it becomes law both may be news"
+assert retold_day(dict(desk, at="2027-01-20T04:40:00Z"), made + done_) == "", "weeks later Congress may pass another"
+assert retold_day(dict(desk, title="Trump refuses to sign defense spending bill"), made + done_) == ""
+assert [scan.law_stage(t) for t in ("China vows countermeasures if US chip export control bill signed into law", "Chip curbs to become law without Trump's signature", "Trump signed into law the chip act",
+                                    "House unanimously approves bill, sending it to Trump", "US bans chip sales under law Trump did not sign")] == [0, 2, 3, 1, 0]
 opened = []
 scan.mark_retold([story_of("nvda", "Nvidia wins a contract", rule="contract")], lambda: opened.append(1), by_t, dates)
 assert opened == [], "the archive is opened only for a figure or a change of guidance"
