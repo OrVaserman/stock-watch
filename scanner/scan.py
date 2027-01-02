@@ -3919,21 +3919,28 @@ def reach_block(stocks_out, forecasts, now, events=()):
     return "\n".join(["📐 <b>היכן צפויה הסגירה היום</b>", *rows, f"<i>בערך {ranges.model.RANGE_IN} מכל 100 סגירות נופלות בתוך טווח כזה. {said}הטווח של שאר המניות מופיע באתר.</i>"])
 
 
-def war_block(stocks_out, events, now, load=None):
-    """For the 09:00 summary after a war began since Tel Aviv's last close: what the stocks of Tel Aviv and the owner's main ones did the two times
-    before (war.precedents). On the first morning after it, and on the morning Tel Aviv opens."""
+def war_since_close(stocks_out, events, load=None):
+    """A war that began after Tel Aviv's last close: {"at", "title", "opens": the day Tel Aviv trades next, "rows": [[name, war.then]]: what its
+    stocks and the owner's main ones did the two times before}, or None. None of the forecasts and ranges knows of it until that day closes."""
     ta = [s for s in stocks_out if s.get("currency") == "ILS" and s.get("barDate")]
     if not ta:
-        return ""
-    closed = max(_close_time(datetime.fromisoformat(s["barDate"]).replace(tzinfo=IL), ".TA") for s in ta)
-    e = war.turn(events, closed, parse_iso)
-    opens = any((s.get("reach") or {}).get("d") == now.astimezone(IL).date().isoformat() for s in ta)
-    if not e or e["weight"] < 5 or not (opens or now - parse_iso(e["at"]) < timedelta(hours=24)):
-        return ""
+        return None
+    e = war.turn(events, max(_close_time(datetime.fromisoformat(s["barDate"]).replace(tzinfo=IL), ".TA") for s in ta), parse_iso)
+    if not e or e["weight"] < 5:
+        return None
     bars = ((load or research.load)(research.BARS, {}) or {}).get("t") or {}
     mine = [s for s in stocks_out if not s.get("muted") and (s in ta or s.get("focus"))]
     book = lambda s: bars.get(f"{s.get('ticker')}{'.TA' if s in ta else ''}") or {}          # Elbit is there twice: by its price in New York too
-    return war.precedents([("ת״א-125", war.then(bars.get("^TA125.TA") or {})), *[(esc(s["name"]), war.then(book(s))) for s in mine]], pct)
+    rows = [["ת״א-125", war.then(bars.get("^TA125.TA") or {})], *[[s["name"], war.then(book(s))] for s in mine]]
+    return {"at": e["at"], "title": (e.get("titleHe") or e["title"]).rstrip(" ."), "opens": min((s["reach"]["d"] for s in ta if (s.get("reach") or {}).get("d")), default=""),
+            "months": [m for _, m in war.STARTS], "rows": [[name, got] for name, got in rows if got and all(got)]}
+
+
+def war_block(began, now):
+    """It for the 09:00 summary: on the first morning after it, and on the morning Tel Aviv opens."""
+    if not began or not (began["opens"] == now.astimezone(IL).date().isoformat() or now - parse_iso(began["at"]) < timedelta(hours=24)):
+        return ""
+    return war.precedents([(esc(name), got) for name, got in began["rows"]], pct)
 
 
 def ending_block(stocks_out):
@@ -6579,6 +6586,7 @@ def run(now=None):
     elif held:
         night, held = [dict(r, text=right_word(r["text"], r["text"])) for r in held], []
     digest_key = f"{today_il}-{hour_il}"
+    began = safe(war_since_close, stocks_out, events)
     message, summary = None, []
     if first_run:
         parts_msg = [f"✅ <b>מעקב המניות הופעל</b>\n{len(stocks_out)} מניות במעקב. מעכשיו יגיעו לכאן התראות וסיכומים."]
@@ -6592,7 +6600,7 @@ def run(now=None):
             due = safe(dates_ahead.morning, now, stocks_out, esc, default=[]) if hour_il == DIGEST_HOURS[0] else []
             summary.append(digest(stocks_out, events, now, [*market_line(bench, future, now), *([opened] if opened else []), *(due or [])]))
             if hour_il == DIGEST_HOURS[0]:
-                summary += [x for x in [safe(reach_block, stocks_out, forecasts, now, events), safe(war_block, stocks_out, events, now)] if x]
+                summary += [x for x in [safe(reach_block, stocks_out, forecasts, now, events), safe(war_block, began, now)] if x]
             else:                      # a market is open: where its stocks are likely to end the day, kept for all of them and told of the owner's main ones
                 state["ending"] = nowcast.record(state.get("ending"), [dict({"d": s["rest"]["d"], "s": s["id"], "t": hour_il, "mv": s["changePct"]}, **{k: s["rest"][k] for k in ("up", "lo", "hi") if k in s["rest"]})
                                                                        for s in stocks_out if s.get("rest")])
@@ -6695,7 +6703,7 @@ def run(now=None):
                                   "sp500": day_change(bench.get("^GSPC")), "ta125": day_change(bench.get("^TA125.TA"))}},
               "stocks": stocks_out, "updates": [{k: v for k, v in e.items() if k != "snippet"} for e in sorted(events + shown, key=lambda e: e["at"], reverse=True)], "forecasts": forecasts, "weights": weights, "model": model,
               "reactions": reactions, "lessons": trim_lessons(lessons), "adjust": ADJ,
-              "search": search_info, "paper": paper_sum, "tuesday": tue_sum, "preopen": safe(preopen.summary, state.get("preopen"), state.get("study")), "reachLive": safe(ranges.score, forecasts), "endingLive": safe(nowcast.score, state.get("ending")), "checkup": {k: (state.get("checkup") or {}).get(k) for k in ("at", "items")}, "ahead": safe(dates_ahead.rows, now, stocks_out, 21), "kpi": kpis[-60:], "research": state.get("research"), "study": state.get("study"),
+              "search": search_info, "paper": paper_sum, "tuesday": tue_sum, "preopen": safe(preopen.summary, state.get("preopen"), state.get("study")), "reachLive": safe(ranges.score, forecasts), "endingLive": safe(nowcast.score, state.get("ending")), "war": began, "checkup": {k: (state.get("checkup") or {}).get(k) for k in ("at", "items")}, "ahead": safe(dates_ahead.rows, now, stocks_out, 21), "kpi": kpis[-60:], "research": state.get("research"), "study": state.get("study"),
               "backfill": {k: v for k, v in (state.get("backfill") or {}).items() if k != "queue"}}
     private = {"unexplained": unexplained[-60:], "learnedQueries": learned, "alerted": alerted,
                "lastDigest": state.get("lastDigest"), "seen": seen, "tgOffset": state.get("tgOffset", 0),

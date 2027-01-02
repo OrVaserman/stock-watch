@@ -133,11 +133,15 @@ bars = {"t": {"^TA125.TA": book, "POLI.TA": book, "ESLT.TA": book, "ESLT": other
 site = lambda sid, name, cur, **k: dict({"id": sid, "ticker": sid.upper(), "name": name, "currency": cur, "barDate": "2027-01-01", "reach": {"d": "2027-01-04"}}, **k)
 out = [site("poli", "בנק הפועלים", "ILS"), site("eslt", "אלביט", "ILS", focus=True), site("pltr", "Palantir", "USD", focus=True, barDate="2026-12-31"), site("amd", "AMD", "USD", barDate="2026-12-31")]
 began = dict(told, weight=5)
-show = lambda when, e=began, rows=out: scan.war_block(rows, [e], when, load=lambda *a: bars)
+show = lambda when, e=began, rows=out: scan.war_block(scan.war_since_close(rows, [e], load=lambda *a: bars), when)
 text = show(il(2, 9))
 assert [x in text for x in ("ת״א-125", "בנק הפועלים", "אלביט", "Palantir", "AMD")] == [True, True, True, True, False] and text.count("+4.0%") == 4, text
 assert show(il(3, 9)) == "" and show(il(4, 9)) == text, "on the first morning, and when Tel Aviv opens"
 assert show(il(2, 9), told) == "" and show(il(2, 9), dict(began, at=scan.iso(il(1, 12)))) == "", "a turn that is no beginning, or one that the last close already knew"
+kept = scan.war_since_close(out, [began], load=lambda *a: bars)
+assert kept["opens"] == "2027-01-04" and kept["title"] == "ארה״ב תקפה באיראן" and [r[0] for r in kept["rows"]] == ["ת״א-125", "בנק הפועלים", "אלביט", "Palantir"]
+after = [dict(s, barDate="2027-01-04") for s in out]
+assert scan.war_since_close(after, [began], load=lambda *a: bars) is None, "once Tel Aviv has closed on it, it is in the prices"
 assert scan.macro_lean({"label": "הסלמה ביטחונית"}, "banks") == 0 and scan.macro_lean({"label": "הסלמה ביטחונית"}, "defense") == 1
 print("6 ok: what happened the two times before")
 print("ALL OK")
