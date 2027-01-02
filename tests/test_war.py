@@ -190,6 +190,10 @@ assert scan.daily_thesis([st], [last], fight + other_, [], {}, il(2, 7), None, l
 system, facts = asked[-1]
 assert facts["war"] == got and facts["price_stats"]["as_of"] == "2027-01-01" and system.count(scan.THESIS_WAR) == 1 and system.index(scan.THESIS_WAR) < system.index("- score: "), "the rule comes with it"
 assert [r["headline"] for r in facts["general"]] == [fight[3]["title"], fight[2]["title"], other_[0]["title"]], facts["general"]
+sky = [dict(fight[0], id="sky", title="המרחב האווירי של ישראל נסגר", weight=4, effects={"banks": -1, "aviation": -1}, at=scan.iso(il(2, 0)))]
+for sector, first in (("banks", False), ("aviation", True)):
+    part = scan.thesis_news(dict(st, category=sector), [dict(e, effects={"banks": -1, "aviation": -1}) for e in fight] + sky, [], {"poli": st}, il(2, 7))["general"]
+    assert len(part) == 2 and (sky[0]["title"] in [r["headline"] for r in part]) is first, part
 assert scan.daily_thesis([st], [last], fight + other_, [], {}, il(2, 7), None, lambda: [], {}) and "war" not in asked[-1][1] and asked[-1][0] == scan.THESIS_SYSTEM, "without one, nothing is said"
 print("7 ok: the analysis knows of it")
 print("ALL OK")

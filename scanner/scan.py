@@ -2797,6 +2797,7 @@ TURN_RE = re.compile(
     r"הוסר|בוטל|ביטל|חוזר לתפקיד|חזר לתפקיד|חזרה לתפקיד|הושלמ|השלימ|הסתיימ|הסתיים|הושג הסכם|הגיעו להסכ|נסוג|מתקפל|התקפל|הכחיש|מכחיש|נדחתה|"
     r"לא יהיו|לא יפוטרו|פשרה|נכנס לתוקף", re.I)
 TURNS_FIRST = ("management", "legal", "deal", "contract", "dilution", "statement")       # the matters a company's case turns on
+AIR_RE = re.compile(r"המרחב האווירי|טיסות|airspace|flights?\b", re.I)
 THESIS_ROWS, THESIS_KIND, THESIS_TURNS = 24, 7, (8, 4)       # headlines a list holds, of one kind at most, and ends of matters: lately, before
 
 
@@ -2852,8 +2853,10 @@ def thesis_news(st, events, archive, stocks_by_id, now):
             "own_recent": [row(e) for e in once([e for e in own if new(e)], THESIS_ROWS, THESIS_KIND)],
             "own_earlier": [row(e) for e in once([e for e in own if not new(e) and age(e) < THESIS_OLD_DAYS and e.get("kind") != "move"],
                                                  THESIS_ROWS, THESIS_KIND)],
-            # a war fills the general news by itself: two of its headlines, and room for a law or an interest rate beside them
-            "general": [row(e, lean(e)) for e in sorted(once([e for e in broad if war.about(e["title"])], 2)
+            # a war fills the general news by itself: two of its headlines, and room for a law or an interest rate beside them. What an airline
+            # must read first is that the sky is closed, though the strikes weigh more
+            "general": [row(e, lean(e)) for e in sorted(once([e for e in broad if war.about(e["title"])], 2, by=lambda e: (
+                                                            sector == "aviation" and bool(AIR_RE.search(e["title"])), *order(e)))
                                                         + once([e for e in broad if not war.about(e["title"])], 3), key=lambda e: e["at"], reverse=True)]}
 
 
