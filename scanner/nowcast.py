@@ -8,9 +8,13 @@ it closed. What a move does from there on is taken along with its size and with 
 which turn around are both in it.
 
 That gives two things for any minute of a session: the chance that the day ends above yesterday's close, and the two prices
-between which 80 of 100 such days closed. Every month is graded by the months before it alone, and the bar was written down before
-the first price was in: of every group of answers the share that came true within 5 points of the one that was said, and the range
-holding 76 to 84 of 100 closes at every hour. Each is shown only in a market where it held, and every night decides again.
+between which 80 of 100 such days closed. Every month is graded by the months before it alone. The bar was written down before the
+first price was in: in every group of answers the share that came true within 5 points of the one that was said, and the range holding
+76 to 84 of 100 closes at every hour, or the market is not shown. Every night decides again.
+
+Three things were decided after the first result, and are to be read so. Tel Aviv passed on the chance and failed on the range, and the
+bar was parted in two: each is shown where it held itself. A move of two usual days and more became a group of its own, for the
+range held 72 of 100 there, which is where an alert quotes it. And the days of results were left out.
 
 Jan 2 2027, the stocks of the list. New York, 413 days: said 54.5, 64.9, 74.9, 85.4 and 96.8, came true 55.1, 67.3, 76.8, 86.4 and 97.5,
 and the range held 79 to 83. Tel Aviv, 286 days: said 53.3, 65.1, 74.8, 85.3 and 95.9, came true 52.3, 65.4, 75.6, 85.9 and 96.1; but its range
