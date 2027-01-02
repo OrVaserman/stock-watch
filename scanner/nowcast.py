@@ -127,7 +127,7 @@ def study(session, bars):
                 bins.append([round(100 * float(said[s].mean()), 1), round(100 * float(true[s].mean()), 1), int(s.sum())])
         hold = {int(s): [round(100 * float(inside[slots == s].mean()), 1), int((slots == s).sum())] for s in np.unique(slots)}
         brier = lambda p: float(np.mean((p - true) ** 2))
-        out[m] = {"qs": list(QS), "sizes": list(SIZES), "end": ENDS[m], "m": [minute(m, int(s)) for s in full], "q": [[[round(float(y), 3) for y in c] for c in curves[int(s)]] for s in full],
+        out[m] = {"qs": list(QS), "sizes": list(SIZES), "end": ENDS[m], "auction": m == "ta", "m": [minute(m, int(s)) for s in full], "q": [[[round(float(y), 3) for y in c] for c in curves[int(s)]] for s in full],
                   "bins": bins, "hold": hold, "n": len(said), "days": days,
                   "right": {int(s): round(100 * float(np.mean((said[slots == s] >= 0.5) == true[slots == s])), 1) for s in np.unique(slots)},
                   "brier": [round(brier(said), 4), round(brier(np.full(len(said), float(true.mean()))), 4)],
@@ -147,7 +147,8 @@ def minute(market, slot):
 
 
 def curve_at(st, minute_now, size, end):
-    """The curve of this minute: between the two hours around it, and shrinking to nothing at the close (end)."""
+    """The curve of this minute: between the two hours around it. After the last of them it shrinks to nothing at the close (end) in New
+    York; in Tel Aviv it stays as it is, for there the close is made in an auction, in the last minutes of the day."""
     at, q = st["m"], [np.array(c[size]) for c in st["q"]]
     if minute_now <= at[0]:
         return q[0]
@@ -155,7 +156,7 @@ def curve_at(st, minute_now, size, end):
         if minute_now <= at[k + 1]:
             w = (minute_now - at[k]) / (at[k + 1] - at[k])
             return q[k] * (1 - w) + q[k + 1] * w
-    left = max(0.0, (end - minute_now) / max(1, end - at[-1]))
+    left = float(minute_now < end) if st.get("auction") else max(0.0, (end - minute_now) / max(1, end - at[-1]))
     return q[-1] * left ** 0.5
 
 

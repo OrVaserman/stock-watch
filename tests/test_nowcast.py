@@ -61,6 +61,8 @@ wide = lambda minute: A(minute, 1.0)["hi"] - A(minute, 1.0)["lo"]
 assert wide(571) > wide(690) > wide(900) > wide(955) > 0 and A(960, 0.4) == {"up": 100.0, "lo": 0.4, "hi": 0.4} and A(960, -0.4)["up"] == 0.0
 assert A(660, 1.2)["up"] <= max(A(630, 1.2)["up"], A(690, 1.2)["up"]) + 0.2, "between the two hours around it"
 assert nowcast.ahead(us, 800, 1.0, 0.0, END)["up"] >= 99, "a stock that hardly moves"
+ta = lambda minute: nowcast.ahead(st["ta"], minute, 1.0, 2.0, 1045)
+assert ta(1025) == ta(1040) and ta(1045)["lo"] == 1.0, "the close of Tel Aviv is made in an auction at the very end"
 print("2 ok: a minute of a session")
 
 # 3. What does not hold in the past is not shown: days that turn from one kind into another halfway
