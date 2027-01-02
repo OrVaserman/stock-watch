@@ -207,6 +207,11 @@ def words(up):
     return "כמעט חצי-חצי אם תסיים בעלייה או בירידה" if p < 55 else f"סיכוי של {'יותר מ-95' if p > 95 else round(p)}% לסיים {way}"
 
 
+def line(a, prices):
+    """The same in one line, for the alert on a sharp move."""
+    return f"⏱ מכאן ועד הסגירה: {words(a['up'])}, במחיר שבין {prices[0]} ל-{prices[1]}."
+
+
 def message(rows, pct):
     """A block for the summary: rows [(name, move, {"up", "lo", "hi"}, the two prices as text)], or ""."""
     if not rows:

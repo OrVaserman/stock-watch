@@ -6361,6 +6361,9 @@ def run(now=None):
                                    about=reason_from(why, st["id"], names))
         if m.get("ex"):
             block += "\n" + m["ex"]
+        rest, money = next((o.get("rest") for o in stocks_out if o["id"] == st["id"]), None), money_of(st.get("currency"))
+        if rest and m["bar"] == rest["d"]:           # will it hold until the close? by what such days did from this hour on
+            block += "\n" + nowcast.line(rest, (money(rest["pLo"]), money(rest["pHi"])))
         heavy[block] = 5
         alerts.append(block)
     spy = safe(fetch_outside, "SPY") if early_moves else None

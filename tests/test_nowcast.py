@@ -187,11 +187,14 @@ assert not by["poli"].get("rest")
 book = json.loads(scan.STATE.read_text(encoding="utf-8"))["ending"]["rows"]
 mine = [x for x in book if x["s"] == "poli"]
 assert [(x["t"], x.get("ok"), x["c"]) for x in mine] == [(13, False, -0.9), (17, True, -0.9)] and not any("c" in x for x in book if x["s"] == "pltr"), mine
-d, text, by = go(il(4, 22), us=-3.0)
+assert "מכאן ועד הסגירה" not in text
+d, text, by = go(il(4, 22), us=-9.0)
+sharp = next(t for t in text.split("\n\n") if "⚡" in t and "Palantir" in t)
+assert "⏱ מכאן ועד הסגירה: סיכוי של יותר מ-95% לסיים בירידה, במחיר שבין $" in sharp, sharp
 assert "בנק הפועלים" not in text.split("⏱")[1] and by["pltr"]["rest"]["up"] < 10 and d["endingLive"]["n"] == sum("ok" in x for x in book) > 5, text.split("⏱")[1]
 d, text, by = go(il(4, 23, 55))
 done = [x for x in json.loads(scan.STATE.read_text(encoding="utf-8"))["ending"]["rows"] if x["s"] == "pltr"]
-assert [x["t"] for x in done] == [17, 22] and done[1]["ok"] and done[1]["c"] == -3.0 and "⏱" not in text, done
+assert [x["t"] for x in done] == [17, 22] and done[1]["ok"] and done[1]["c"] == -9.0 and "⏱" not in text, done
 # a market in which the past did not bear it out is left alone
 NOWT.update(t=il(4, 22, 40), us=2.0)
 sure = {"priceAt": scan.iso(il(4, 22, 38)), "barDate": "2027-01-04", "changePct": 2.0, "reach": {"d": "2027-01-04", "v": 2.0, "ref": 100.0}}
