@@ -2534,7 +2534,7 @@ def refine_with_model(candidates, stocks_by_id, granted=None, waits=None, ripe=N
                 item = dict(item, effect=big["effect"], size=0)
             e.update(classifiedBy="model", norule=False, relevant=bool(item.get("relevant", True)), rule=kind,
                      label=TYPE_LABELS[kind], weight=w, dir=0 if is_macro else d,
-                     impact=impact_word(0 if is_macro else d), summary=clip(right_word(clean_he(item.get("why") or item.get("reason") or ""), e["title"]), 400),
+                     impact=impact_word(0 if is_macro else d), summary=clip(right_word(clean_he(item.get("why") or item.get("reason") or ""), f"{e['title']} {he}"), 400),
                      type="macro" if is_macro else (kind if kind in ("analyst", "statement") else "news"))
             # a leader's words ring from weight 3, when they announce something about this company; a view does not
             heard = kind == "statement" and w >= 3 and item.get("kind") != "opinion" and item.get("subject") != 0
@@ -2545,7 +2545,7 @@ def refine_with_model(candidates, stocks_by_id, granted=None, waits=None, ripe=N
                 e["titleHe"] = clip(own_hebrew(e["title"], he, e.get("source") or "") if HEB_RE.search(e["title"]) else he, 300)
                 e.pop("heBy", None)
             if item.get("effect"):
-                e["effect"] = clip(right_word(clean_he(item["effect"]), e["title"]), 300)
+                e["effect"] = clip(right_word(clean_he(item["effect"]), f"{e['title']} {he}"), 300)
             try:
                 e["size"] = max(0, min(3, int(item.get("size", 0))))
             except (TypeError, ValueError):
@@ -6403,7 +6403,7 @@ def run(now=None):
             e["summary"] = WHY_HE.get(e.get("rule") or "other", "")
         for k in ("titleHe", "summary", "effect"):       # stored before right_word looked at what comes in
             if e.get(k):
-                e[k] = right_word(e[k], e["title"])
+                e[k] = right_word(e[k], f"{e['title']} {e.get('titleHe') or ''}")
         if e.get("titleHe") and HEB_RE.search(e["title"]) and not ABROAD_HE.search(e.get("source") or "-"):      # and before a paper's words were its own
             e["titleHe"] = clip(own_hebrew(e["title"], e["titleHe"], e.get("source") or ""), 300)
     earn = state.get("earn") or {}
