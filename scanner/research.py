@@ -232,6 +232,55 @@ def refresh_hours(book, tickers, today, hour, fetch=fetch_hours):
     return done
 
 
+# What a stock that stands so far from yesterday's close at this hour does until today's close (nowcast.py): the price at every hour of
+# the regular session, in both markets, two years back. Kept apart from the hours outside it, and brought up to date once a week.
+SESSION_PER_SCAN, SESSION_SECONDS, SESSION_DAYS = 6, 25, 7
+SESSION_NIGHT = (1, 7)                       # Israel time: both markets are closed
+SESSION_FROM = 9                             # the exchange's hour in which the first bar of a session begins; nine hours are kept
+
+
+def session_path():
+    return HOURS.with_name("session.json")   # on the research branch
+
+
+def session_rows(bars, market):
+    """Hourly bars as {date: [the price at the end of the bar that began in the hour 9, 10, ... 17 by the exchange's clock, or None]}."""
+    zone, out = MARKET_CLOSE[market][0], {}
+    for t, p in bars:
+        z = t.astimezone(zone)
+        if market == "us" and (z.weekday() > 4 or not 570 <= z.hour * 60 + z.minute < 60 * outside.close_hour(z.date())):
+            continue
+        if SESSION_FROM <= z.hour < SESSION_FROM + 9:
+            out.setdefault(z.date().isoformat(), [None] * 9)[z.hour - SESSION_FROM] = round(p, 4)
+    return out
+
+
+def refresh_session(book, tickers, today, fetch=fetch_hours):
+    """Bring a few tickers' hours of the regular session up to date: the never fetched first, then those not looked at for a week.
+    Returns how many were asked for."""
+    if book.get("v") != 1:
+        book.clear()
+        book.update(v=1, t={})
+    want = {t for t, role in tickers if role in ("watch", "peer")}
+    for t in [t for t in book["t"] if t not in want]:
+        del book["t"][t]
+    old = (datetime.fromisoformat(today) - timedelta(days=SESSION_DAYS)).date().isoformat()
+    rec_of = lambda t: book["t"].get(t) or {}
+    due = sorted((t for t in want if rec_of(t).get("asof", "") <= old or (not rec_of(t).get("x") and rec_of(t)["asof"] < today)), key=lambda t: (rec_of(t).get("asof", ""), t))
+    done, started = 0, time.monotonic()
+    for t in due[:SESSION_PER_SCAN]:
+        if time.monotonic() - started > SESSION_SECONDS:
+            break
+        rec = book["t"].setdefault(t, {"x": {}})
+        try:
+            rec["x"].update(session_rows(fetch(t, not rec["x"]), "ta" if t.endswith(".TA") else "us"))
+        except Exception as exc:                # one bad ticker must not stop the others
+            print(f"[warn] session {t}: {exc}")
+        rec["asof"] = today
+        done += 1
+    return done
+
+
 ARCHIVE_FIELDS = ("id", "stockId", "at", "foundAt", "type", "rule", "dir", "weight", "size", "horizon", "quality",
                   "source", "via", "classifiedBy", "effects", "label", "kind", "subject", "lag", "past")
 
@@ -529,9 +578,14 @@ def step(stocks, events, ciks, now, fetch_bars=fetch_daily, fetch_recent=None, i
     archive = load(ARCHIVE, {"v": 1, "events": []})
     tickers = universe(stocks)
     n_bars = refresh_bars(bars, tickers, today, fetch_bars)
-    hours = load(HOURS, {}) if fetch_hourly else {}
-    if fetch_hourly and not n_bars and refresh_hours(hours, tickers, today, now.astimezone(MARKET_CLOSE["ta"][0]).hour, fetch_hourly):
+    hours, il_hour = load(HOURS, {}) if fetch_hourly else {}, now.astimezone(MARKET_CLOSE["ta"][0]).hour
+    asked = refresh_hours(hours, tickers, today, il_hour, fetch_hourly) if fetch_hourly and not n_bars else 0
+    if asked:
         save(HOURS, hours)                    # after the daily bars, so that one scan never carries both
+    if fetch_hourly and not n_bars and not asked and SESSION_NIGHT[0] <= il_hour < SESSION_NIGHT[1]:
+        session = load(session_path(), {})
+        if refresh_session(session, tickers, today, fetch_hourly):
+            save(session_path(), session)
     n_ev = archive_events(archive, [e for e in events if e.get("classifiedBy")]) + (mark_old(archive, old) if old else 0)
     n_sec = refresh_sec(archive, ciks or {}, today, fetch_recent) if fetch_recent else 0
     archive.pop("_ids", None)

@@ -184,6 +184,34 @@ def hours_checks(uni):
     now = datetime(2026, 12, 23, 9, 0, tzinfo=timezone.utc)
     seen = [research.step(STOCKS, [], {}, now, lambda t: bars(), None, "2026-12-23", fetch)["hours"]["tickers"] for _ in range(5)]
     assert seen[0] == 0 and seen[-1] > seen[-2] >= research.HOURS_PER_SCAN and research.HOURS.exists(), seen
+    assert not research.session_path().exists(), "the hours of the session are collected in the night alone"
+
+    # the regular session hour by hour, by the exchange's own clock: the price at the end of each bar
+    il = ZoneInfo("Asia/Jerusalem")
+    assert research.session_rows(day, "us") == {"2026-12-21": [102.0] + [None] * 5 + [104.0, None, None]}, "what comes before the open and after the close is not in it"
+    assert research.session_rows(short, "us") == {"2026-12-24": [None, None, None, 2.0] + [None] * 5}
+    tel = [(datetime(2026, 12, 20, h, 0, tzinfo=il), float(h)) for h in (8, 10, 17)] + [(datetime(2026, 12, 21, 7, 59, tzinfo=timezone.utc), 5.0)]
+    assert research.session_rows(tel, "ta") == {"2026-12-20": [None, 10.0] + [None] * 6 + [17.0], "2026-12-21": [5.0] + [None] * 8}, "a Sunday was a session there until 2026"
+    calls.clear()
+    down.update({"NVDA"})
+    book = {}
+    while research.refresh_session(book, uni, "2026-12-23", fetch):
+        pass
+    got = [t for t, _ in calls]
+    assert len(got) == len(set(got)) and {"AMD", "ESLT", "POLI.TA"} <= set(got) and all(f for _, f in calls) and not [t for t in got if t.startswith("^") or t in ("SPY", "ITA", "ILS=X")], got
+    assert book["t"]["AMD"]["x"]["2026-12-21"][0] == 102.0 and book["t"]["NVDA"] == {"x": {}, "asof": "2026-12-23"}
+    calls.clear()
+    down.clear()
+    assert research.refresh_session(book, uni, "2026-12-24", fetch) == 1 and calls == [("NVDA", True)], "what failed is asked for again the next night"
+    calls.clear()
+    assert research.refresh_session(book, uni, "2026-12-30", fetch) == research.SESSION_PER_SCAN and not any(f for _, f in calls), "the rest after a week, the last month alone"
+    research.refresh_session(book, [("AMD", "watch")], "2026-12-30", fetch)
+    assert set(book["t"]) == {"AMD"}
+    night = datetime(2026, 12, 23, 23, 30, tzinfo=timezone.utc)
+    for _ in range(12):
+        research.step(STOCKS, [], {}, night, lambda t: bars(), None, "2026-12-24", fetch)
+    kept = research.load(research.session_path(), {})
+    assert kept["v"] == 1 and "AMD" in kept["t"] and research.SESSION_PER_SCAN <= len(kept["t"]) and kept["t"]["AMD"]["x"], kept.keys()
 
 
 def memory_checks():
