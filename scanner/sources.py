@@ -16,6 +16,7 @@ import re
 import threading
 import time
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 # A search finds an article when the search engine has indexed it and ranks it high enough. Of the headlines of Dec 11 to Jan 1,
 # half of Globes' were found more than six hours after they were out, a quarter of Bloomberg's and the Journal's more than
@@ -78,6 +79,23 @@ AD_RE = re.compile(r"class action|investor alert|shareholder alert|investors? (?
                    r"investigat(?:es|ion) (?:claims|on behalf)|deadline (?:alert|reminder)|recover (?:your )?losses", re.I)
 EXCHANGE_RE = re.compile(r"\b(?:NASDAQ|NYSE(?:\s+American)?|AMEX)\s*:\s*([A-Z][A-Z.]{0,5})\b", re.I)
 TAG_RE = re.compile(r"<[^>]+>")
+
+
+# Outlets that write their local time as if it were Greenwich's. Found on Jan 2 2027, in three weeks of headlines: the same article, by way of Google
+# and by way of Bing, was exactly 8.0 hours younger by Google in ten of the twelve pairs that name one outlet, and of 311 finds of Bing's none
+# was fresher than 7:56. By way of Finnhub, Seeking Alpha's are 5.0 hours off (both pairs, and no find under 5.2 hours) and Benzinga's
+# 4.0 (the one pair, and no find under 4.4, where Yahoo's begin at 0.4). So every such headline was "late", an alert on it said that it was
+# hours old, and it weighed less in the forecast.
+BING_CLOCK = ZoneInfo("America/Los_Angeles")
+FINNHUB_CLOCKS = {"SeekingAlpha": ZoneInfo("America/New_York"), "Benzinga": timezone(timedelta(hours=-4))}
+
+
+def right_times(stamps, clock, now=None):
+    """Times that say UTC and are those of another clock, put right. When that would set one of them in the future, the outlet has
+    mended its clock, and they are all taken as they are written."""
+    now = now or datetime.now(timezone.utc)
+    out = [t.replace(tzinfo=clock).astimezone(timezone.utc) for t in stamps]
+    return out if max(out, default=now) <= now + timedelta(minutes=20) else list(stamps)
 
 
 def strip(text):
@@ -213,6 +231,10 @@ def finnhub_news(ticker, token, day_from, day_to, get):
     for n in sorted(rows, key=lambda n: n["datetime"], reverse=True)[:40]:      # the newest, whatever order they came in
         out.append({"title": strip(n["headline"]), "summary": strip(n.get("summary", ""))[:600], "url": n.get("url", ""),
                     "source": n.get("source") or "Finnhub", "at": datetime.fromtimestamp(int(n["datetime"]), tz=timezone.utc)})
+    for name, clock in FINNHUB_CLOCKS.items():
+        mine = [it for it in out if it["source"] == name]
+        for it, at in zip(mine, right_times([it["at"] for it in mine], clock)):
+            it["at"] = at
     return out
 
 

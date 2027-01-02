@@ -157,18 +157,48 @@ def refusing(url, **kw):
 _, _, _, status = scan.extra_sources(STOCKS, set(), NOW, None, "2026-12-11", 23, refusing)
 assert status["globes"] == {"s": "error", "why": "ConnectionError"} and status["prnewswire"] == {"s": "error", "why": "HTTP 503"}
 
-# a feed that refuses four times in a row is asked again only after six hours, and its last answer stands until then
+# ---- clocks -------------------------------------------------------------------
+# Bing says GMT and means Pacific time, by way of Finnhub Seeking Alpha is five hours off and Benzinga four; an outlet that mends its clock is believed
+utc = lambda *a: datetime(*a, tzinfo=timezone.utc)
+assert sources.right_times([utc(2026, 12, 21, 13, 56)], sources.BING_CLOCK, utc(2026, 12, 21, 22, 10)) == [utc(2026, 12, 21, 21, 56)]
+assert sources.right_times([utc(2027, 7, 1, 10, 0)], sources.BING_CLOCK, utc(2027, 7, 1, 20, 0)) == [utc(2027, 7, 1, 17, 0)], "summer time"
+mended = [utc(2026, 12, 21, 21, 56), utc(2026, 12, 20, 9, 0)]
+assert sources.right_times(mended, sources.BING_CLOCK, utc(2026, 12, 21, 22, 10)) == mended and sources.right_times([], sources.BING_CLOCK) == []
+stamp = lambda t: int(t.timestamp())
+now_ = datetime.now(timezone.utc).replace(microsecond=0)
+ago = lambda h: now_ - timedelta(hours=h)
+new_york = now_.astimezone(sources.ZoneInfo("America/New_York")).utcoffset()
+fh_ = sources.finnhub_news("AMD", "k", "2026-12-10", "2026-12-11", lambda url, **kw: R(data=[
+    {"headline": "From Seeking Alpha", "source": "SeekingAlpha", "datetime": stamp(ago(1) + new_york)}, {"headline": "From Benzinga", "source": "Benzinga", "datetime": stamp(ago(5))},
+    {"headline": "From Yahoo", "source": "Yahoo", "datetime": stamp(ago(2))}]))
+assert {it["title"]: it["at"] for it in fh_} == {"From Seeking Alpha": ago(1), "From Benzinga": ago(1), "From Yahoo": ago(2)}, fh_
+real_get, pacific = scan.requests.get, now_.astimezone(sources.BING_CLOCK).utcoffset()
+bing = lambda at: (b'<?xml version="1.0"?><rss version="2.0"><channel><title>b</title><item><title>Kratos wins</title><link>https://x/1</link><pubDate>'
+                   + rfc(at).encode() + b"</pubDate></item><item><title>No date</title><link>https://x/2</link></item></channel></rss>")
+scan.requests.get = lambda url, **kw: R(content=bing(ago(1) + pacific))
+got_b = {it["title"]: it["at"] for it in scan.fetch_bing("Kratos", "en")}
+assert got_b["Kratos wins"] == ago(1) and abs(got_b["No date"] - now_) < timedelta(minutes=1), got_b
+scan.requests.get = lambda url, **kw: R(content=bing(ago(1)))
+assert scan.fetch_bing("Kratos", "en")[0]["at"] == ago(1), "a clock that was mended"
+scan.requests.get = real_get
+kept = [{"via": "bing", "at": "2026-12-28T20:15:00Z", "foundAt": "2026-12-29T04:30:00Z"}, {"via": "bing", "at": "2026-12-28T03:00:00Z", "foundAt": "2026-12-28T04:30:00Z"},
+        {"via": "finnhub", "source": "SeekingAlpha", "at": "2026-12-21T14:02:00Z", "foundAt": "2026-12-21T19:20:00Z"}, {"via": "google", "at": "2026-12-21T04:00:00Z", "foundAt": "2026-12-21T19:20:00Z"}]
+book_c = {"lags": [{"via": "bing", "h": 8.4}, {"via": "google", "h": 9.0}]}
+scan.mend_times(kept, book_c)
+assert [e["at"] for e in kept] == ["2026-12-29T04:15:00Z", "2026-12-28T03:00:00Z", "2026-12-21T19:02:00Z", "2026-12-21T04:00:00Z"] and [x["h"] for x in book_c["lags"]] == [0.4, 9.0]
+
+# a feed that refuses an hour in a row is asked again only after six hours, and its last answer stands until then
 book_, asked = None, []
 def one_bad(url, **kw):
     asked.append(url)
     return R(403) if "twz.com" in url else R(content=rss([]))
-for k_ in range(6):
-    _, _, book_, st_ = scan.extra_sources(STOCKS, set(), NOW + timedelta(minutes=15 * k_), book_, "2026-12-11", 23, one_bad)
+for k_ in range(scan.FEED_TRIES + 2):
+    _, _, book_, st_ = scan.extra_sources(STOCKS, set(), NOW + timedelta(minutes=5 * k_), book_, "2026-12-11", 23, one_bad)
 assert sum("twz.com" in u for u in asked) == scan.FEED_TRIES and st_["twz"] == {"s": "error", "why": "HTTP 403", "rest": True}, (st_["twz"], book_["rest"])
 _, _, book_, st_ = scan.extra_sources(STOCKS, set(), NOW + timedelta(hours=8), book_, "2026-12-12", 5, lambda url, **kw: R(content=rss([])))
 assert st_["twz"]["s"] == "ok" and "twz" not in book_["rest"], "it answers again"
 
-# a feed whose answer drips holds its own thread, and not the scan: the others are read, and it counts as two refusals
+# a feed whose answer drips holds its own thread, and not the scan: the others are read, and and when that happens twice in a row it rests
 import threading, time
 hold, limit, scan.FEED_SECONDS = threading.Event(), scan.FEED_SECONDS, 0.4
 def dripping(url, **kw):
@@ -177,7 +207,7 @@ def dripping(url, **kw):
     return R(content=rss([("Kratos wins a big order", "", NOW - timedelta(minutes=5), "")] if "cnbc" in url else []))
 t0 = time.monotonic()
 got_, _, slow_, st_ = scan.extra_sources(STOCKS, set(), NOW, {"started": {"cnbc": "2026-12-01"}}, "2026-12-11", 23, dripping)
-assert time.monotonic() - t0 < 5 and st_["maariv"]["why"] == "slow" and slow_["rest"]["maariv"] == {"n": 2} and [e["via"] for e in got_] == ["cnbc"] and st_["ynet"]["s"] == "ok", st_
+assert time.monotonic() - t0 < 5 and st_["maariv"]["why"] == "slow" and slow_["rest"]["maariv"] == {"n": scan.FEED_TRIES // 2} and [e["via"] for e in got_] == ["cnbc"] and st_["ynet"]["s"] == "ok", st_
 _, _, slow_, st_ = scan.extra_sources(STOCKS, set(), NOW, slow_, "2026-12-11", 23, dripping)
 assert slow_["rest"]["maariv"]["until"] > scan.iso(NOW + timedelta(hours=5)), "twice in a row: it is left alone for six hours"
 hold.set()

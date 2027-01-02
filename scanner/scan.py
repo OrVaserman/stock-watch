@@ -845,10 +845,12 @@ def fetch_bing(query, lang):
         real = (parse_qs(urlparse(link).query).get("url") or [link])[0]
         src = e.get("news_source") or e.get("source", {}).get("title", "") or urlparse(real).netloc.replace("www.", "")
         pp = e.get("published_parsed")
-        at = datetime(*pp[:6], tzinfo=timezone.utc) if pp else datetime.now(timezone.utc)
-        out.append({"title": e.get("title", "").strip(), "source": src, "url": real, "at": at,
+        out.append({"title": e.get("title", "").strip(), "source": src, "url": real, "at": datetime(*pp[:6], tzinfo=timezone.utc) if pp else None,
                     "summary": sources.strip(e.get("summary", ""))})
-    return out
+    dated = [it for it in out if it["at"]]
+    for it, at in zip(dated, sources.right_times([it["at"] for it in dated], sources.BING_CLOCK)):       # it says GMT and means Pacific time
+        it["at"] = at
+    return [dict(it, at=it["at"] or datetime.now(timezone.utc)) for it in out]
 
 
 @net.boxed(25)
@@ -2060,6 +2062,24 @@ def told_long_ago(e, dates, filed, results_on=None, names=()):
     return ""
 
 
+CLOCK_V = 1               # of sources.BING_CLOCK and FINNHUB_CLOCKS: one higher and the headlines kept are gone over once
+
+
+def mend_times(events, state):
+    """Once: the times of the headlines kept from before these clocks were known to be off, and the record of how late headlines are found."""
+    n = 0
+    for e in events:
+        clock = sources.BING_CLOCK if e.get("via") == "bing" else sources.FINNHUB_CLOCKS.get(e.get("source")) if e.get("via") == "finnhub" else None
+        if clock and e.get("foundAt"):
+            right = parse_iso(e["at"]).replace(tzinfo=clock).astimezone(timezone.utc)
+            if right <= parse_iso(e["foundAt"]) + timedelta(minutes=20):
+                e["at"], n = iso(right), n + 1
+    for x in state.get("lags") or []:
+        if x.get("via") == "bing" and x.get("h", 0) >= 7.9:
+            x["h"] = round(max(0.0, x["h"] - 8), 1)
+    print(f"[info] the times of {n} headlines were put right")
+
+
 def mark_redated(new_events, archive):
     """Remember on a new headline the day it was first dated, when the archive has the very same one from days before. Search
     engines give an old article a new date: on Dec 27 2026 "Nvidia subpoenaed by Justice Department", of Dec 2, rang as new,
@@ -2954,9 +2974,9 @@ def event_id(stock_id, title):
 SOURCE_CAP = 10              # new items one extra source may add in one scan; the rest wait for the next
 SOURCE_FIRST_HOURS = 3       # a source read for the first time brings only what is this fresh, not days of backlog
 SOURCE_NAMES = dict({f["id"]: f["name"] for f in [*sources.FEEDS, *sources.SITES]}, finnhub="Finnhub", x="X")
-FEED_TRIES, FEED_REST = 4, 6          # after so many refusals in a row a feed is asked again only every so many hours
+FEED_TRIES, FEED_REST = 12, 6         # after so many refusals in a row, an hour of a trading day, a feed is asked again only every so many hours
 SLOW_SCAN = 240                       # seconds: a scan that took longer is written down, with the sources that were slow in it
-FEED_SECONDS = 30                     # and all of them together have so long to answer; one that does not counts as two refusals
+FEED_SECONDS = 30                     # and all of them together have so long to answer; twice in a row without an answer, and it rests as well
 
 
 def cap_text(sid):
@@ -2968,12 +2988,12 @@ def cap_text(sid):
     return f"{sign}{v / 1e9:,.1f} billion" if v >= 1e9 else f"{sign}{v / 1e6:,.0f} million"
 
 
-def extra_sources(stocks, known, now, book, today, hour, get=None, macro=None):
+def extra_sources(stocks, known, now, book, today, hour, get=None, macro=None, wide=True):
     """Sources that are read whole rather than searched, and the ones that need a key: the feeds of sources.FEEDS
     (newspapers, trade press, press releases), Finnhub company news, posts on X. A headline
     another source already brought under the same title is not taken again; the same story under another title is grouped
     with it later, and the score counts a story once. macro: the list's entry for general news, for the feeds that bring it.
-    Returns (new candidates, ids to remember, state, status per source)."""
+    wide: X too, which bills every post read. Returns (new candidates, ids to remember, state, status per source)."""
     book = dict(book or {})
     started = book.setdefault("started", {})          # source -> the day it was first read
     out, skip, status = [], [], {}
@@ -3051,7 +3071,7 @@ def extra_sources(stocks, known, now, book, today, hour, get=None, macro=None):
             rest.pop(fid, None)
         except Exception as exc:                      # a feed that moved or refuses us is reported, not fatal
             status[fid] = {"s": "error", "why": code(exc)}
-            k = tired.get("n", 0) + (1 if fid in answers else 2)
+            k = tired.get("n", 0) + (1 if fid in answers else FEED_TRIES // 2)
             rest[fid] = dict({"n": k}, **({"until": iso(now + timedelta(hours=FEED_REST))} if k >= FEED_TRIES else {}))
         if took >= 5:
             status[fid]["sec"] = took
@@ -3066,7 +3086,7 @@ def extra_sources(stocks, known, now, book, today, hour, get=None, macro=None):
     xb = book.setdefault("x", {})
     if not token:
         status["x"] = {"s": "no-key"}
-    elif hour >= 7:                                   # X bills every post read: not through the night
+    elif hour >= 7 and wide:                          # X bills every post read: not through the night, and not on every scan
         def statement(e):                             # what a company or its leader says in public is a statement
             if e["norule"]:
                 e.update(rule="statement", label=TYPE_LABELS["statement"], type="statement", weight=2, norule=False)
@@ -3085,7 +3105,7 @@ def extra_sources(stocks, known, now, book, today, hour, get=None, macro=None):
                        "accounts": {h: v["name"] for h, v in xb.get("ids", {}).items() if h in handles},
                        "bad": {h: v["why"] for h, v in xb.get("bad", {}).items() if h in handles}}
     elif book.get("status", {}).get("x"):
-        status["x"] = book["status"]["x"]            # through the night: last reading stands
+        status["x"] = book["status"]["x"]            # until then the last reading stands
     book["status"] = status
     return out, skip, book, status
 
@@ -5459,6 +5479,8 @@ def run(now=None):
     if handle_commands(watch, state):
         WATCH.write_text(json.dumps(watch, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     stored = state.get("updates", [])
+    if state.get("clockV") != CLOCK_V:
+        safe(mend_times, stored, state)
     events, shown = [e for e in stored if not e.get("shown")], [e for e in stored if e.get("shown")]      # see still_shown
     # stored headlines must still pass today's rules (the rules get stricter over time)
     events = [e for e in events if e.get("classifiedBy") != "rules"
@@ -5630,12 +5652,13 @@ def run(now=None):
                                      ai_terms.get(st["id"]), qstats, scan_n, full or bool(mv))
     state["newsFrom"] = SEARCH["cut"] if SEARCH["cut"] != "macro" else None      # where the next scan begins
     more_status = (state.get("more") or {}).get("status") or {}
-    if full:        # the feeds read whole and the sources that need a key (Finnhub, X)
-        got_more = safe(extra_sources, watch["stocks"], known, now, state.get("more"), today_il, hour_il, None, dict(watch.get("macro", {}), id="macro"))
-        if got_more:
-            new_events += got_more[0]
-            seen = seen + got_more[1]
-            state["more"], more_status = got_more[2], got_more[3]
+    # the feeds read whole and the sources that need a key (Finnhub, X). Until Jan 2 2027 on every third scan: a paper's headline then
+    # waited up to 15 minutes by day and 45 by night, and the searches mostly had it first
+    got_more = safe(extra_sources, watch["stocks"], known, now, state.get("more"), today_il, hour_il, None, dict(watch.get("macro", {}), id="macro"), full)
+    if got_more:
+        new_events += got_more[0]
+        seen = seen + got_more[1]
+        state["more"], more_status = got_more[2], got_more[3]
     for k, (runs, hits) in SEARCH["queries"].items():          # each phrase's record: runs, finds
         rec = qstats.setdefault(k, [0, 0])
         rec[0] += runs
@@ -6669,7 +6692,7 @@ def run(now=None):
                "push": state.get("push") or [], "lastPush": state.get("lastPush"),
                "toldStories": state.get("toldStories"), "paper": paper_state, "paperAvoid": avoid, "tuesday": tue, "fx": fx,
                "bars": seen_bars, "divs": {k: v for k, v in known_divs.items() if k in stocks_by_id},
-               "divLog": {k: v for k, v in div_log.items() if v and k in stocks_by_id}, "judgeV": state.get("judgeV"), "memV": state.get("memV"), "retoldV": RETOLD_V, "alertV": 2,
+               "divLog": {k: v for k, v in div_log.items() if v and k in stocks_by_id}, "judgeV": state.get("judgeV"), "memV": state.get("memV"), "retoldV": RETOLD_V, "clockV": CLOCK_V, "alertV": 2,
                "waiting": state.get("waiting") or [],
                "quiet": state.get("quiet"), "held": held, "toldLog": told_log, "sharp": sharp_log, "unsent": unsent,
                "future": future, "filedAt": state.get("filedAt"), "halts": state.get("halts") or {}, "preopen": state.get("preopen"), "marks": state.get("marks") or [],
