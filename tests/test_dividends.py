@@ -402,6 +402,13 @@ scan.STATE.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
 go(datetime(2026, 12, 25, 7, 2, tzinfo=scan.IL))
 text = "\n".join(sent)
 assert "שבבים של אנבידיה מגיעים לסין" in text and "שנאים" not in text, text
+# and so does one that was stored before
+raw = json.loads(scan.DATA.read_text(encoding="utf-8"))
+raw["updates"].append(dict(raw["updates"][0], id="old1", at="2026-12-25T04:00:00Z", foundAt="2026-12-25T04:05:00Z", title=chip, titleHe="שנאים של אנבידיה מגיעים לסין", summary="השנאים מגיעים."))
+scan.DATA.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+res, _ = go(datetime(2026, 12, 25, 7, 7, tzinfo=scan.IL))
+e = next(e for e in res["updates"] if e["id"] == "old1")
+assert e["titleHe"] == "שבבים של אנבידיה מגיעים לסין" and e["summary"] == "השבבים מגיעים.", e
 print("7 ok: nor with another item's words")
 
 # ---- 7. what a company's analysis rests on
