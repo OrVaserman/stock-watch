@@ -114,6 +114,10 @@ assert len(asked) == n, "a slow hour"
 scan.CLOCK["start"] = 0
 scan.MEND_LIVE = True
 print("4b ok: for the record only")
+for text, words in (("מניית AMD מזנקת לאחר שהסמנכ״ל ט כי השוק יגיע ל-3 טריליון", ["ט"]), ("וחתמה על ע עסקה בשווי 44.6 מיליארד דולר", ["ע"]), ("בזמן ש לקוחות בוחנים חלופות", ["ש"]),
+                    ("מסחר צד ג בשווי גבוה", []), ("נתוני מסחר על אגח ד של אלביט", []), ("ב-2030 וה-AI, 300 מיליון ש' ו-5% ב' בשבט", []), ("קרטוס וAeroVironment עלו", [])):
+    assert hebrew.broken(text) == words, (text, hebrew.broken(text))
+assert hebrew.kept_to_it("לאחר שהסמנכ״ל ט כי השוק יגיע ל-3 טריליון", "לאחר שהסמנכ״ל טען כי השוק יגיע ל-3 טריליון") and hebrew.kept_to_it("וחתמה על ע עסקה", "וחתמה על עסקה")
 assert not hebrew.broken("תחזיות אנליסטיות חיוביות בתהליך ההסמה") and hebrew.broken("ססקטור")
 
 # 5. The summary is read over before it is sent

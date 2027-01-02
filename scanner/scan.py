@@ -15,6 +15,7 @@ import re
 import time
 import warnings
 from datetime import datetime, timedelta, timezone
+from difflib import SequenceMatcher
 from pathlib import Path
 from urllib.parse import quote_plus
 from zoneinfo import ZoneInfo
@@ -595,6 +596,65 @@ def wrong_name(title, he, st):
         return ""
     return next((firm for firm, en in FIRMS_HE.items()
                  if re.search(rf"(?<![א-ת])[ובלהמשכ]{{0,2}}{firm}(?![א-ת])", text) and not re.search(en, low)), "")
+
+
+def figures_of(text):
+    return {float(x.replace(",", "")) for x in re.findall(r"\d[\d,]*(?:\.\d+)?", str(text or "")) if x.replace(",", "")}
+
+
+def misfit(title, he, snippet="", st=None):
+    """Why this Hebrew cannot be of this English headline, in a word, or "". "other": a figure of ten and more that neither the headline nor
+    the article's first lines hold: on Dec 26 2026 "China Vows Retaliation Against US Chip Export Controls" came back with the Hebrew of
+    another item, on 250 billion dollars of chips for SpaceX. "name": another firm in place of the one the headline names; in the
+    news on the whole market, which belongs to no company, "NVDA Tightens Chip Export Controls" was Anthropic's on Dec 18."""
+    if HEB_RE.search(title or "") or not he:
+        return ""
+    if st and wrong_name(title, he, st):
+        return "name"
+    given = f"{title} {snippet or ''}"
+    low, text = given.lower(), str(he).lower()
+    if not st:
+        said = [f for f in FIRMS_HE if re.search(rf"(?<![א-ת])[ובלהמשכ]{{0,2}}{f}(?![א-ת])", text)]
+        if any(not re.search(FIRMS_HE[f], low) for f in said) and any(
+                re.search(rf"(?<![a-z])(?:{en})(?![a-z])", low) and f not in said for f, en in FIRMS_HE.items()):
+            return "name"
+    known = figures_of(given)
+    near = lambda x: any(abs(x - y * k) <= 0.06 * max(x, 1) for y in known for k in (1, 1000, 0.001, 100, 0.01))
+    if any(x >= 10 and not 2000 <= x <= 2040 and not near(x) for x in figures_of(he)) and not re.search(r"fold|dozen|half|third|quarter|double|triple|\b(?:[ap]m|[ap]\.m)", low):
+        return "other"
+    return ""
+
+
+CHIPS = re.compile(r"(?<![א-ת])([ובלהמשכ]{0,2})שנאי(ם)?(?![א-ת])")
+
+
+def right_word(text, about):
+    """Two words that came out wrong more than once, put right where the English (about) leaves no doubt: chips as שנאים, which are
+    electrical transformers (three headlines from Dec 11 to Jan 1), and a contract won as בחוזק, "with strength"."""
+    if text and "שנאי" in text and "transformer" not in about.lower() and re.search(r"chip|gpu|semiconductor|nvidia|שבב", about, re.I):
+        text = CHIPS.sub(lambda m: m[1] + ("שבבים" if m[2] else "שבב"), text)
+        text = re.sub(r"(?<![א-ת])([ובלמשכ]{0,2}ה?שבבים) וה?שבבים(?![א-ת])", r"\1", text)
+    return re.sub(r"(?<![א-ת])(זכ(?:תה|ה|ו)) בחוזק(?= [א-ת])", r"\1 בחוזה", text) if text else text
+
+
+OUTLET_HE = re.compile(r"(?:\s+[-|–]\s+[^-|–]{2,25})?\s+[-|–]\s+(?:TheMarker|Ynet|ynet|כלכליסט|גלובס|מעריב|ישראל היום|וואלה!?[^-|–]{0,12}|N12|ice|אייס|ביזפורטל|Bizportal|פאנדר|Funder|דה מרקר|דבר|כאן חדשות|חדשות 13|רשת 13|חדשות 12)\s*$|\s+מאת Investing\.com\s*$")
+
+
+def own_hebrew(title, he):
+    """The reader's wording of a headline that was published in Hebrew, or the headline itself (without the outlet's name) when a word of the
+    rewording looks like one of its words gone wrong: "ירידה ברווחי אל-על" came back as "ירידה ברוחי אל על", "מאות עובדים" as "ומא עובדים"."""
+    plain = OUTLET_HE.sub("", str(title or "")).strip()
+    split = lambda t: [w.strip("'") for w in re.findall(r"[א-ת](?:[א-ת'\"]*[א-ת])?", str(t).replace("״", '"').replace("׳", "'"))]
+    bare = lambda w: {w} | {w[k:] for k in (1, 2) if len(w) - k >= 2 and re.fullmatch(r"[ובלהמשכ]+", w[:k])}
+    own = [x for w in split(plain) for x in bare(w)]
+    for w in split(he):
+        if len(w) < 3 or bare(w) & set(own) or '"' in w:
+            continue
+        for o in own:
+            cut = len(o) >= 4 and any(len(x) >= 2 and o.startswith(x) and len(o) - len(x) >= 2 for x in bare(w)) and len(w) <= 4
+            if cut or (len(o) >= 5 and len(w) == len(o) - 1 and SequenceMatcher(None, w, o, autojunk=False).ratio() >= 0.9 and w[0] == o[0] and w[-1] == o[-1]):
+                return plain
+    return he
 
 
 STOP = set("the a an and or of to in on for with by as at from its after over into is are was be will new says said "
@@ -2389,6 +2449,11 @@ def refine_with_model(candidates, stocks_by_id, granted=None, waits=None, ripe=N
                 continue
             is_macro = e["stockId"] == "macro"
             READ_IDS.add(e["id"])
+            he = right_word(clean_he(str(item.get("he") or "").strip()), e["title"])
+            he = he if HEB_RE.search(he) else ""
+            amiss = misfit(e["title"], he, e.get("snippet"), stocks_by_id.get(e["stockId"]))
+            if amiss == "other":             # the texts of another headline of this batch: none of them is this one's
+                item = dict(item, why="", reason="", effect="")
             big = None if is_macro or not item.get("relevant", True) or item.get("kind") in ("opinion", "move", "recap") \
                 else big_dividend(e["stockId"], e["title"])
             if big:
@@ -2396,19 +2461,18 @@ def refine_with_model(candidates, stocks_by_id, granted=None, waits=None, ripe=N
                 item = dict(item, effect=big["effect"], size=0)
             e.update(classifiedBy="model", norule=False, relevant=bool(item.get("relevant", True)), rule=kind,
                      label=TYPE_LABELS[kind], weight=w, dir=0 if is_macro else d,
-                     impact=impact_word(0 if is_macro else d), summary=clip(clean_he(item.get("why") or item.get("reason") or ""), 400),
+                     impact=impact_word(0 if is_macro else d), summary=clip(right_word(clean_he(item.get("why") or item.get("reason") or ""), e["title"]), 400),
                      type="macro" if is_macro else (kind if kind in ("analyst", "statement") else "news"))
             # a leader's words ring from weight 3, when they announce something about this company; a view does not
             heard = kind == "statement" and w >= 3 and item.get("kind") != "opinion" and item.get("subject") != 0
             e["important"] = e["relevant"] and e["quality"] >= 0.6 and (w >= 4 or heard)
-            he = clean_he(str(item.get("he") or "").strip())
-            if he and HEB_RE.search(he) and wrong_name(e["title"], he, stocks_by_id.get(e["stockId"], {})):
-                e.pop("titleHe", None)          # the free translation, which keeps names, writes it in this same scan
-            elif he and HEB_RE.search(he):
-                e["titleHe"] = clip(he, 300)
+            if he and amiss:
+                e.pop("titleHe", None)          # the free translation, which keeps names and figures, writes it in this same scan
+            elif he:
+                e["titleHe"] = clip(own_hebrew(e["title"], he) if HEB_RE.search(e["title"]) else he, 300)
                 e.pop("heBy", None)
             if item.get("effect"):
-                e["effect"] = clip(clean_he(item["effect"]), 300)
+                e["effect"] = clip(right_word(clean_he(item["effect"]), e["title"]), 300)
             try:
                 e["size"] = max(0, min(3, int(item.get("size", 0))))
             except (TypeError, ValueError):
@@ -6214,7 +6278,7 @@ def run(now=None):
     todo = [e for e in events if not e.get("titleHe")]
     for e in todo:
         if HEB_RE.search(e["title"]):
-            e["titleHe"] = e["title"]
+            e["titleHe"] = OUTLET_HE.sub("", e["title"]).strip() or e["title"]
     for e in [e for e in todo if not e.get("titleHe")][:TRANSLATE_PER_RUN]:
         he = safe(translate_he, e["title"])
         if he:
@@ -6404,7 +6468,7 @@ def run(now=None):
         held = (held + [{"at": iso(now), "w": heavy.get(a, 3), "text": a} for a in wait])[-notify.HELD_KEEP:]
         alerts = [a for a in alerts if a.startswith(notify.URGENT)]
     elif held:
-        night, held = held, []
+        night, held = [dict(r, text=right_word(r["text"], r["text"])) for r in held], []
     digest_key = f"{today_il}-{hour_il}"
     message, summary = None, []
     if first_run:

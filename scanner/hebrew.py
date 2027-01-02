@@ -24,6 +24,9 @@ WORD = re.compile(r"[א-ת](?:[א-ת'\"״׳]*[א-ת])?")
 # a letter that is neither Hebrew nor Latin: Greek, Cyrillic, Armenian, Arabic, Indian, Thai, Georgian, Korean, Chinese
 ALIEN = re.compile(r"[\u0370-\u058f\u0600-\u1cff\u3040-\u9fff\uac00-\ud7af]")
 SAME = re.compile(r"\d+(?:[.,]\d+)*|[A-Za-z][A-Za-z0-9.&'-]*")
+# one letter standing by itself, what is left of a cut word ("הסמנכ״ל ט כי") or the start of one written twice ("על ע עסקה"). Not a
+# letter that counts ("צד ג", "אג"ח ד", "סעיף ב"), one before a figure, a name or a hyphen, or one with a mark of abbreviation
+LONE = re.compile(r"(?<![\w'\"״׳’\-–־/.\u0591-\u05c7])(?<!צד )(?<!אגח )(?<!אג[\"״]ח )(?<!סדרה )(?<!סעיף )(?<!חלק )(?<!דרגה )(?<!נספח )(?<!כיתה )[א-ת](?![\w'\"״׳’)\-–־/.:\u0591-\u05c7])")
 GLUED = re.compile(r"(?<=[א-ת])[A-Za-z]{1,2}(?![A-Za-z0-9])")          # "טראמp": part of the slip, not an English word
 
 
@@ -51,6 +54,7 @@ def broken(text):
     if not WORD.search(t):
         return []
     out = [w.strip("\"'.,:;!?()-–") for w in t.split() if ALIEN.search(w)]
+    out += LONE.findall(t)
     return list(dict.fromkeys(out + [w for w in WORD.findall(ALIEN.sub("", t) if not out else " ".join(
         x for x in t.split() if not ALIEN.search(x))) if not known(w)]))
 

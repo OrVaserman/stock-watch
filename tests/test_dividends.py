@@ -373,6 +373,37 @@ e = next(e for e in res["updates"] if e["id"] == "o1")
 assert e["titleHe"].startswith("מיזוהו מעלה את מחיר היעד של AMD") and e["heBy"] == "machine" and len(calls) == 1, (e, calls)
 print("6 ok: a headline is not shown under another company's name")
 
+# ---- 7. nor with the Hebrew of another item, nor with a word that says something else
+china, other = "China Vows Retaliation Against US Chip Export Controls", "אנבידיה תספק שבבים בהיקף של 250 מיליארד דולר לספייס אקס ב-2027"
+assert scan.misfit(china, other) == "other" and not scan.misfit(china, "סין מבטיחה תגובה להגבלות השבבים של ארה״ב") and not scan.misfit("Musk orders chips", other, "SpaceX to buy Nvidia chips for $250 billion")
+assert scan.misfit("NVDA Tightens Chip Export Controls on Neocloud Partners", "אנתרופיק מהדקת את בקרת הייצוא של שבבים") == "name"
+assert not scan.misfit("Nvidia, AMD slide as Anthropic funding fears grow", "אנבידיה יורדת") and not scan.misfit("Tech stocks slide", "מניות אנבידיה ואפל יורדות"), "left out, or told of more, is not in another's place"
+assert not scan.misfit("Anduril awarded $1.8B U.S. Army task", "אנדוריל זכתה בחוזה של 1.8 מיליארד דולר") and not scan.misfit("Palantir up 9x", "פלנטיר עלתה פי 9")
+assert not scan.misfit("Penalties up twentyfold", "הקנסות יזנקו פי 20") and not scan.misfit("Shares worth $1,684,080 sold", "נמכרו מניות ב-1.7 מיליון דולר") and not scan.misfit("Fed to speak at 2 PM", "הפד ידבר ב-14:00")
+assert scan.misfit(t, "מיזוהו מעלה את מחיר היעד לאנבידיה ל-620 דולר", st=amd) == "name" and not scan.misfit("אלביט זכתה", "אלביט זכתה ב-500 מיליון דולר")
+e = read_as({"he": other, "why": "ספייס אקס תרכוש שבבים.", "effect": "חיובי לאנבידיה."}, sid="nvda", title="Nvidia supplier vows retaliation against export controls")
+assert "titleHe" not in e and not e["summary"] and "effect" not in e, e
+chip = "Huang tells Senate panel he believes Nvidia chips are reaching China through smuggling"
+e = read_as({"he": "הואנג: שנאים של אנבידיה מגיעים לסין בהברחה", "why": "דליפת השנאים והשבבים לסין.", "effect": "לחץ על המניה."}, sid="nvda", title=chip)
+assert e["titleHe"] == "הואנג: שבבים של אנבידיה מגיעים לסין בהברחה" and e["summary"] == "דליפת השבבים לסין.", e
+assert "שנאים" in scan.right_word("מחסור בשנאים", "GE Vernova transformers sold out as chip plants grow") and scan.right_word("אנדוריל זכתה בחוזק תמיכה", "Anduril awarded task") == "אנדוריל זכתה בחוזה תמיכה"
+assert scan.right_word("פלנטיר תומכת בחוזק במדד", "Palantir holds up the index") == "פלנטיר תומכת בחוזק במדד" and scan.right_word(None, "") is None
+# one published in Hebrew: the reader's wording of it, or the headline itself when a word went wrong on the way
+for title, he, want in (("מבזק גלובס: ירידה ברווחי אל-על", "ירידה ברוחי אל על", "מבזק גלובס: ירידה ברווחי אל-על"),
+                        ("בנק הפועלים בתוכנית התייעלות דרמטית: מאות עובדים ילכו הביתה", "בנק הפועלים בתוכנית התייעלות דרמטית ומא עובדים ילכו הביתה", "בנק הפועלים בתוכנית התייעלות דרמטית: מאות עובדים ילכו הביתה"),
+                        ("בנק הפועלים יפטר 700 עובדים - שוק ההון - TheMarker", "בנק הפועלים יפטר 700 עובדים במסגרת התייעלות", "בנק הפועלים יפטר 700 עובדים במסגרת התייעלות"),
+                        ("נגיד בנק ישראל הודיע בהפתעה גמורה לאיזנקוט על התפטרותו", "נגיד בנק ישראל התפטר מתפקידו", "נגיד בנק ישראל התפטר מתפקידו")):
+    assert scan.own_hebrew(title, he) == want, scan.own_hebrew(title, he)
+assert scan.OUTLET_HE.sub("", "הנגיד פורש: מה יעשו המשקיעים? - שוק ההון - TheMarker") == "הנגיד פורש: מה יעשו המשקיעים?" and scan.OUTLET_HE.sub("", "הדולר נחלש - והשקל מתחזק") == "הדולר נחלש - והשקל מתחזק"
+# an alert that waited through the night with such a word in it goes out without it
+raw = json.loads(scan.STATE.read_text(encoding="utf-8"))
+raw["held"] = [{"at": "2026-12-25T01:00:00Z", "w": 4, "text": "🔴 <b>NVIDIA</b> · הצהרת הנהלה\n<b>שנאים של אנבידיה מגיעים לסין</b>"}]
+scan.STATE.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+go(datetime(2026, 12, 25, 7, 2, tzinfo=scan.IL))
+text = "\n".join(sent)
+assert "שבבים של אנבידיה מגיעים לסין" in text and "שנאים" not in text, text
+print("7 ok: nor with another item's words")
+
 # ---- 7. what a company's analysis rests on
 now = datetime(2026, 12, 25, 13, tzinfo=UTC)
 scan.CAPS.clear()
