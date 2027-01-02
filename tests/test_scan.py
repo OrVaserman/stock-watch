@@ -1236,7 +1236,18 @@ assert not {"nvdar1", "nvdar2"} & {e["id"] for e in kept}
 out = scan.still_shown(flood + rung, kept, log, rn)
 assert [(e["id"], e["shown"]) for e in out] == [("nvdar1", 1)] and "shown" not in rung[0] and scan.still_shown(out, kept, log, rn) == out
 assert scan.still_shown(flood + rung, kept + rung, log, rn) == [] and scan.still_shown(flood + rung, kept, None, rn) == []
-assert len(scan.retain_events(flood + [item(f"s{k}", i, i) for k in range(20) for i in range(80)], rn)) == scan.MAX_EVENTS
+# the ceiling on all together is taken from those who have the most, and the quiet ones keep their few, however old
+kept = scan.retain_events(flood + [item(f"s{k}", i, i) for k in range(20) for i in range(80)], rn)
+many = {sid: sum(e["stockId"] == sid for e in kept) for sid in {e["stockId"] for e in kept}}
+assert scan.MAX_EVENTS - 21 <= len(kept) <= scan.MAX_EVENTS and many["poli"] == 9 and many["eslt"] == 1 and "esltdeal" in {e["id"] for e in kept}, many
+assert len({n for sid, n in many.items() if sid not in ("poli", "eslt")}) == 1 and {f"nvda{i}" for i in range(scan.KEEP_NEWEST)} <= {e["id"] for e in kept}, many
+# ... and what it had taken from them before comes back once, from the archive
+gone = [item("poli", "deal", 24 * 12, weight=4, dir=1, horizon="weeks", title="A deal", via="google"), item("poli", "old", 30, past="2026-11-02", via="google"), item("poli", "later", 50, via="backfill"),
+        item("poli", "ancient", 24 * 40, weight=4, horizon="weeks", via="google"), item("poli", "ahead", -3, via="google"), item("nvda", "x", 30, via="google"),
+        item("macro", "m", 30, via="google"), item("sold", "s", 30, via="google")]
+back = scan.bring_back(flood, gone + [flood[500]], {"poli": {}, "nvda": {}}, rn)
+assert [e["id"] for e in back] == ["polideal"] and back[0]["impact"] == "up" and back[0]["url"] == back[0]["summary"] == "", back
+assert "polideal" in {e["id"] for e in scan.retain_events(flood + back, rn)}
 print("news memory size checks passed")
 
 # ---- the day's reading calls follow the news, and the best headline of every stock is read first -------------

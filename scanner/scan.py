@@ -715,7 +715,9 @@ def retain_events(events, now):
     within 31 hours. A stock's score, built to weigh news for ten days, saw one day of it, and no item lived
     long enough for the price reaction after it to be measured. Now each stock keeps its own newest items and,
     beyond them, the ones that matter most (one story at most twice), for up to 12 days, or 30 for a weighty
-    item with a long effect."""
+    item with a long effect. The ceiling on all together takes from those who have the most. Until Jan 2 2027 it cut the
+    oldest of all: it was reached on Dec 31, and in the first night with more papers Bet Shemesh, which has two items a
+    month, lost both, one of them a deal of seven years, to the hundredth headlines on Anthropic and on the war."""
     by = {}
     for e in sorted(events, key=lambda e: e["at"], reverse=True):
         if NOT_NEWS_RE.search(e.get("title") or ""):
@@ -724,7 +726,7 @@ def retain_events(events, now):
         long = e.get("weight", 1) >= 3 and e.get("horizon") in ("weeks", "months")
         if age <= timedelta(days=KEEP_DAYS_LONG if long else KEEP_DAYS):
             by.setdefault(e["stockId"], []).append(e)
-    kept = []
+    kept = []                       # a list for each stock, in the order in which its items would be given up, the last first
     for evs in by.values():
         head, tail = evs[:KEEP_NEWEST], evs[KEEP_NEWEST:]
         tail.sort(key=lambda e: (bool(e.get("important")), e.get("weight", 1) >= 3, bool(e.get("dir")),
@@ -739,8 +741,25 @@ def retain_events(events, now):
             if stories.get(k, 0) < 2:
                 stories[k] = stories.get(k, 0) + 1
                 head.append(e)
-        kept += head
-    return sorted(kept, key=lambda e: e["at"], reverse=True)[:MAX_EVENTS]
+        kept.append(head)
+    most = KEEP_PER_STOCK
+    while sum(min(len(head), most) for head in kept) > MAX_EVENTS:
+        most -= 1
+    return sorted((e for head in kept for e in head[:most]), key=lambda e: e["at"], reverse=True)
+
+
+ROOM_V = 1                 # bring_back was done
+
+
+def bring_back(events, rows, stocks_by_id, now):
+    """Once: the headlines that the ceiling took from the stocks that have few (retain_events), out of the archive, which keeps neither an
+    explanation nor a link. Not an old story, and not what was gathered later about the months before (backfill)."""
+    have, count = {e["id"] for e in events}, {}
+    for e in events:
+        count[e["stockId"]] = count.get(e["stockId"], 0) + 1
+    return [dict(e, summary="", impact=impact_word(e.get("dir", 0)), important=False, url="") for e in rows
+            if e["stockId"] in stocks_by_id and count.get(e["stockId"], 0) < KEEP_NEWEST and e["id"] not in have and not e.get("past")
+            and e.get("via") != "backfill" and timedelta(0) <= now - parse_iso(e.get("foundAt") or e["at"]) and now - parse_iso(e["at"]) <= timedelta(days=KEEP_DAYS_LONG)]
 
 
 def still_shown(stored, kept, told_log, now):
@@ -5916,6 +5935,8 @@ def run(now=None):
         safe(mark_undated, [*{e["id"]: e for e in [*kept_rows(), *events, *new_events]}.values()], now)
     mark_old_news(events + new_events, stocks_by_id, filed_dates, filed_at, results_on)
     in_memory = events
+    if state.get("roomV") != ROOM_V:
+        events = events + (safe(bring_back, events, kept_rows(), stocks_by_id, now) or [])
     events = retain_events(events + new_events, now)
     shown = still_shown(in_memory + shown, events, state.get("toldLog"), now)
     names = {s["id"]: s["name"] for s in watch["stocks"]}
@@ -6816,7 +6837,7 @@ def run(now=None):
                "push": state.get("push") or [], "lastPush": state.get("lastPush"),
                "toldStories": state.get("toldStories"), "paper": paper_state, "paperAvoid": avoid, "tuesday": tue, "fx": fx,
                "bars": seen_bars, "divs": {k: v for k, v in known_divs.items() if k in stocks_by_id},
-               "divLog": {k: v for k, v in div_log.items() if v and k in stocks_by_id}, "judgeV": state.get("judgeV"), "memV": state.get("memV"), "retoldV": RETOLD_V, "clockV": CLOCK_V, "alertV": 2,
+               "divLog": {k: v for k, v in div_log.items() if v and k in stocks_by_id}, "judgeV": state.get("judgeV"), "memV": state.get("memV"), "retoldV": RETOLD_V, "clockV": CLOCK_V, "roomV": ROOM_V, "alertV": 2,
                "waiting": state.get("waiting") or [],
                "quiet": state.get("quiet"), "held": held, "toldLog": told_log, "sharp": sharp_log, "unsent": unsent,
                "future": future, "filedAt": state.get("filedAt"), "halts": state.get("halts") or {}, "preopen": state.get("preopen"), "marks": state.get("marks") or [],
