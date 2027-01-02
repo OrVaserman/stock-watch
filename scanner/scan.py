@@ -27,6 +27,7 @@ import amend
 import checkup
 import dividends
 import hebrew
+import home
 import model as fmodel
 import net
 import nowcast
@@ -303,14 +304,15 @@ MACRO_RULES = [
      "need": ["fed", "federal reserve", "fomc", "bank of israel", "בנק ישראל", "הפד", "הנגיד"],
      "effect": {"banks": 1, "ai": -1, "tech": -1, "chips": -1, "aviation": -1}},
     {"type": "geopolitics", "label": "הסלמה ביטחונית", "weight": 3,
-     "kw": ["escalation", "missile attack", "strikes on", "war with", "הסלמה", "מתקפת טילים", "מלחמה עם"], "is": war.about,
+     "kw": ["escalation", "missile attack", "strikes on", "war with", "הסלמה", "מתקפת טילים", "מלחמה עם"], "is": war.about, "skip": ["trade war", "price war", "מלחמת סחר", "מלחמת הסחר"],
      "effect": {"defense": 1, "aviation": -1}},          # banks: neither way, see war.py
     {"type": "geopolitics", "label": "רגיעה ביטחונית", "weight": 3,
-     "kw": ["ceasefire", "truce", "peace deal", "הפסקת אש", "הסכם שלום", "רגיעה"],
+     "kw": ["ceasefire", "truce", "peace deal", "הפסקת אש", "הסכם שלום", "רגיעה"], "is": lambda title: bool(war.CALM.search(title)),
      "effect": {"banks": 1, "defense": -1, "aviation": 1}},
     {"type": "macro", "label": "מגבלות יצוא שבבים", "weight": 3,
      "kw": ["chip export", "export controls", "export curbs", "מגבלות יצוא"],
      "effect": {"ai": -1, "tech": -1, "chips": -1}},
+    *home.RULES,           # whether Tel Aviv opens, the Bank of Israel in an emergency, the country's rating, the airport
 ]
 QUALITY = {  # how much a source counts
     "reuters": 1.0, "bloomberg": 1.0, "wsj": 1.0, "wall street journal": 1.0, "financial times": 1.0,

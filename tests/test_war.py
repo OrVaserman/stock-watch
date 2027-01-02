@@ -30,6 +30,12 @@ NO = ["Elbit wins $100 million missile contract", "Israel's Rafael unveils new m
       "הפסקת האש עם איראן נכנסה לתוקף", "ההסכם עם איראן נכנס לתוקף", "אלביט זכתה בחוזה לטילים", "מלחמת המחירים של הבנקים", "איראן והסנקציות: מה הלאה"]
 assert [t for t in YES if not war.about(t)] == [] and [t for t in NO if war.about(t)] == []
 assert {scan.match_rule(t, scan.MACRO_RULES)["label"] for t in YES} == {"הסלמה ביטחונית"}
+# its end, in the words papers use; and whose death is news of the war though no strike is named
+for over in ("הפסקת האש נכנסה לתוקף", "טראמפ: המלחמה תסתיים בתוך ימים", "Trump says war will end within days", "Trump pushes to end the Iran war", "סיום המלחמה מתקרב", "הלחימה נפסקה"):
+    assert scan.match_rule(over, scan.MACRO_RULES)["label"] == "רגיעה ביטחונית" and not war.about(over), over
+for other in ("Chip war over AI exports heats up", "Trump moves to end trade war with China", "Streaming war over sports rights", "מלחמת המחירים של הבנקים"):
+    assert scan.match_rule(other, scan.MACRO_RULES) is None, other
+assert war.about("Khamenei killed in strike, Iranian media report") and war.about("חמינאי חוסל") and not war.about("חמינאי נאם בטהרן")
 assert scan.match_rule("Iran and Israel agree to a ceasefire", scan.MACRO_RULES)["label"] == scan.match_rule("הפסקת אש עם איראן", scan.MACRO_RULES)["label"] == "רגיעה ביטחונית"
 assert scan.match_rule("Elbit wins $100 million missile contract", scan.MACRO_RULES) is None and scan.match_rule("Fed cuts rates again", scan.MACRO_RULES)["label"] == "הורדת ריבית"
 print("1 ok: what counts as the war")

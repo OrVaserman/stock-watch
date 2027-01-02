@@ -35,9 +35,12 @@ _HIT = (r"(?<![a-z])(?:(?:strikes?|attacks?|missiles?|rockets?|drones?|war)\s(?:
 _SIDE_HE = r"(?<!\w)[ולבמשהכ]{0,3}(?:איראן|איראני\w*|טהרן|חיזבאללה|חות[׳'’]?ים|חמאס|הורמוז)(?!\w)"
 _ACT_HE = (r"(?<!\w)(?:[ושהבכמל]{0,3}(?:תקיפ\w+|תוקפ\w+|מתקפ\w+|הותקפ\w*|טיל|טילים|טילי|שיגור\w*|מלחמ\w+|הפצצ\w*|פיצוצ\w*|אזעק\w+|מטח\w*)"
            r"|[וש]?(?:תקפו?|תקפה|שיגר\w*|הפציצ\w*|התפוצצ\w*)|[ושה]?תוקף)(?!\w)")       # "נכנס לתוקף" is "came into force", not a strike
+_HEAD = r"(?<![a-z])khamenei(?![a-z]).*?(?<![a-z])(?:killed|dead|assassinated|eliminated)(?![a-z])|חמינאי.*?(?<!\w)(?:חוסל|נהרג|מת)(?!\w)|(?:חיסול|חוסל).*?חמינאי"
 _HOME_HE = r"המרחב האווירי\s(?:\w+\s){0,2}(?:נסגר|ייסגר|סגור|נפתח|ייפתח)|(?:סגירת|פתיחת) המרחב האווירי|פיקוד העורף"
-ABOUT = re.compile("|".join([f"{_SIDE}.*?{_ACT}", f"{_ACT}.*?{_SIDE}", _HIT, f"{_SIDE_HE}.*?{_ACT_HE}", f"{_ACT_HE}.*?{_SIDE_HE}", _HOME_HE]), re.I | re.S)
-CALM = re.compile(r"(?<![a-z])(?:ceasefires?|truce|peace (?:deal|talks|agreement))(?![a-z])|הפסק(?:ת|ות) (?:ה)?אש|הסכם שלום", re.I)      # a rule of its own
+ABOUT = re.compile("|".join([f"{_SIDE}.*?{_ACT}", f"{_ACT}.*?{_SIDE}", _HIT, f"{_SIDE_HE}.*?{_ACT_HE}", f"{_ACT_HE}.*?{_SIDE_HE}", _HEAD, _HOME_HE]), re.I | re.S)
+CALM = re.compile(r"(?<![a-z])(?:ceasefires?|truce|peace (?:deal|talks|agreement)|war (?:will |would |could |may |has )?(?:ends?|ended)|war is over"
+                  r"|end(?:s|ed|ing)? (?:of |to )?(?:the )?(?:(?:iran|israel|u\.?s|lebanon|gaza|ukraine|regional)[\w.-]* )?war)(?![a-z])|הפסק(?:ת|ות) (?:ה)?אש|הסכם שלום|(?<![א-ת])[בלו]?(?:סוף|סיום) ה?(?:מלחמה|לחימה)"
+                  r"|ה(?:מלחמה|לחימה) (?:הסתיימה|תסתיים|מסתיימת|נגמרה|תיגמר|נפסקה|תיפסק)", re.I)      # its end: a rule of its own
 
 
 def about(title):
@@ -56,8 +59,10 @@ def no_side(title, category):
 
 
 def unread(e):
-    """A headline on the war, from a paper, that the reader has not seen yet."""
-    return e.get("stockId") == "macro" and e.get("classifiedBy") != "model" and about(e.get("title"))
+    """A headline on the war or on its end, from a paper, that the reader has not seen yet."""
+    title = e.get("title") or ""
+    return e.get("stockId") == "macro" and e.get("classifiedBy") != "model" and (
+        about(title) or bool(CALM.search(title) and re.search(f"{_SIDE}|{_SIDE_HE}|ישראל|israel", title, re.I)))
 
 
 def spoken_for(e, log, now, at):
