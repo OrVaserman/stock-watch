@@ -1812,6 +1812,7 @@ The headlines come in four lists, each from the newest to the oldest, with the h
 - Build the analysis on the company's own events, with their sums and months: results, orders, the order backlog, payouts, management. When its last two weeks were quiet, say so in a few words and rest on own_earlier. Never write that the company reported nothing lately when own_earlier holds its reports.
 - Use a general item only when you can say how it reaches this company's own sales, costs or financing. A chip-export rule says nothing about a maker of fuzes. With no such link, leave general news out.
 - key_figures: work in the ones that matter for the case (market value, profit multiple, analysts' target, the distance from the year's high, the next results date). last_report in them is the company's last published quarter as Yahoo Finance has it: take growth, margin, cash and debt from there rather than from a headline, and say which quarter. price_stats are net of dividends: a dividend lowers the price on its ex-dividend day and is no loss. dividends lists the latest payouts, in percent of the price.
+- price_stats stand at the end of the day named in as_of. A headline that came after it is not in the price yet: never write that the share rose or fell on it.
 - coming: dated events ahead, from official calendars and the company's prospectus. One that matters to this company belongs in watch, with its date and size, the nearest first.
 - Every point must be one that would be wrong or odd for another company in the sector. "Benefits from high demand", "exposed to volatility" or "future contracts will tell" say nothing.
 - Use these spellings: {glossary}. Any other foreign company, product or agency keeps its name in Latin letters (SpaceX, Samsung, Google, SEC), never spelled out in Hebrew ones. How a thing came about is part of the fact: a law that passed without the president's signature was not signed.
@@ -1819,6 +1820,10 @@ The headlines come in four lists, each from the newest to the oldest, with the h
 Reason like an analyst: what the company did recently, what that shows about its direction, what the price already reflects, and what could break the story. Weigh second-order effects (how a deal is financed, when contract revenue arrives, what a rate change does to margins and to credit losses).
 First settle the state of things: for each matter that changed along the way (the head of the company, a deal, a dispute, a law, a probe), one line with how it stands by its newest headline and that headline's date. The rest must agree with these lines.
 Return only JSON: {"now":[<up to 6 such lines>],"score":<-100..100, overall lean>,"summary":<3-5 sentences>,"bull":[<2-4 specific points>],"bear":[<2-4 specific points>],"watch":[<2-4 concrete things that would change the view>]}""".replace("{glossary}", GLOSSARY)
+
+
+THESIS_WAR = """- war: fighting with Iran broke out after this share's last close. The share has not traded since, and neither price_stats nor short_term_forecast holds it. Say so in one sentence of the summary, together with where it reaches this company's own business (flights and bookings, orders and deliveries, staff called up, credit losses): as a fact when a headline tells it, otherwise as an open question, and never as a forecast of the price. earlier_rounds, when given, are this share's own changes, to the first close after two earlier rounds broke out and to about a week after it. If you use them, give both rounds and say that two cases prove nothing. The war by itself is no reason for a high or a low score.
+"""
 
 
 READ_IDS = set()     # headlines the model read in this run (kept or judged irrelevant)
@@ -2837,6 +2842,7 @@ def thesis_news(st, events, archive, stocks_by_id, now):
     own = [e for e in [*events, *(e for e in archive if e["id"] not in have)]
            if e["stockId"] == sid and e.get("subject") != 0 and heft(e) >= 2 and not e.get("past")]
     lean = lambda e: macro_lean(e, sector)
+    broad = [e for e in events if e["stockId"] == "macro" and lean(e) and not e.get("past") and e.get("weight", 1) >= 3 and age(e) < THESIS_NEW_DAYS]
     turned = [e for e in own if age(e) < THESIS_OLD_DAYS and e.get("subject") != 1 and e.get("kind") not in ("opinion", "move", "recap")
               and TURN_RE.search(e["title"])]
     new = lambda e: age(e) < THESIS_NEW_DAYS
@@ -2846,8 +2852,9 @@ def thesis_news(st, events, archive, stocks_by_id, now):
             "own_recent": [row(e) for e in once([e for e in own if new(e)], THESIS_ROWS, THESIS_KIND)],
             "own_earlier": [row(e) for e in once([e for e in own if not new(e) and age(e) < THESIS_OLD_DAYS and e.get("kind") != "move"],
                                                  THESIS_ROWS, THESIS_KIND)],
-            "general": [row(e, lean(e)) for e in once([e for e in events if e["stockId"] == "macro" and lean(e) and not e.get("past")
-                                                       and e.get("weight", 1) >= 3 and new(e)], 4)]}
+            # a war fills the general news by itself: two of its headlines, and room for a law or an interest rate beside them
+            "general": [row(e, lean(e)) for e in sorted(once([e for e in broad if war.about(e["title"])], 2)
+                                                        + once([e for e in broad if not war.about(e["title"])], 3), key=lambda e: e["at"], reverse=True)]}
 
 
 def thesis_figures(f, price, currency):
@@ -2872,9 +2879,9 @@ def thesis_figures(f, price, currency):
     return {k: v for k, v in out.items() if v not in (None, "")}
 
 
-def daily_thesis(watch_stocks, stocks_out, events, forecasts, analysis, now, closes_by_id=None, archive=None, fund=None):
+def daily_thesis(watch_stocks, stocks_out, events, forecasts, analysis, now, closes_by_id=None, archive=None, fund=None, began=None):
     """Once a day, ask the model for a full written analysis of each company. Returns True if anything changed.
-    closes_by_id: each stock's daily closes without its dividends; archive: a function that loads the kept headlines."""
+    closes_by_id: each stock's daily closes without its dividends; archive: a function that loads the kept headlines; began: war_record."""
     if not llm_ready() or now.astimezone(IL).hour < 7:
         return False
     today = now.astimezone(IL).date().isoformat()
@@ -2898,7 +2905,7 @@ def daily_thesis(watch_stocks, stocks_out, events, forecasts, analysis, now, clo
         hist = [round(c, 2) for c in hist]
         stats = {}
         if len(hist) >= 2:
-            stats = {"price": hist[-1], "currency": o.get("currency"), "change_1d_pct": o.get("changePct"),
+            stats = {"as_of": o.get("barDate"), "price": hist[-1], "currency": o.get("currency"), "change_1d_pct": o.get("changePct"),
                      "change_5d_pct": round((hist[-1] / hist[-6] - 1) * 100, 1) if len(hist) >= 6 else None,
                      "change_1m_pct": round((hist[-1] / hist[-22] - 1) * 100, 1) if len(hist) >= 22 else None,
                      "change_3m_pct": round((hist[-1] / hist[0] - 1) * 100, 1),
@@ -2913,7 +2920,11 @@ def daily_thesis(watch_stocks, stocks_out, events, forecasts, analysis, now, clo
                  "short_term_forecast": o.get("forecast"),
                  "forecast_track_record": {"checked": len(done), "correct": sum(f["outcome"] == "correct" for f in done)},
                  **thesis_news(st, events, kept, by_id, now)}
-        got = ask_model(THESIS_MODELS, THESIS_SYSTEM, json.dumps(facts, ensure_ascii=False), max_tokens=2800)
+        fight = safe(war_facts, began, st, o, now)
+        if fight:
+            facts["war"] = fight
+        got = ask_model(THESIS_MODELS, THESIS_SYSTEM.replace("- score: ", THESIS_WAR + "- score: ", 1) if fight else THESIS_SYSTEM,
+                        json.dumps(facts, ensure_ascii=False), max_tokens=2800)
         if not got or not got.get("summary"):
             continue
         try:
@@ -3985,6 +3996,17 @@ def war_behind(rec, st, now):
     El Al would have fallen 5 percent and the alert said that no reason was found. Every stock of Tel Aviv, and the defence stocks of New York."""
     near = (st.get("ticker") or "").endswith(".TA") or st.get("category") == "defense"
     return rec["title"] if rec and near and now < parse_iso(rec["until"]) else ""
+
+
+def war_facts(rec, st, out, now):
+    """What a stock's analysis is told of a war that began after its last close, or None. Without it the analysis of Jan 2 2027 would have had the
+    day's headlines with "-1" beside them for a bank, and nothing to say that the price was from before, or that the bank rose both times."""
+    title, suffix = war_behind(rec, st, now), ".TA" if (st.get("ticker") or "").endswith(".TA") else ""
+    if not title or not out.get("barDate") or _close_time(datetime.fromisoformat(out["barDate"]).replace(tzinfo=MARKET_CLOSE[suffix][0]), suffix) > parse_iso(rec["at"]):
+        return None
+    got = next((rows for name, rows in rec["rows"] if name == st["name"]), None)
+    return dict({"headline": title, "reported": parse_iso(rec["at"]).astimezone(IL).strftime("%Y-%m-%d %H:%M")}, **({"earlier_rounds": [
+        {"broke_out": month, "first_close_pct": a, "about_a_week_later_pct": b} for month, (a, b) in zip(rec["months"], got)]} if got else {}))
 
 
 def war_block(began, now):
@@ -6350,7 +6372,7 @@ def run(now=None):
 
     # full written analysis per company, refreshed once a day (or supplied by Claude in analysis.json)
     fresh_thesis = daily_thesis(watch["stocks"], stocks_out, events, forecasts, analysis, now, hist_by_id,
-                                lambda: (research.load(research.ARCHIVE, {}) or {}).get("events"), fund)
+                                lambda: (research.load(research.ARCHIVE, {}) or {}).get("events"), fund, state.get("war"))
     if retell and state.get("backfill"):
         state["backfill"]["retold"] = state["backfill"].get("retold", []) + [sid for sid in retell if (analysis.get(sid) or {}).get("v") == THESIS_V]
     may_ring = {e["id"] for e in new_events if e.get("important") and not (stocks_by_id.get(e["stockId"]) or {}).get("muted")}

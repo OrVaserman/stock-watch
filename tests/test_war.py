@@ -167,4 +167,29 @@ assert "💡 הרקע: ארה״ב תקפה באיראן. סיבה שנוגעת �
 assert "הרקע" in block("Kratos", "KTOS", "defense", il(4, 12)) and "❓" in block("AMD", "AMD", "chips", il(4, 12)) and "❓" in block("אל על", "ELAL.TA", "aviation", il(4, 18))
 assert "סיבה אפשרית: דוחות" in block("אל על", "ELAL.TA", "aviation", il(4, 10, 20), why="דוחות") and scan.war_behind(None, {"ticker": "ELAL.TA"}, il(4, 10)) == ""
 print("6 ok: what happened the two times before")
+
+# 7. The morning's analysis knows that the war began after the last close, and what the share did the two times before
+st = {"id": "poli", "name": "בנק הפועלים", "nameEn": "Bank Hapoalim", "ticker": "POLI.TA", "category": "banks", "status": "traded", "match": ["הפועלים"]}
+last = {"id": "poli", "barDate": "2027-01-01", "history": [{"p": 78.0}, {"p": 79.1}], "changePct": 1.4, "currency": "ILS", "price": 79.1}
+got = scan.war_facts(kept, st, last, il(2, 7))
+assert got == {"headline": "ארה״ב תקפה באיראן", "reported": "2027-01-02 03:00", "earlier_rounds": [
+    {"broke_out": "יוני 2025", "first_close_pct": 4.0, "about_a_week_later_pct": -10.0}, {"broke_out": "פברואר 2026", "first_close_pct": -5.0, "about_a_week_later_pct": 5.0}]}, got
+ny = {"name": "Kratos", "ticker": "KTOS", "category": "defense"}
+assert set(scan.war_facts(kept, ny, {"barDate": "2026-12-31"}, il(3, 7))) == {"headline", "reported"}, "no prices from then are kept for it"
+for nobody in ((ny | {"category": "chips"}, {"barDate": "2026-12-31"}, il(2, 7)), (ny | {"ticker": None}, {}, il(2, 7)), (st, last, il(4, 18)), (st, dict(last, barDate="2027-01-04"), il(4, 12))):
+    assert scan.war_facts(kept, *nobody) is None, nobody
+assert scan.war_facts(None, st, last, il(2, 7)) is None
+asked = []
+scan.llm_ready = lambda: True
+scan.ask_model = lambda models, system, user, **k: asked.append((system, scan.json.loads(user))) or {"score": 0, "summary": "ניתוח."}
+fight = [dict(told, id=f"w{k}", title=t, weight=5, at=scan.iso(il(2, 1, k))) for k, t in enumerate(
+    ("U.S. launches airstrikes against Iran", "Missiles fired from Tehran hit a base", "Israel strikes Hezbollah in Lebanon", "Explosions heard across Iran"))]
+other_ = [dict(told, id="m1", title="Fed officials backed a rate hike", weight=4, rule="macro", label="ריבית", effects={"banks": 1}, at=scan.iso(il(1, 1)))]
+fight = [dict(e, rule="geopolitics", effects={"banks": -1}) for e in fight]
+assert scan.daily_thesis([st], [last], fight + other_, [], {}, il(2, 7), None, lambda: [], {}, kept)
+system, facts = asked[-1]
+assert facts["war"] == got and facts["price_stats"]["as_of"] == "2027-01-01" and system.count(scan.THESIS_WAR) == 1 and system.index(scan.THESIS_WAR) < system.index("- score: "), "the rule comes with it"
+assert [r["headline"] for r in facts["general"]] == [fight[3]["title"], fight[2]["title"], other_[0]["title"]], facts["general"]
+assert scan.daily_thesis([st], [last], fight + other_, [], {}, il(2, 7), None, lambda: [], {}) and "war" not in asked[-1][1] and asked[-1][0] == scan.THESIS_SYSTEM, "without one, nothing is said"
+print("7 ok: the analysis knows of it")
 print("ALL OK")
