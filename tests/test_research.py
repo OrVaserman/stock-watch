@@ -133,6 +133,11 @@ def main():
     assert research.BARS.exists() and research.ARCHIVE.exists()
     assert info["tickers"] == research.BARS_PER_SCAN and info["events"] == 1 and info["secCompanies"] == 1 and info["stockDays"] == 60 * research.BARS_PER_SCAN
     assert "_ids" not in research.load(research.ARCHIVE, {})
+    # what is kept from before a clock was put right is mended once for each version, and saved though nothing else is new
+    times = []
+    for version in (1, 1, 2):
+        research.step(STOCKS, [], {}, datetime(2026, 12, 12, 19, 15, tzinfo=timezone.utc), lambda t: bars(), None, mend=(version, lambda rows: times.append(len(rows)) or rows[0].update(at="2026-12-12T00:00:00Z")))
+    assert times == [1, 1] and research.load(research.ARCHIVE, {})["clockV"] == 2 and research.load(research.ARCHIVE, {})["events"][0]["at"] == "2026-12-12T00:00:00Z", times
     memory_checks()
     hours_checks(uni)
     print("research: all checks passed")

@@ -523,7 +523,6 @@ def event_memory(events, book, ticker_of, seed=5):
     by, ex = {}, {}
     test = []
     sessions = sorted({r["s"] for r in rows})
-    done = 0
     for s in sessions:
         today = [r for r in rows if r["s"] == s]
         mem = {"byKey": by}
@@ -571,8 +570,9 @@ def event_memory(events, book, ticker_of, seed=5):
     return out
 
 
-def step(stocks, events, ciks, now, fetch_bars=fetch_daily, fetch_recent=None, il_date=None, fetch_hourly=None, old=None):
-    """One scan's share of the collecting. Returns a short status for the site and the log. old: see mark_old."""
+def step(stocks, events, ciks, now, fetch_bars=fetch_daily, fetch_recent=None, il_date=None, fetch_hourly=None, old=None, mend=None):
+    """One scan's share of the collecting. Returns a short status for the site and the log. old: see mark_old. mend: (version, what
+    puts right the times of headlines kept under an outlet's wrong clock), once for each version."""
     today = il_date or now.date().isoformat()
     bars = load(BARS, {"v": 1, "t": {}})
     archive = load(ARCHIVE, {"v": 1, "events": []})
@@ -586,12 +586,16 @@ def step(stocks, events, ciks, now, fetch_bars=fetch_daily, fetch_recent=None, i
         session = load(session_path(), {})
         if refresh_session(session, tickers, today, fetch_hourly):
             save(session_path(), session)
+    mended = bool(mend) and archive.get("clockV") != mend[0]
+    if mended:
+        mend[1](archive["events"])
+        archive["clockV"] = mend[0]
     n_ev = archive_events(archive, [e for e in events if e.get("classifiedBy")]) + (mark_old(archive, old) if old else 0)
     n_sec = refresh_sec(archive, ciks or {}, today, fetch_recent) if fetch_recent else 0
     archive.pop("_ids", None)
     if n_bars or not BARS.exists():
         save(BARS, bars)
-    if n_ev or n_sec or not ARCHIVE.exists():
+    if n_ev or n_sec or mended or not ARCHIVE.exists():
         save(ARCHIVE, archive)
     tick = {s["id"]: s["ticker"] for s in stocks if s.get("ticker")}
     news = news_study(archive["events"], bars["t"], tick)

@@ -2085,15 +2085,17 @@ def told_long_ago(e, dates, filed, results_on=None, names=()):
     return ""
 
 
-CLOCK_V = 1               # of sources.BING_CLOCK and FINNHUB_CLOCKS: one higher and the headlines kept are gone over once
+CLOCK_V = 1               # of sources.BING_CLOCK and FINNHUB_CLOCKS: one higher and the headlines kept are gone over once ...
+CLOCK_FROM = "2027-01-02T02:17:00Z"      # ... those found before the clocks were put right at the door
 
 
 def mend_times(events, state):
-    """Once: the times of the headlines kept from before these clocks were known to be off, and the record of how late headlines are found."""
+    """Once: the times of the headlines kept from before these clocks were known to be off, on the site and in the archive that the learning
+    reads (there it decides which session a headline is measured by), and the record of how late headlines are found."""
     n = 0
     for e in events:
         clock = sources.BING_CLOCK if e.get("via") == "bing" else sources.FINNHUB_CLOCKS.get(e.get("source")) if e.get("via") == "finnhub" else None
-        if clock and e.get("foundAt"):
+        if clock and "" < (e.get("foundAt") or "") < CLOCK_FROM:
             right = parse_iso(e["at"]).replace(tzinfo=clock).astimezone(timezone.utc)
             if right <= parse_iso(e["foundAt"]) + timedelta(minutes=20):
                 e["at"], n = iso(right), n + 1
@@ -6326,7 +6328,8 @@ def run(now=None):
                     research.fetch_hours, lambda e: told_long_ago(e, filed_dates.get((stocks_by_id.get(e["stockId"]) or {}).get("ticker")) or {},
                                                                   [parse_iso(x) for x in [*(filed_at.get(e["stockId"]) or []),
                                                                    *((filed_dates.get((stocks_by_id.get(e["stockId"]) or {}).get("ticker")) or {}).get("filed") or [])]],
-                                                                  results_on.get(e["stockId"]), own_words(stocks_by_id.get(e["stockId"]))))
+                                                                  results_on.get(e["stockId"]), own_words(stocks_by_id.get(e["stockId"]))),
+                    (CLOCK_V, lambda rows: mend_times(rows, {})))
     if res_info:
         mem = res_info.pop("memory", None)
         if mem and not mem.get("error"):

@@ -184,8 +184,9 @@ scan.requests.get = real_get
 kept = [{"via": "bing", "at": "2026-12-28T20:15:00Z", "foundAt": "2026-12-29T04:30:00Z"}, {"via": "bing", "at": "2026-12-28T03:00:00Z", "foundAt": "2026-12-28T04:30:00Z"},
         {"via": "finnhub", "source": "SeekingAlpha", "at": "2026-12-21T14:02:00Z", "foundAt": "2026-12-21T19:20:00Z"}, {"via": "google", "at": "2026-12-21T04:00:00Z", "foundAt": "2026-12-21T19:20:00Z"}]
 book_c = {"lags": [{"via": "bing", "h": 8.4}, {"via": "google", "h": 9.0}]}
+kept.append({"via": "bing", "at": "2027-01-02T18:00:00Z", "foundAt": "2027-01-03T04:30:00Z"})              # found since: its clock was right at the door
 scan.mend_times(kept, book_c)
-assert [e["at"] for e in kept] == ["2026-12-29T04:15:00Z", "2026-12-28T03:00:00Z", "2026-12-21T19:02:00Z", "2026-12-21T04:00:00Z"] and [x["h"] for x in book_c["lags"]] == [0.4, 9.0]
+assert [e["at"] for e in kept] == ["2026-12-29T04:15:00Z", "2026-12-28T03:00:00Z", "2026-12-21T19:02:00Z", "2026-12-21T04:00:00Z", "2027-01-02T18:00:00Z"] and [x["h"] for x in book_c["lags"]] == [0.4, 9.0]
 
 # a feed that refuses an hour in a row is asked again only after six hours, and its last answer stands until then
 book_, asked = None, []
