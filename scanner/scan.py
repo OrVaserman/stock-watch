@@ -1633,6 +1633,8 @@ OUTAGE = {"on": False}
 # start again from the top of the list: on Dec 22 at 01:46 one scan collected four such answers from the same
 # first model before each call moved on to the next.
 BUSY = set()
+SILENT = {}             # a model that let a whole minute and more pass without an answer, and when: asked last for SILENT_MIN minutes, over the scans. On the
+SILENT_MIN = 30         # morning of Jan 2 2027 the two best took 90 seconds each in every scan, and one analysis came out of a scan instead of three
 # The "strong" models think before they answer and the thinking is counted in the answer's length limit: a
 # search-terms answer limited to 500 was cut after fifty characters four times in one night. They get this
 # much room on top of what the caller asked for.
@@ -1662,6 +1664,10 @@ def quota_named(text):
 
 def count_use(model, what):
     USE.setdefault(model, [0, 0, 0, 0])[what] += 1
+
+
+def still_silent(silent, now):
+    return {m: at for m, at in (silent or {}).items() if timedelta(0) <= now - parse_iso(at) < timedelta(minutes=SILENT_MIN)}
 
 
 def waited(fn):
@@ -1777,6 +1783,7 @@ def ask_model(kind, system, user, max_tokens=3000, models=6):
                 LLM["ok"], LLM["model"] = datetime.now(timezone.utc).isoformat(timespec="seconds"), model
                 LLM.pop("error", None)
                 BUSY.discard(model)
+                SILENT.pop(model, None)
                 return got
             except Exception as exc:
                 body = f" | body={r.text[:200]!r}" if r is not None else ""
@@ -1784,6 +1791,8 @@ def ask_model(kind, system, user, max_tokens=3000, models=6):
                 if isinstance(exc, requests.RequestException):
                     BUSY.add(model)
                     count_use(model, 1)
+                if isinstance(exc, requests.Timeout):
+                    SILENT[model] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
                 if isinstance(exc, json.JSONDecodeError):      # show the place the answer broke, not the envelope
                     try:
                         why = r.json()["choices"][0].get("finish_reason")
@@ -5691,6 +5700,9 @@ def run(now=None):
     LIMITS.update(state.get("modelLimits") or {})
     OUTAGE["on"] = False
     BUSY.clear()
+    SILENT.clear()
+    SILENT.update(still_silent(state.get("silent"), now))
+    BUSY.update(SILENT)
     LLM.clear()
     if (state.get("llm") or {}).get("day") == today_il:
         if state["llm"].get("v") == 2:        # model lists chosen by an older version are chosen again
@@ -6843,7 +6855,7 @@ def run(now=None):
     private = {"unexplained": unexplained[-60:], "learnedQueries": learned, "alerted": alerted,
                "lastDigest": state.get("lastDigest"), "seen": seen, "tgOffset": state.get("tgOffset", 0),
                "tgChat": TG["chat"],
-               "modelUse": {k: v for k, v in sorted(dict(use_days, **{today_il: USE}).items())[-14:]}, "modelLimits": dict(LIMITS), "heOk": state.get("heOk") or [], "heSeen": state.get("heSeen") or [], "mended": ((state.get("mended") or []) + MENDED)[-60:], "judged": judged, "lookLater": look_later, "slips": state.get("slips") or [],
+               "silent": dict(SILENT), "modelUse": {k: v for k, v in sorted(dict(use_days, **{today_il: USE}).items())[-14:]}, "modelLimits": dict(LIMITS), "heOk": state.get("heOk") or [], "heSeen": state.get("heSeen") or [], "mended": ((state.get("mended") or []) + MENDED)[-60:], "judged": judged, "lookLater": look_later, "slips": state.get("slips") or [],
                "modelCalls": {today_il: BUDGET["used"]}, "calls": dict(CALLS, day=today_il), "llm": dict(LLM, day=today_il),
                "reactions": REACT, "scanN": scan_n, "bench": bench, "fund": fund,
                "newsPauseUntil": state.get("newsPauseUntil"), "sources": sources_state, "cik": state.get("cik"),

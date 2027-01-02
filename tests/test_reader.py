@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import time
+from datetime import timedelta
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scanner"))
 os.environ["GEMINI_API_KEY"] = "test-key"
@@ -158,6 +159,21 @@ def post_dead(url, **kw):
     raise scan.requests.exceptions.ConnectTimeout("HTTPSConnectionPool(host='generativelanguage.googleapis.com')")
 scan.requests.post = post_dead
 assert scan.ask_model("fast", "s", "u") is None and scan.OUTAGE["on"]
+# ... and is remembered over the scans: for half an hour the silent ones are asked last, and one that answers is no longer silent
+assert sorted(scan.SILENT) == ["lite-1", "lite-2", "lite-3"], "an overloaded one answers at once, and is asked again in the next scan"
+when = scan.parse_iso(scan.SILENT["lite-1"])
+assert scan.still_silent(scan.SILENT, when + timedelta(minutes=29)) == scan.SILENT and scan.still_silent(scan.SILENT, when + timedelta(minutes=31)) == {} == scan.still_silent(None, when)
+scan.OUTAGE["on"] = False
+scan.BUSY.clear()
+scan.SILENT.clear()
+scan.SILENT["lite-1"] = "2027-01-02T05:17:42Z"
+scan.BUSY.update(scan.SILENT)
+sent.clear()
+scan.requests.post = post_ok
+assert scan.ask_model("fast", "s", "u") and [p["model"] for p in sent] == ["lite-2"] and "lite-1" in scan.SILENT, sent
+scan.LLM.update(fast=["lite-1"])
+assert scan.ask_model("fast", "s", "u") and [p["model"] for p in sent] == ["lite-2", "lite-1"] and not scan.SILENT, sent
+scan.LLM.update(fast=["lite-1", "lite-2", "lite-3"])
 # the day's ceiling: nobody is asked past it
 scan.OUTAGE["on"] = False
 scan.requests.post = post_ok
