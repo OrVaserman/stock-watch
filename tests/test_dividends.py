@@ -388,6 +388,11 @@ e = read_as({"he": "הואנג: שנאים של אנבידיה מגיעים לס
 assert e["titleHe"] == "הואנג: שבבים של אנבידיה מגיעים לסין בהברחה" and e["summary"] == "דליפת השבבים לסין.", e
 assert "שנאים" in scan.right_word("מחסור בשנאים", "GE Vernova transformers sold out as chip plants grow") and scan.right_word("אנדוריל זכתה בחוזק תמיכה", "Anduril awarded task") == "אנדוריל זכתה בחוזה תמיכה"
 assert scan.right_word("פלנטיר תומכת בחוזק במדד", "Palantir holds up the index") == "פלנטיר תומכת בחוזק במדד" and scan.right_word(None, "") is None
+said = "העדפה של הנהלת אנבידיה בנושא זליגת שבבים לסין מעידה על אתגרים באכיפה"
+assert scan.right_word(said, "Huang tells Senate panel in testimony") == said.replace("העדפה", "עדות") and scan.right_word(said, "Huang favours local buyers") == said
+alert = "ג'נסן הואנג העיד בפני סנאט ארה״ב\n💡 " + said
+assert scan.right_word(alert, alert) == alert.replace("העדפה", "עדות"), "one that waits for the morning is known by its own text"
+assert scan.right_word("מחיר היעד של מני עת AMD עשוי להגיע", "") == "מחיר היעד של מניית AMD עשוי להגיע" and scan.right_word("מני כהן מונה עת פרש", "") == "מני כהן מונה עת פרש"
 # a letter left standing alone: a stutter, a prefix parted from its word, a word cut short; a letter that counts something stays, and so does a doubt
 for was, now_ in (("וחתמה על ע עסקה בשווי 44.6 מיליארד דולר", "וחתמה על עסקה בשווי 44.6 מיליארד דולר"), ("בזמן ש לקוחות אנבידיה בוחנים חלופות", "בזמן שלקוחות אנבידיה בוחנים חלופות"),
                   ("לאחר שהסמנכ״ל ט כי השוק יגיע ל-3 טריליון", "לאחר שהסמנכ״ל טען כי השוק יגיע ל-3 טריליון"), ("הביקוש חסר ה תקדים", "הביקוש חסר התקדים")):

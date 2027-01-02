@@ -70,6 +70,7 @@ told = asked[0][1]
 assert [r["date"] for r in told["turns"]] == ["2026-12-22 11:00", "2026-11-24 11:00"[:10]], "the hour in Israel for what is new, the day for the rest"
 assert "settles its matter until a later headline reports a new step" in asked[0][0]
 assert all("{glossary}" not in x and "Jensen Huang = ג'נסן הואנג" in x for x in (scan.THESIS_SYSTEM, scan.CLASSIFY_SYSTEM)), "names are written one way everywhere"
+assert "{terms}" not in scan.CLASSIFY_SYSTEM and "Michael Burry = מייקל ברי" in scan.CLASSIFY_SYSTEM
 assert not scan.daily_thesis(two, [], loud, [], a, now, None, lambda: [], {}) and len(asked) == 1, "once a day"
 assert scan.daily_thesis(two, [], loud, [], a, now + timedelta(days=1), None, lambda: [], {}) and len(asked) == 3, "and each the next day"
 scan.ask_model = lambda *x, **k: {"now": "הכול בסדר", "score": 1, "summary": "ניתוח."}

@@ -647,11 +647,16 @@ def whole_words(text):
 
 def right_word(text, about):
     """Words that came out wrong more than once, put right where the English (about) leaves no doubt: chips as שנאים, which are
-    electrical transformers (three headlines from Dec 11 to Jan 1), a contract won as בחוזק, "with strength", and letters left alone."""
+    electrical transformers (three headlines from Dec 11 to Jan 1), a contract won as בחוזק, "with strength", and letters left alone. And two
+    that came once, to be read by the owner: testimony as העדפה, "preference", and מניית cut in two."""
     text = whole_words(text) if text and hebrew.LONE.search(text) else text
     if text and "שנאי" in text and "transformer" not in about.lower() and re.search(r"chip|gpu|semiconductor|nvidia|שבב", about, re.I):
         text = CHIPS.sub(lambda m: m[1] + ("שבבים" if m[2] else "שבב"), text)
         text = re.sub(r"(?<![א-ת])([ובלמשכ]{0,2}ה?שבבים) וה?שבבים(?![א-ת])", r"\1", text)
+    if text and "העדפה של" in text and re.search(r"testif|testimony|(?<![א-ת])[והש]?העיד", about, re.I):
+        text = re.sub(r"(?<![א-ת])העדפה של(?![א-ת])", "עדות של", text)
+    if text and "מני " in text:
+        text = re.sub(r"(?<![א-ת])([ובלמשכה]{0,2})מני (?:עת|ית)(?![א-ת])", r"\1מניית", text)
     return re.sub(r"(?<![א-ת])(זכ(?:תה|ה|ו)) בחוזק(?= [א-ת])", r"\1 בחוזה", text) if text else text
 
 
@@ -1786,6 +1791,7 @@ Hebrew style for "he", "why" and "effect":
   word order, active verbs, no word-for-word translation, no added facts. Drop the outlet's name and clickbait
   ("Here's why", "Prediction:", "(Hint: ...)") and say what is actually claimed.
 - Use these spellings: {glossary}. Product and model names stay in English (Claude, Mythos, Gemini, F-35, RATTLER).
+- And these words: {terms}.
   Tickers stay as they are (AMD, KTOS). Translate CEO as מנכ"ל, Fed as הפד, AI model as מודל (never דגם),
   data center as מרכז נתונים, guidance as תחזית, analyst price target as מחיר יעד, chip as שבב (never שנאי, a transformer),
   awarded a contract as זכתה בחוזה, lock-up expiry as תום תקופת החסימה של המניות, AI inference as הסקה, a boom as פריחה, a worker who was
@@ -1801,7 +1807,13 @@ GLOSSARY = ", ".join(
                                   "Rafael": "רפאל", "El Al": "אל על", "Bank Hapoalim": "בנק הפועלים",
                                   "Anduril": "אנדוריל", "Dario Amodei": "דריו אמודיי", "Jensen Huang": "ג'נסן הואנג",
                                   "AeroVironment": "AeroVironment", "Nscale": "Nscale", "OpenAI": "OpenAI"}.items())
-CLASSIFY_SYSTEM = CLASSIFY_SYSTEM.replace("{glossary}", GLOSSARY)
+# What the reader wrote in several ways, or wrongly: on Dec 20 2026 to Jan 2 2027 Burry was בורי, ברי and בארי, demand for counter-drone systems
+# was "for drones against hostile tools", inference was "the removal of loads", a bull case "the thesis of the ox" and a boom "mud" (בוץ)
+TERMS = ", ".join(f"{en} = {he}" for en, he in {
+    "Michael Burry": "מייקל ברי", "Cathie Wood": "קתי ווד", "Palmer Luckey": "פאלמר לאקי", "Elon Musk": "אילון מאסק", "Sam Altman": "סם אלטמן",
+    "counter-drone": "נגד רחפנים", "AI inference": "הרצת מודלי בינה מלאכותית", "bull case": "תרחיש אופטימי", "bear case": "תרחיש פסימי",
+    "boom": "פריחה", "lock-up expiry": "סיום תקופת החסימה של המניות", "testimony": "עדות"}.items())
+CLASSIFY_SYSTEM = CLASSIFY_SYSTEM.replace("{glossary}", GLOSSARY).replace("{terms}", TERMS)
 
 THESIS_SYSTEM = """You write a reasoned investment thesis for one company, for a private investor's personal tracker. Write in Hebrew. This is analysis, not advice: never tell the reader to buy or sell.
 Use the facts supplied (status, key figures, price statistics, classified headlines, sentiment, forecast track record) together with your general knowledge of the company's business. The supplied facts are newer than your knowledge and override it. Do not invent numbers or events; if the material is thin, say so.
