@@ -5935,8 +5935,8 @@ def run(now=None):
         safe(mark_undated, [*{e["id"]: e for e in [*kept_rows(), *events, *new_events]}.values()], now)
     mark_old_news(events + new_events, stocks_by_id, filed_dates, filed_at, results_on)
     in_memory = events
-    if state.get("roomV") != ROOM_V:
-        events = events + (safe(bring_back, events, kept_rows(), stocks_by_id, now) or [])
+    if state.get("roomV") != ROOM_V and state.get("clockV"):       # a list that the old ceiling has cut, not one that only begins
+        events = events + (safe(bring_back, events + new_events, kept_rows(), stocks_by_id, now) or [])
     events = retain_events(events + new_events, now)
     shown = still_shown(in_memory + shown, events, state.get("toldLog"), now)
     names = {s["id"]: s["name"] for s in watch["stocks"]}
