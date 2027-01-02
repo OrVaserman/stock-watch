@@ -47,6 +47,9 @@ assert ids(look(state={"slowScans": slow})) == ["slow"] and look(state={"slowSca
 g = checkup.gap([], iso(hours=3), iso(hours=2))
 assert g == [{"from": iso(hours=3), "to": iso(hours=2)}] and checkup.gap(g, iso(minutes=15), iso()) == g and checkup.gap(None, None, iso()) == []
 assert ids(look(state={"gaps": g})) == ["gap-2027-01-05"] and "בין 07:05 ל-08:05" in look(state={"gaps": g})[0][1], look(state={"gaps": g})
+two = look(state={"gaps": g + [{"from": iso(hours=6), "to": iso(hours=5)}]})[0][1]
+assert two.endswith("ועוד הפסקה אחת כזאת.") and look(state={"gaps": g * 3})[0][1].endswith("ועוד 2 הפסקות כאלה."), two
+assert ids(look(state={"study": {"trainedOn": "2027-01-02"}})) == ["study"] and "מ-2.1" in look(state={"study": {"trainedOn": "2027-01-02"}})[0][1] and look(state={"study": {"trainedOn": "2027-01-03"}}) == []
 assert ids(look(state={"unsent": [{"at": iso(hours=2)}]})) == ["unsent"] and look(state={"unsent": [{"at": iso(minutes=10)}]}) == []
 graded = lambda inside, n=100: [{"id": str(i), "stockId": "a", "at": iso(days=2), "outcome": "correct", "horizonDays": 1, "in": i < inside} for i in range(n)]
 assert look(forecasts=calls + graded(80)) == [] and "צר מדי" in look(forecasts=calls + graded(60))[0][1] and "רחב מדי" in look(forecasts=calls + graded(95))[0][1] and look(forecasts=calls + graded(30, 50)) == []
@@ -56,7 +59,7 @@ assert checkup.feeds({"ynet": 2, "twz": 5}, {"ynet": {"s": "error"}, "twz": {"s"
 found = look(forecasts=[], events=news[:-1])
 new, book = checkup.step({}, found, "2027-01-05")
 text = checkup.message(new, scan.esc)
-assert text.count("•") == 1 and "לא נרשמה הבוקר תחזית ל-6 מניות: A, B, C, X, Y, Z." in text and "דבר אחד לא תקין" in text and "Private" not in text, text
+assert text.count("•") == 1 and "לא נרשמה הבוקר תחזית ל-6 מניות: A, B, C, X, Y ועוד 1." in text and "דבר אחד לא תקין" in text and "Private" not in text, text
 assert any("Private" in line for line in book["items"]) and len(book["items"]) == 2, book
 assert checkup.step(book, found, "2027-01-06")[0] == [] and len(checkup.step(book, found, "2027-01-12")[0]) == 6
 _, gone = checkup.step(book, [], "2027-01-06")

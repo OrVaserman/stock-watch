@@ -18,6 +18,8 @@ OVERDUE_DAYS = 6           # a call for the next session is judged within a week
 SLOW_SCANS = 4             # slow scans in a day
 GAP_MINUTES = 45           # between two scans: they come every 15 at the longest
 JUMP = 30.0                # percent in a session
+STUDY_DAYS = 3             # the nightly study of the past is made every night
+NAMED = 5                  # names in one line
 REACH_N, REACH_OK = 100, (70, 90)
 
 PAGE_ONLY = ("silent",)    # listed on the page, and not worth a message: a small company may have had no news
@@ -81,7 +83,10 @@ def look(now, il, stocks, forecasts, state, events, feed_names=None):
     if gaps:
         longest = max(gaps, key=lambda g: _at(g["to"]) - _at(g["from"]))
         local = lambda t: f"{_at(t).astimezone(il.tzinfo):%H:%M}"
-        out.append((f"gap-{longest['from'][:10]}", f"לא הייתה סריקה בין {local(longest['from'])} ל-{local(longest['to'])}" + (f", ועוד {len(gaps) - 1} הפסקות כאלה" if len(gaps) > 1 else "") + ".", ""))
+        out.append((f"gap-{longest['from'][:10]}", f"לא הייתה סריקה בין {local(longest['from'])} ל-{local(longest['to'])}" + ("" if len(gaps) < 2 else ", ועוד הפסקה אחת כזאת" if len(gaps) == 2 else f", ועוד {len(gaps) - 1} הפסקות כאלה") + ".", ""))
+    made = (state.get("study") or {}).get("trainedOn")
+    if made and (il.date() - datetime.fromisoformat(made).date()).days >= STUDY_DAYS:
+        out.append(("study", f"המבחן הלילי על נתוני העבר לא רץ מ-{day(made)}, ולכן התחזיות נשענות על מספרים ישנים.", ""))
     stuck = [u for u in state.get("unsent") or [] if now - _at(u["at"]) > timedelta(hours=1)]
     if stuck:
         out.append(("unsent", f"{len(stuck)} הודעות עוד לא הגיעו לטלגרם.", ""))
@@ -98,7 +103,8 @@ def lines(found):
         kinds.setdefault(i.split("-")[0], []).append((text, name))
     for k, rows in kinds.items():
         if len(rows) > 2 and k in MANY:
-            out.append(MANY[k].format(n=len(rows)) + ": " + ", ".join(n for _, n in rows) + ".")
+            names = [n for _, n in rows]
+            out.append(MANY[k].format(n=len(rows)) + ": " + ", ".join(names[:NAMED]) + (f" ועוד {len(names) - NAMED}" if len(names) > NAMED else "") + ".")
         else:
             out += [t for t, _ in rows]
     return out
