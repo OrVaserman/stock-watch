@@ -554,7 +554,7 @@ function restNow(s){var R=s.reach,r=s.rest,ta=s.currency==="ILS",st=((S.study||{
   var a=aheadNow(st,m,v.chg,R.v);a.chg=v.chg;a.pLo=R.ref*(1+a.lo/100);a.pHi=R.ref*(1+a.hi/100);a.two=!!st.okHold;a.up0=a.up>=50;a.p=a.up0?a.up:100-a.up;return a}
 function restWords(a){return a.p<55?"סיכוי כמעט שווה לסיים בעלייה או בירידה":(a.p>95?"יותר מ-95":Math.round(a.p))+"% לסיים את היום "+(a.up0?"בעלייה":"בירידה")}
 function restBox(s){var a=restNow(s),h=S.restHost;if(!h)return;clear(h);h.hidden=!a;if(!a)return;
-  var p=panel("איך היום צפוי להסתיים"),row=el("div","fcbig "+(a.p<55?"":a.up0?"c-up":"c-down"));row.appendChild(el("span",null,restWords(a)));if(a.p>=55)row.appendChild(meter(a.p,a.up0?"up":"down"));p.appendChild(row);
+  var p=panel("איך היום צפוי להסתיים"),row=el("div","fcbig "+(a.p<55?"":a.up0?"c-up":"c-down"));row.appendChild(el("span",null,(a.p<55?"":"סיכוי של ")+restWords(a)));if(a.p>=55)row.appendChild(meter(a.p,a.up0?"up":"down"));p.appendChild(row);
   p.appendChild(el("p","sub","המניה עומדת עכשיו ב-"+fpi(a.chg)+" מול הסגירה הקודמת."+(a.two?" הסגירה צפויה בין "+divSum(s,a.pLo)+" ל-"+divSum(s,a.pHi)+" ("+fpi(a.lo)+" עד "+fpi(a.hi)+").":"")));
   p.appendChild(el("p","sub","לפי שנתיים של ימי מסחר: איפה מניות עמדו בשעה הזאת, ואיפה סיימו. ככל שהיום מתקדם התשובה בטוחה יותר. זה מה שכבר נמצא במחיר, ולא סימן לקנות או למכור."));h.appendChild(p)}
 function reachBox(s){var R=s.reach,bx=el("div","reach"),T=((S.study||{}).reach)||{},mine=(T.by||{})[s.ticker]||(T.by||{})[s.ticker+".TA"],P=function(v){return divSum(s,v)};
