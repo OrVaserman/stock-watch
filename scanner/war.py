@@ -9,10 +9,17 @@ act, in either language and in any order.
 A war makes hundreds of headlines a day, and it is known to the owner from elsewhere. So it gets no search of its own: only the
 papers that are read anyway are looked through. An alert on it is followed by another only when that is weightier or GAP_HOURS later;
 the rest are on the site and in the next summary. And the reader is told to keep a 4 for a turn: one more day of fighting is a 2.
+
+What a war does to prices is easily guessed wrong. The bot's rule and its instructions had banks fall on an escalation. But on the first
+close after Israel struck Iran, in June 2025 and again in February 2026, all five banks of Tel Aviv that are followed here rose, by 1 to 6
+percent, as did the index and the four defence stocks, and El Al fell. So a bank leans neither way now, and when a war begins the
+morning summary tells what each stock did those two times. Two times are no forecast, and the message says so.
 """
 import re
 from datetime import timedelta
 
+STARTS = (("2025-06-13", "יוני 2025"), ("2026-02-28", "פברואר 2026"))      # the earlier wars with Iran, by the day they began
+WEEK = 5                     # closes, for the second number. The prices kept here lack the Sundays of Tel Aviv before 2026, so it is "about a week"
 GAP_HOURS = 4                # between two alerts on the war that weigh the same
 WAIT_MIN = 15                # an unread headline on it waits for the reader no longer than that, whatever the pace of the day
 
@@ -50,3 +57,23 @@ def turn(events, since, at):
     mine = [e for e in events if e.get("stockId") == "macro" and e.get("classifiedBy") == "model" and e.get("kind") == "fact" and e.get("weight", 1) >= 4
             and (about(e.get("title")) or (CALM.search(e.get("title") or "") and re.search(f"{_SIDE}|{_SIDE_HE}", e["title"], re.I))) and at(e["at"]) > since]
     return max(mine, key=lambda e: (e["weight"], e.get("quality", 0), e["at"]), default=None)
+
+
+def then(book):
+    """What a stock did when the earlier wars began: one (percent to the first close, percent to the fifth) for each of STARTS, None for one from before
+    it was listed. book: its daily closes, {"d", "c"}, dividends taken out."""
+    d, c, out = book.get("d") or [], book.get("c") or [], []
+    for start, _ in STARTS:
+        i = next((k for k, x in enumerate(d) if x >= start), None)
+        out.append(tuple(round((c[i + k] / c[i - 1] - 1) * 100, 1) + 0.0 for k in (0, WEEK - 1)) if i and i + WEEK <= len(c) else None)
+    return out
+
+
+def precedents(rows, pct):
+    """A block for the summary: rows [(name, then(book))], or "" with nobody who was there both times. pct writes a percent."""
+    rows = [(name, got) for name, got in rows if got and all(got)]
+    if not rows:
+        return ""
+    return "\n".join([f"🕰 <b>כשפרצו שתי המלחמות הקודמות עם איראן ({' · '.join(m for _, m in STARTS)})</b>",
+                      *[f"• {name}: {' · '.join(pct(a) for a, _ in got)} (אחרי כשבוע: {' · '.join(pct(b) for _, b in got)})" for name, got in rows],
+                      "<i>מהסגירה שלפני ועד הסגירה הראשונה שאחרי; ביוני 2025 בתל אביב אלה יומיים יחד. פעמיים זה מעט מדי כדי לדעת מה יקרה הפעם, וזה לא סימן לקנות או למכור.</i>"])

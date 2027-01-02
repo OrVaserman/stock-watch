@@ -304,7 +304,7 @@ MACRO_RULES = [
      "effect": {"banks": 1, "ai": -1, "tech": -1, "chips": -1, "aviation": -1}},
     {"type": "geopolitics", "label": "הסלמה ביטחונית", "weight": 3,
      "kw": ["escalation", "missile attack", "strikes on", "war with", "הסלמה", "מתקפת טילים", "מלחמה עם"], "is": war.about,
-     "effect": {"banks": -1, "defense": 1, "aviation": -1}},
+     "effect": {"defense": 1, "aviation": -1}},          # banks: neither way, see war.py
     {"type": "geopolitics", "label": "רגיעה ביטחונית", "weight": 3,
      "kw": ["ceasefire", "truce", "peace deal", "הפסקת אש", "הסכם שלום", "רגיעה"],
      "effect": {"banks": 1, "defense": -1, "aviation": 1}},
@@ -1744,12 +1744,12 @@ Return only JSON: {"items":[{"i":<index>,"relevant":<true|false>,"type":<one of:
 Rules:
 - relevant=false when the headline is not really about this company (a person with the same name, another firm), is a duplicate rewording of general chatter, or has no bearing on its value. For company "macro", relevant=true only for real events that move markets: central bank decisions, inflation data, war or ceasefire, export rules, large government budgets.
 - weight is materiality relative to company size: 1 routine mention, 2 minor, 3 meaningful, 4 major (large contract, results far from expectations, IPO date or price set), 5 exceptional.
-- For company "macro" a war is weighed by its turns. Israel joins it or is attacked, a front opens, a ceasefire begins or breaks: 4; a war begins or ends: 5. One more day of fighting like those before it, a threat or a talk about it is 2, and an article on what it does to prices is 2 or 3.
+- For company "macro" a war is weighed by its turns. Israel joins it or is attacked, a front opens, a ceasefire begins or breaks: 4; a war begins or ends: 5. One more day of fighting like those before it, a threat or a talk about it is 2, and an article on what it does to prices is 2 or 3. In "effect" never say that the local market will fall because of a war: when Israel struck Iran in June 2025 and in February 2026, Tel Aviv's index, its banks and its defense stocks rose on the first close after, and El Al fell. Say what the effect depends on.
 - A dividend declared or approved is type "dividend", dir 0. Weigh it by its share of marketCap: under 1% is 1, about 1-3% is 2, 3% or more is 4. The price drops by it on the ex-dividend day, which is no loss.
 - Results that only match expectations are weight 2 even if called a record. An acquisition is not automatically positive for the buyer: an expensive or debt-funded one is 0 or -1.
 - type "statement" is a public statement by the company's CEO, founder, chair or controlling shareholder: a post on X, an essay, an interview, testimony. Read what was actually said. A leader calling to slow, pause or restrict the company's own industry, warning about demand, hinting at dilution or a sale of shares, or changing strategy is weight 3 or more, and usually -1 even when it sounds responsible, because it lowers growth expectations. Routine promotional remarks are weight 1.
 - For private or pre-IPO companies dir describes the effect on the company's value and IPO prospects.
-- "effects" is required only for company "macro": the likely direction for each sector. Example: an interest-rate cut is -1 for banks (narrower margins) and 1 for ai, tech and chips; a security escalation in Israel is 1 for defense and -1 for aviation and banks.
+- "effects" is required only for company "macro": the likely direction for each sector. Example: an interest-rate cut is -1 for banks (narrower margins) and 1 for ai, tech and chips; a security escalation in Israel is 1 for defense, -1 for aviation and 0 for banks, unless the headline itself says how the banks are hit.
 - "why" and "effect" must be specific to this company and this news, in plain Hebrew a non-expert understands. Name company names in their usual form.
 - An item may carry "snippet" (the article's opening lines) and "marketCap" (the company's market value). Use both. Judge weight and size against marketCap: a $50 million contract is 4 for a $1 billion company and 1 for a $200 billion one.
 - kind matters as much as dir. "X shares jump after...", "Why X stock is falling today", "X hits record high": the price already moved, so kind is "move" (dir is the direction of the cause). A price target, a rating, a "should you buy" piece, a prediction: "opinion". A weekly summary or a story from days ago told again: "recap". Only something that newly happened or was newly disclosed is "fact".
@@ -3917,6 +3917,23 @@ def reach_block(stocks_out, forecasts, now, events=()):
     mine = [f for f in done if f.get("targetDate") == last]
     said = f"ב-{int(last[8:10])}.{int(last[5:7])} נפלו בתוך הטווח {sum(f['in'] for f in mine)} מתוך {len(mine)} סגירות. " if last else ""
     return "\n".join(["📐 <b>היכן צפויה הסגירה היום</b>", *rows, f"<i>בערך {ranges.model.RANGE_IN} מכל 100 סגירות נופלות בתוך טווח כזה. {said}הטווח של שאר המניות מופיע באתר.</i>"])
+
+
+def war_block(stocks_out, events, now, load=None):
+    """For the 09:00 summary after a war began since Tel Aviv's last close: what the stocks of Tel Aviv and the owner's main ones did the two times
+    before (war.precedents). On the first morning after it, and on the morning Tel Aviv opens."""
+    ta = [s for s in stocks_out if s.get("currency") == "ILS" and s.get("barDate")]
+    if not ta:
+        return ""
+    closed = max(_close_time(datetime.fromisoformat(s["barDate"]).replace(tzinfo=IL), ".TA") for s in ta)
+    e = war.turn(events, closed, parse_iso)
+    opens = any((s.get("reach") or {}).get("d") == now.astimezone(IL).date().isoformat() for s in ta)
+    if not e or e["weight"] < 5 or not (opens or now - parse_iso(e["at"]) < timedelta(hours=24)):
+        return ""
+    bars = ((load or research.load)(research.BARS, {}) or {}).get("t") or {}
+    mine = [s for s in stocks_out if not s.get("muted") and (s in ta or s.get("focus"))]
+    book = lambda s: bars.get(f"{s.get('ticker')}{'.TA' if s in ta else ''}") or {}          # Elbit is there twice: by its price in New York too
+    return war.precedents([("ת״א-125", war.then(bars.get("^TA125.TA") or {})), *[(esc(s["name"]), war.then(book(s))) for s in mine]], pct)
 
 
 def ending_block(stocks_out):
@@ -6573,7 +6590,7 @@ def run(now=None):
             due = safe(dates_ahead.morning, now, stocks_out, esc, default=[]) if hour_il == DIGEST_HOURS[0] else []
             summary.append(digest(stocks_out, events, now, [*market_line(bench, future, now), *([opened] if opened else []), *(due or [])]))
             if hour_il == DIGEST_HOURS[0]:
-                summary += [x for x in [safe(reach_block, stocks_out, forecasts, now, events)] if x]
+                summary += [x for x in [safe(reach_block, stocks_out, forecasts, now, events), safe(war_block, stocks_out, events, now)] if x]
             else:                      # a market is open: where its stocks are likely to end the day, kept for all of them and told of the owner's main ones
                 state["ending"] = nowcast.record(state.get("ending"), [dict({"d": s["rest"]["d"], "s": s["id"], "t": hour_il, "mv": s["changePct"]}, **{k: s["rest"][k] for k in ("up", "lo", "hi") if k in s["rest"]})
                                                                        for s in stocks_out if s.get("rest")])

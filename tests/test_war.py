@@ -118,4 +118,25 @@ for quiet in (dict(told, weight=3), dict(told, kind="opinion"), dict(told, class
 assert "⚠️" in say(dict(told, title="Israel and Iran agree to a ceasefire")) and "⚠️" not in say(dict(told, title="Russia and Ukraine agree to a ceasefire"))
 assert war.turn([told, dict(told, id="b", weight=5, titleHe="מלחמה")], il(1, 14), scan.parse_iso)["titleHe"] == "מלחמה"
 print("5 ok: a word of caution under the ranges")
+
+# 6. When a war begins: what the stocks did the two times before, from their own closes
+days = lambda start, n: [(datetime.fromisoformat(start) + timedelta(days=k)).date().isoformat() for k in range(n)]
+book = {"d": days("2025-06-11", 8) + days("2026-02-26", 9), "c": [100, 100, 104, 0, 0, 0, 90, 90] + [200, 200, 190, 0, 0, 0, 210, 1, 1]}
+assert war.then(book) == [(4.0, -10.0), (-5.0, 5.0)], war.then(book)          # the first close on the day it began or after it, and the fifth
+assert war.then({"d": days("2026-02-26", 9), "c": [200, 200, 190, 0, 0, 0, 210, 1, 1]}) == [None, (-5.0, 5.0)] and war.then({}) == [None, None]
+assert war.then({"d": days("2025-06-11", 8) + days("2026-02-26", 4), "c": [100] * 12})[1] is None, "the fifth close is not in yet"
+text = war.precedents([("א", war.then(book)), ("חדשה", [None, (1.0, 2.0)])], scan.pct)
+assert "• א: " in text and "חדשה" not in text and "יוני 2025 · פברואר 2026" in text and "-0.0%" not in war.precedents([("א", [(-0.0, -0.0)] * 2)], scan.pct) and "לא סימן לקנות או למכור" in text and war.precedents([("חדשה", [None, None])], scan.pct) == ""
+other = dict(book, c=[c * 3 if k > 9 else c for k, c in enumerate(book["c"])])
+bars = {"t": {"^TA125.TA": book, "POLI.TA": book, "ESLT.TA": book, "ESLT": other, "PLTR": book, "AMD": book}}
+site = lambda sid, name, cur, **k: dict({"id": sid, "ticker": sid.upper(), "name": name, "currency": cur, "barDate": "2027-01-01", "reach": {"d": "2027-01-04"}}, **k)
+out = [site("poli", "בנק הפועלים", "ILS"), site("eslt", "אלביט", "ILS", focus=True), site("pltr", "Palantir", "USD", focus=True, barDate="2026-12-31"), site("amd", "AMD", "USD", barDate="2026-12-31")]
+began = dict(told, weight=5)
+show = lambda when, e=began, rows=out: scan.war_block(rows, [e], when, load=lambda *a: bars)
+text = show(il(2, 9))
+assert [x in text for x in ("ת״א-125", "בנק הפועלים", "אלביט", "Palantir", "AMD")] == [True, True, True, True, False] and text.count("+4.0%") == 4, text
+assert show(il(3, 9)) == "" and show(il(4, 9)) == text, "on the first morning, and when Tel Aviv opens"
+assert show(il(2, 9), told) == "" and show(il(2, 9), dict(began, at=scan.iso(il(1, 12)))) == "", "a turn that is no beginning, or one that the last close already knew"
+assert scan.macro_lean({"label": "הסלמה ביטחונית"}, "banks") == 0 and scan.macro_lean({"label": "הסלמה ביטחונית"}, "defense") == 1
+print("6 ok: what happened the two times before")
 print("ALL OK")
