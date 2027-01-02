@@ -3891,7 +3891,7 @@ def reach_block(stocks_out, forecasts, now, events=()):
         return ""
     turned = safe(war.turn, events, min(closed), parse_iso) if closed else None
     if turned:
-        rows.append(f"⚠️ מאז הסגירה האחרונה: {esc(turned.get('titleHe') or turned['title'])}. הטווחים נמדדו על כל הימים יחד ולא על ימים שאחרי אירוע כזה, והמניות עלולות לצאת מהם.")
+        rows.append(f"⚠️ מאז הסגירה האחרונה: {esc((turned.get('titleHe') or turned['title']).rstrip(' .'))}. הטווחים נמדדו על כל הימים יחד ולא על ימים שאחרי אירוע כזה, והמניות עלולות לצאת מהם.")
     done = ranges.graded(forecasts)
     last = max((f.get("targetDate") or "" for f in done), default="")
     mine = [f for f in done if f.get("targetDate") == last]
