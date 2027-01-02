@@ -3958,6 +3958,13 @@ def war_record(rec, stocks_out, events, now, load=None):
             "until": iso(_close_time(datetime.fromisoformat(opens).replace(tzinfo=IL), ".TA")), "rows": [[name, got] for name, got in rows if got and all(got)]}
 
 
+def war_behind(rec, st, now):
+    """What a sharp move with no reason of its own is set against while the last war that began is not in the prices yet: on Monday Jan 4 2027
+    El Al would have fallen 5 percent and the alert said that no reason was found. Every stock of Tel Aviv, and the defence stocks of New York."""
+    near = (st.get("ticker") or "").endswith(".TA") or st.get("category") == "defense"
+    return rec["title"] if rec and near and now < parse_iso(rec["until"]) else ""
+
+
 def war_block(began, now):
     """It for the 09:00 summary: on the first morning after it, and on the morning Tel Aviv opens."""
     if not began or not (began["opens"] == now.astimezone(IL).date().isoformat() or now - parse_iso(began["at"]) < timedelta(hours=24)):
@@ -6448,7 +6455,7 @@ def run(now=None):
         block = notify.sharp_block(st["name"], m["change"], m["swing"], m["bar"] == today_il, m["how"], m["last"],
                                    [p[:2] for p in peers], index, side, st.get("category"),
                                    why and clip(why.get("titleHe") or why["title"], 200),
-                                   about=reason_from(why, st["id"], names))
+                                   about=reason_from(why, st["id"], names), behind=war_behind(state.get("war"), st, now))
         if m.get("ex"):
             block += "\n" + m["ex"]
         rest, money = next((o.get("rest") for o in stocks_out if o["id"] == st["id"]), None), money_of(st.get("currency"))
@@ -6471,7 +6478,7 @@ def run(now=None):
                           notify.sector_view(o["pc"], [p[1] for p in peers], index), st.get("category"))
         block = notify.sharp_block(st["name"], o["pc"], m["swing"], False, m["how"], m["last"], [p[:2] for p in peers],
                                    index, "", st.get("category"), why and clip(why.get("titleHe") or why["title"], 200), o["k"],
-                                   reason_from(why, st["id"], names))
+                                   reason_from(why, st["id"], names), war_behind(state.get("war"), st, now))
         heavy[block] = 5
         alerts.append(block)
     # once a day the bot looks itself over: what is missing, stuck or impossible in what it holds (checkup.py)

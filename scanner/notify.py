@@ -409,11 +409,12 @@ def sector_view(change, peers, index):
 
 
 def sharp_block(name, change, swing, today, how="", last=None, peers=(), index=None, market="", sector="other", why=None,
-                outside="", about=""):
+                outside="", about="", behind=""):
     """The alert on a sharp move: how big it is for this stock, what its sector and its market did, and the reason
     if one is known. peers: [(name, change)] of the sector's other stocks in the same market, on the same session.
     outside: "pre" or "post" when the move is outside regular hours in New York. about: where the reason comes from,
-    when it is not this company's own news."""
+    when it is not this company's own news. behind: what everything moves against, for a move with no reason of its own (a war that
+    began since the last close)."""
     day = OUTSIDE_HE[outside] if outside else "היום" if today else "ביום המסחר האחרון"
     usual = f" (יום רגיל שלה: בערך {swing:.1f}% לכאן או לכאן)" if swing else ""
     if how == "more":
@@ -436,6 +437,7 @@ def sharp_block(name, change, swing, today, how="", last=None, peers=(), index=N
     if seen:
         lines.append("↔️ " + ". ".join(seen) + "." + (f" {words}" if words else ""))
     lines.append(f"💡 סיבה אפשרית{f' ({_esc(about)})' if about else ''}: {_esc(why)}" if why else
+                 f"💡 הרקע: {_esc(behind)}. סיבה שנוגעת לחברה עצמה לא נמצאה." if behind else
                  "❓ עוד לא נמצאה סיבה בחדשות." if outside else "❓ לא נמצאה סיבה בחדשות. ממשיך לחפש בסריקות הבאות.")
     if outside and how not in ("more", "turned"):
         lines.append("🕐 המסחר עכשיו דליל. ב-9 מתוך 10 פעמים כאלה לפחות חצי מהתנועה נשארה בפתיחה." if outside == "pre" else

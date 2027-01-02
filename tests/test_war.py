@@ -161,5 +161,10 @@ far = {"at": "2026-06-01T00:00:00Z", "title": "", "opens": "2026-06-01", "until"
 assert scan.war_record(far, out, [began], il(2, 5), load)["opens"] == "2027-01-04", "another war"
 assert scan.war_record(None, [dict(s, reach=None) for s in out], [began], il(2, 5), load) is None and scan.war_record(None, [], [began], il(2, 5), load) is None
 assert scan.macro_lean({"label": "הסלמה ביטחונית"}, "banks") == 0 and scan.macro_lean({"label": "הסלמה ביטחונית"}, "defense") == 1
+# a sharp move with no reason of its own is set against the war, until Tel Aviv has closed on it
+block = lambda sid, tick, cat, when, why=None: notify.sharp_block(sid, -4.7, 2.4, True, why=why, behind=scan.war_behind(kept, {"ticker": tick, "category": cat}, when))
+assert "💡 הרקע: ארה״ב תקפה באיראן. סיבה שנוגעת לחברה עצמה לא נמצאה." in block("אל על", "ELAL.TA", "aviation", il(4, 10, 20)) and "לא נמצאה סיבה בחדשות" not in block("אל על", "ELAL.TA", "aviation", il(4, 10, 20))
+assert "הרקע" in block("Kratos", "KTOS", "defense", il(4, 12)) and "❓" in block("AMD", "AMD", "chips", il(4, 12)) and "❓" in block("אל על", "ELAL.TA", "aviation", il(4, 18))
+assert "סיבה אפשרית: דוחות" in block("אל על", "ELAL.TA", "aviation", il(4, 10, 20), why="דוחות") and scan.war_behind(None, {"ticker": "ELAL.TA"}, il(4, 10)) == ""
 print("6 ok: what happened the two times before")
 print("ALL OK")
