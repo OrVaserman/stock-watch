@@ -131,6 +131,15 @@ go()
 meta = json.loads(scan.DATA.read_text(encoding="utf-8"))["meta"]
 assert meta["took"] >= 1 and meta["asking"] >= 1 and len(state()["slowScans"]) == n, "a morning of analyses"
 scan.SLOW_SCAN, scan.daily_thesis = limit, thesis
+# the reading over of the analyses is off: nobody is asked, and it can be put back by its switch alone
+read_over, reads = [], scan.proof_theses
+scan.proof_theses = lambda *a: read_over.append(1)
+go()
+assert not scan.SLIPS_ON and read_over == []
+scan.SLIPS_ON = True
+go()
+assert read_over == [1]
+scan.SLIPS_ON, scan.proof_theses = False, reads
 # searches that never answer: given up after three, not counted as searches that found nothing, and the scan is a slow one
 runs_before, hang = {k: v[0] for k, v in state()["qstats"].items()}, threading.Event()
 

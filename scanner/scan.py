@@ -2760,7 +2760,9 @@ def verdict(looks, eid, rang):
 
 
 SLIPS_V = 3               # the rules of proof.py that the record in the state was made by: with other ones it starts anew
-SLIPS_LIVE = False        # are the slips it finds in the analyses mended on the page? Not yet: a record first ("slips"), read by hand
+SLIPS_ON = False          # are the analyses read over at all? Not since Jan 2 2027: of the 8 corrections chosen that morning 6 were better and 2 changed what was
+                          # no slip (none changed what is said), and the bar set the day before was four of five. What it did and its record are kept
+SLIPS_LIVE = False        # and are the slips it finds mended on the page? It never came to that: a record first ("slips"), read by hand
 SLIPS_A_SCAN = 3          # analyses read over in one call
 SLIPS_KEEP = 200          # rows of the record
 
@@ -6509,7 +6511,7 @@ def run(now=None):
     if retell and state.get("backfill"):
         state["backfill"]["retold"] = state["backfill"].get("retold", []) + [sid for sid in retell if (analysis.get(sid) or {}).get("v") == THESIS_V]
     may_ring = {e["id"] for e in new_events if e.get("important") and not (stocks_by_id.get(e["stockId"]) or {}).get("muted")}
-    read_over = safe(proof_theses, state, analysis, now)
+    read_over = SLIPS_ON and safe(proof_theses, state, analysis, now)
     fresh_thesis = safe(tidy_theses, analysis) or fresh_thesis
     if (MEND_LIVE and safe(mend, events, analysis, may_ring, state, now)) or fresh_thesis or read_over:
         ANALYSIS.write_text(research.to_json(analysis, indent=1, separators=(",", ": ")), encoding="utf-8")
