@@ -197,13 +197,13 @@ WHY_HE = {
     "product": "מוצר חדש או אבן דרך טכנולוגית מחזקים את הסיפור של החברה, אבל ההשפעה על ההכנסות מגיעה בהדרגה.",
     "statement": "דברים של מנכ\"ל, מייסד או בעל שליטה משנים את הציפיות לגבי האסטרטגיה והצמיחה. משקיעים מגיבים מהר להצהרות כאלה.",
     "macro": "החלטות ריבית, אינפלציה ומדיניות משפיעות על כל השוק: על מרווחי הבנקים, על שווי חברות צמיחה ועל העלות של כסף.",
-    "geopolitics": "אירוע ביטחוני או מדיני משנה את הסיכון במשק. חברות ביטחוניות יכולות להרוויח, ותעופה ובנקים בדרך כלל נפגעים.",
+    "geopolitics": "אירוע ביטחוני או מדיני משנה את הסיכון במשק. חברות ביטחוניות יכולות להרוויח, ותעופה בדרך כלל נפגעת.",
     "other": "ידיעה כללית על החברה. בלי פרט מהותי ההשפעה על המחיר בדרך כלל קטנה.",
 }
 WHY_MACRO = {
     "הורדת ריבית": "ריבית נמוכה מוזילה אשראי ומעלה את השווי של חברות צמיחה, אבל מצמצמת את מרווח הרווח של הבנקים.",
     "העלאת ריבית": "ריבית גבוהה מייקרת אשראי ומורידה את השווי של חברות צמיחה, ובדרך כלל מרחיבה את מרווח הרווח של הבנקים.",
-    "הסלמה ביטחונית": "הסלמה מגדילה ביקוש למערכות ביטחוניות, ופוגעת בתעופה (ביטולי טיסות) ובבנקים (סיכון במשק).",
+    "הסלמה ביטחונית": "הסלמה מגדילה ביקוש למערכות ביטחוניות ופוגעת בתעופה (ביטולי טיסות). לבנקים ההשפעה לא ברורה מראש.",
     "רגיעה ביטחונית": "רגיעה מורידה את הסיכון במשק: טוב לתעופה ולבנקים, ולפעמים מוריד ציפיות מהחברות הביטחוניות.",
     "מגבלות יצוא שבבים": "הגבלות על מכירת שבבים מתקדמים לסין פוגעות בהכנסות של יצרניות שבבים ושל חברות AI שתלויות בשוק הזה.",
 }
@@ -631,9 +631,24 @@ def misfit(title, he, snippet="", st=None):
 CHIPS = re.compile(r"(?<![א-ת])([ובלהמשכ]{0,2})שנאי(ם)?(?![א-ת])")
 
 
+COUNTED = re.compile(r"(?:שלב|קבוצה|כיתה|פרק|סעיף|צד|סדרה|סדרת|רמה|דרגה|מסלול|אופציה|תוכנית|תכנית|נספח|גרסה|מדד|ליגה|ליגת|מבנה|אזור|בניין|סוג|חלק|מניה|מניות|יום) $")        # after these a letter is a number
+
+
+def whole_words(text):
+    """A letter that the reader left standing alone, where there is no doubt what it was: the first letter of the word after it, written twice
+    ("חתמה על ע עסקה"), a prefix that was parted from its word ("בזמן ש לקוחות"), or what is left of "claimed" ("הסמנכ״ל ט כי"). The model that mends
+    broken words made "חתמה על ענקית עסקה" of the first on Jan 2 2027, and was not believed on two others, for it had changed more than the word."""
+    def fix(m):
+        nxt = re.match(r" ([א-ת])[א-ת]", text[m.end():])
+        return m[0] if not nxt or COUNTED.search(text[:m.start()]) else "" if nxt[1] == m[0] and m[0] not in "ה" else m[0] + "\0" if m[0] in "ושבלמכה" else "טען" if m[0] == "ט" and text[m.end():].startswith(" כי ") else m[0]
+    out = hebrew.LONE.sub(fix, text)
+    return re.sub(r"  +", " ", out.replace("\0 ", "")).replace("\0", "") if out != text else text
+
+
 def right_word(text, about):
-    """Two words that came out wrong more than once, put right where the English (about) leaves no doubt: chips as שנאים, which are
-    electrical transformers (three headlines from Dec 11 to Jan 1), and a contract won as בחוזק, "with strength"."""
+    """Words that came out wrong more than once, put right where the English (about) leaves no doubt: chips as שנאים, which are
+    electrical transformers (three headlines from Dec 11 to Jan 1), a contract won as בחוזק, "with strength", and letters left alone."""
+    text = whole_words(text) if text and hebrew.LONE.search(text) else text
     if text and "שנאי" in text and "transformer" not in about.lower() and re.search(r"chip|gpu|semiconductor|nvidia|שבב", about, re.I):
         text = CHIPS.sub(lambda m: m[1] + ("שבבים" if m[2] else "שבב"), text)
         text = re.sub(r"(?<![א-ת])([ובלמשכ]{0,2}ה?שבבים) וה?שבבים(?![א-ת])", r"\1", text)
@@ -4613,6 +4628,7 @@ def trim_lessons(lessons):
     LATE_SHOWN in all: on Dec 21 they were 59 of the 80 shown, 33 of them about one company."""
     out, seen = [], set()
     for x in lessons:
+        x["what"] = whole_words(x.get("what") or "")
         if 'החיפוש ""' in (x.get("fix") or ""):          # four written before Dec 22, when there was no search to name
             x["fix"] = "הידיעה הגיעה ממקור שנקרא במלואו ולא מחיפוש, ולכן לא השתנה דבר בחיפוש."
         if x["id"].startswith("l-late-"):

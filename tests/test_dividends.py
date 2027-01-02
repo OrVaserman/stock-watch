@@ -388,6 +388,13 @@ e = read_as({"he": "הואנג: שנאים של אנבידיה מגיעים לס
 assert e["titleHe"] == "הואנג: שבבים של אנבידיה מגיעים לסין בהברחה" and e["summary"] == "דליפת השבבים לסין.", e
 assert "שנאים" in scan.right_word("מחסור בשנאים", "GE Vernova transformers sold out as chip plants grow") and scan.right_word("אנדוריל זכתה בחוזק תמיכה", "Anduril awarded task") == "אנדוריל זכתה בחוזה תמיכה"
 assert scan.right_word("פלנטיר תומכת בחוזק במדד", "Palantir holds up the index") == "פלנטיר תומכת בחוזק במדד" and scan.right_word(None, "") is None
+# a letter left standing alone: a stutter, a prefix parted from its word, a word cut short; a letter that counts something stays, and so does a doubt
+for was, now_ in (("וחתמה על ע עסקה בשווי 44.6 מיליארד דולר", "וחתמה על עסקה בשווי 44.6 מיליארד דולר"), ("בזמן ש לקוחות אנבידיה בוחנים חלופות", "בזמן שלקוחות אנבידיה בוחנים חלופות"),
+                  ("לאחר שהסמנכ״ל ט כי השוק יגיע ל-3 טריליון", "לאחר שהסמנכ״ל טען כי השוק יגיע ל-3 טריליון"), ("הביקוש חסר ה תקדים", "הביקוש חסר התקדים")):
+    assert scan.right_word(was, "") == now_, scan.right_word(was, "")
+for same in ("שלב ב בפרויקט", "קבוצה א זכתה במכרז", "סדרה ב נסחרת", "השפעה שלילית על ס השבבים", "בנק הפועלים ב-3.5%", "אבן ד ..."):
+    assert scan.right_word(same, "") == same, scan.right_word(same, "")
+assert scan.trim_lessons([{"id": "l-1", "at": "2027-01-02T00:00:00Z", "what": "הסמנכ״ל ט כי השוק יגדל"}])[0]["what"] == "הסמנכ״ל טען כי השוק יגדל"
 # one published in Hebrew: the reader's wording of it, or the headline itself when a word went wrong on the way
 for title, he, want in (("מבזק גלובס: ירידה ברווחי אל-על", "ירידה ברוחי אל על", "מבזק גלובס: ירידה ברווחי אל-על"),
                         ("בנק הפועלים בתוכנית התייעלות דרמטית: מאות עובדים ילכו הביתה", "בנק הפועלים בתוכנית התייעלות דרמטית ומא עובדים ילכו הביתה", "בנק הפועלים בתוכנית התייעלות דרמטית: מאות עובדים ילכו הביתה"),
