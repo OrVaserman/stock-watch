@@ -1889,8 +1889,10 @@ First settle the state of things: for each matter that changed along the way (th
 Return only JSON: {"now":[<up to 6 such lines>],"score":<-100..100, overall lean>,"summary":<3-5 sentences>,"bull":[<2-4 specific points>],"bear":[<2-4 specific points>],"watch":[<2-4 concrete things that would change the view>]}""".replace("{glossary}", GLOSSARY)
 
 
-THESIS_WAR = """- war: fighting with Iran broke out after this share's last close. The share has not traded since, so price_stats are from before it. Say so in one sentence of the summary, together with where it reaches this company's own business (flights and bookings, orders and deliveries, staff called up, credit losses): as a fact when a headline tells it, otherwise as an open question, and never as a forecast of the price. earlier_rounds, when given, are this share's own changes, to the first close after two earlier rounds broke out and to about a week after it. If you use them, give the same figures for both rounds (the first close, or the first close and the week), draw no trend from them, and say that two cases prove nothing. The war by itself is no reason for a high or a low score.
+THESIS_WAR = """- war: fighting with Iran broke out{after}. Say so in one sentence of the summary, together with where it reaches this company's own business (flights and bookings, orders and deliveries, staff called up, credit losses). Where it reaches is a fact only when a headline tells it, otherwise an open question: this holds in bull and bear too, and "demand will rise" or "orders will grow" because of the fighting is a guess like any other. {price}The war by itself is no reason for a high or a low score.
 """
+THESIS_WAR_TRADED = THESIS_WAR.format(after=" after this share's last close", price="The share has not traded since, so price_stats are from before it: say that too, and never forecast what the price will do. What the share did in earlier rounds with Iran is shown beside the analysis, counted from the prices: leave it out. ")
+THESIS_WAR_PRIVATE = THESIS_WAR.format(after="", price="")
 
 
 READ_IDS = set()     # headlines the model read in this run (kept or judged irrelevant)
@@ -3026,7 +3028,8 @@ def daily_thesis(watch_stocks, stocks_out, events, forecasts, analysis, now, clo
         fight = safe(war_facts, began, st, o, now)
         if fight:
             facts["war"] = fight
-        got = ask_model(THESIS_MODELS, THESIS_SYSTEM.replace("- score: ", THESIS_WAR + "- score: ", 1) if fight else THESIS_SYSTEM,
+        rule = THESIS_WAR_TRADED if o.get("barDate") else THESIS_WAR_PRIVATE
+        got = ask_model(THESIS_MODELS, THESIS_SYSTEM.replace("- score: ", rule + "- score: ", 1) if fight else THESIS_SYSTEM,
                         json.dumps(facts, ensure_ascii=False), max_tokens=2800)
         if not got or not got.get("summary"):
             continue
@@ -4091,23 +4094,41 @@ def reach_block(stocks_out, forecasts, now, events=()):
 
 def war_record(rec, stocks_out, events, now, load=None):
     """The last war that began after a close of Tel Aviv, kept from scan to scan: {"at", "title", "opens": the day Tel Aviv trades next, "until":
-    when that day closes, "rows": [[name, war.then]]: what its stocks and the owner's main ones did the two times before}. Until then no
-    forecast and no range here knows of it. A new one is opened by the reader's 5 for a fact about a war (war.turn), and not within
-    war.APART of the last: the same war is told of again and again."""
+    when that day closes, "months" and "lasted": the rounds before it, "rows": [[name, war.then]]: what its stocks and the owner's main ones did in
+    them}. Until then no forecast and no range here knows of it. A new one is opened by the reader's 5 for a fact about a war (war.turn), and not
+    within war.APART of the last: the same war is told of again and again."""
     ta = [s for s in stocks_out if s.get("currency") == "ILS" and s.get("barDate")]
-    if not ta or (rec and now - parse_iso(rec["at"]) < war.APART):
+    if not ta:
         return rec
+    if rec and now - parse_iso(rec["at"]) < war.APART:
+        again = war_past(rec["at"], stocks_out, load) if now < parse_iso(rec["until"]) and war_rounds(rec["at"]) != {k: rec.get(k) for k in ("months", "lasted")} else None
+        # only the rounds and their numbers: a record that is opened anew would take a later headline, and tell it all again. And nobody may be lost
+        return dict(rec, **again) if again and {name for name, _ in rec["rows"]} <= {name for name, _ in again["rows"]} else rec
     closed = max(_close_time(datetime.fromisoformat(s["barDate"]).replace(tzinfo=IL), ".TA") for s in ta)
     e = war.turn(events, min(closed, now), parse_iso, began=True)
     opens = min((s["reach"]["d"] for s in ta if (s.get("reach") or {}).get("d")), default="")
     if not e or not opens:
         return rec
-    bars = ((load or research.load)(research.BARS, {}) or {}).get("t") or {}
-    mine = [s for s in stocks_out if not s.get("muted") and (s in ta or s.get("focus"))]
-    book = lambda s: bars.get(f"{s.get('ticker')}{'.TA' if s in ta else ''}") or {}          # Elbit is there twice: by its price in New York too
-    rows = [["ת״א-125", war.then(bars.get("^TA125.TA") or {})], *[[s["name"], war.then(book(s))] for s in mine]]
-    return {"at": e["at"], "title": (e.get("titleHe") or e["title"]).rstrip(" ."), "opens": opens, "months": [m for _, m in war.STARTS],
-            "until": iso(_close_time(datetime.fromisoformat(opens).replace(tzinfo=IL), ".TA")), "rows": [[name, got] for name, got in rows if got and all(got)]}
+    return {"at": e["at"], "title": (e.get("titleHe") or e["title"]).rstrip(" ."), "opens": opens,
+            "until": iso(_close_time(datetime.fromisoformat(opens).replace(tzinfo=IL), ".TA")), **war_past(e["at"], stocks_out, load)}
+
+
+def war_rounds(at):
+    """The rounds before a war that began at a moment, as its record keeps them."""
+    rounds = war.earlier(parse_iso(at))
+    return {"months": [month for _, month, _ in rounds], "lasted": [lasted for *_, lasted in rounds]}
+
+
+def war_past(at, stocks_out, load=None):
+    """Them, with what each stock did: the index of Tel Aviv, its stocks and the owner's main ones, those that were traded in every round."""
+    bars, rounds = ((load or research.load)(research.BARS, {}) or {}).get("t") or {}, war.earlier(parse_iso(at))
+    rows = [["ת״א-125", "^TA125.TA"]]
+    for s in stocks_out:
+        ta = s.get("currency") == "ILS"
+        if s.get("barDate") and not s.get("muted") and (ta or s.get("focus")):
+            rows.append([s["name"], f"{s.get('ticker')}{'.TA' if ta else ''}"])          # Elbit is there twice: by its price in New York too
+    done = lambda ticker: war.then(bars.get(ticker) or {}, rounds, lambda d: _close_time(datetime.fromisoformat(d), ".TA" if ticker.endswith(".TA") else ""))
+    return dict(war_rounds(at), rows=[[name, got] for name, got in ((name, done(ticker)) for name, ticker in rows) if got and all(got)])
 
 
 def war_behind(rec, st, now):
@@ -4119,20 +4140,28 @@ def war_behind(rec, st, now):
 
 def war_facts(rec, st, out, now):
     """What a stock's analysis is told of a war that began after its last close, or None. Without it the analysis of Jan 2 2027 would have had the
-    day's headlines with "-1" beside them for a bank, and nothing to say that the price was from before, or that the bank rose both times."""
-    title, suffix = war_behind(rec, st, now), ".TA" if (st.get("ticker") or "").endswith(".TA") else ""
-    if not title or not out.get("barDate") or _close_time(datetime.fromisoformat(out["barDate"]).replace(tzinfo=MARKET_CLOSE[suffix][0]), suffix) > parse_iso(rec["at"]):
+    day's headlines with "-1" beside them for a bank, and nothing to say that the price was from before. What the share did in the rounds before is
+    not told: of the four analyses of that morning that gave it, one left a figure out and one called a rise from 6.5 to 9.5 percent a slowdown. The
+    page and the summary take it from the prices (war_past). A company that is not traded is told of the war too: that morning's analysis of Israel
+    Aerospace had "record demand" because of it, which no headline told."""
+    title = war_behind(rec, st, now)
+    if not title:
         return None
-    got = next((rows for name, rows in rec["rows"] if name == st["name"]), None)
-    return dict({"headline": title, "reported": parse_iso(rec["at"]).astimezone(IL).strftime("%Y-%m-%d %H:%M")}, **({"earlier_rounds": [
-        {"broke_out": month, "first_close_pct": a, "about_a_week_later_pct": b} for month, (a, b) in zip(rec["months"], got)]} if got else {}))
+    suffix = ".TA" if (st.get("ticker") or "").endswith(".TA") else ""
+    if out.get("barDate"):
+        if _close_time(datetime.fromisoformat(out["barDate"]), suffix) > parse_iso(rec["at"]):
+            return None
+    elif st.get("ticker"):
+        return None
+    return {"headline": title, "reported": parse_iso(rec["at"]).astimezone(IL).strftime("%Y-%m-%d %H:%M")}
 
 
 def war_block(began, now):
-    """It for the 09:00 summary: on the first morning after it, and on the morning Tel Aviv opens."""
+    """What the stocks did in the rounds before, for the 09:00 summary: on the first morning after a war began, and on the morning Tel Aviv opens."""
     if not began or not (began["opens"] == now.astimezone(IL).date().isoformat() or now - parse_iso(began["at"]) < timedelta(hours=24)):
         return ""
-    return war.precedents([(esc(name), got) for name, got in began["rows"]], pct)
+    months = began["months"]
+    return war.precedents(list(zip(months, began.get("lasted") or [""] * len(months))), [(esc(name), got) for name, got in began["rows"]], pct)
 
 
 def ending_block(stocks_out, told=False):

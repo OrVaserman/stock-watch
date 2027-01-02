@@ -11,17 +11,29 @@ papers that are read anyway are looked through. An alert on it is followed by an
 the rest are on the site and in the next summary. And the reader is told to keep a 4 for a turn: one more day of fighting is a 2.
 
 What a war does to prices is easily guessed wrong. The bot's rule and its instructions had banks fall on an escalation. But by the first
-close that is kept here after Israel struck Iran, in June 2025 (two sessions of Tel Aviv together, for the feed had no Sundays) and in
-February 2026, all five banks of Tel Aviv that are followed rose, by 1 to 6 percent, as did the index and the four defence stocks, and
-El Al fell. So a bank leans neither way now, and when a war begins the morning summary tells what each stock did those two times. Two
-times are no forecast, and the message says so. The two dates were typed by hand; a headline of Jan 2 2027 speaks of "the two previous wars with Iran",
-and the closes before them were those of ordinary days, but for the index of June 12 2025, which was down 1.8 percent on rumours of what came.
+close after Israel struck Iran, in June 2025 and in February 2026, all five banks of Tel Aviv that are followed rose, by 1 to 6 percent, as did
+the index and the four defence stocks, and El Al fell. So a bank leans neither way now, and when a war begins the morning summary and the site
+tell what each stock did in the rounds before.
+
+Which rounds: every one in which Israel and Iran fired at one another directly. The first list had two, typed from one headline of Jan 2 2027 that
+spoke of "the two previous wars", and the same morning the owner asked about a third, the one day of June 2026. A list without a rule is never
+whole, and it misleads: in the three rounds of 2025 and 2026 Bank Hapoalim rose each time and El Al fell each time, and the two of 2024 say
+otherwise of both (El Al up 3.7 and 6.4 percent, the bank down 0.8 in the first). Left out by the rule: the strikes of the United States alone over
+Hormuz, in July 2026, which Iran answered at American bases. Five times are no forecast, and the message says so.
+
+Two things about the numbers. The prices kept here lack the Sundays of Tel Aviv, on which it traded until 2026, so in the first three rounds its
+"first close" is two sessions together. And the fall often comes before: the index lost 0.6 to 4.5 percent in the five closes before four of the
+five rounds, so a part of what followed may be relief. That is why the week before is counted as well, and shown on the stock's own page.
 """
 import re
-from datetime import timedelta
+from datetime import datetime, timedelta
 
-STARTS = (("2025-06-13", "יוני 2025"), ("2026-02-28", "פברואר 2026"))      # the earlier wars with Iran, by the day they began
-WEEK = 5                     # closes, for the second number. The prices kept here lack the Sundays of Tel Aviv before 2026, so it is "about a week"
+# The moment each round began, its month, and how long it went on. A moment and not a day: the missiles of Oct 1 2024 came after Tel Aviv had closed
+# and while New York was trading. The last one is the war that goes on now: it is no earlier round of itself (earlier), only of the next one.
+STARTS = (("2024-04-13T20:00:00Z", "אפריל 2024", "לילה אחד"), ("2024-10-01T16:30:00Z", "אוקטובר 2024", "ערב אחד"),
+          ("2025-06-13T00:00:00Z", "יוני 2025", "12 יום"), ("2026-02-28T06:00:00Z", "פברואר 2026", "כ-40 יום"),
+          ("2026-06-07T19:00:00Z", "יוני 2026", "יום אחד"), ("2027-01-02T00:57:00Z", "ינואר 2027", ""))
+WEEK = 5                     # closes, for the week before and the week after: "about a week", and with the holidays of 2024 up to two
 GAP_HOURS = 4                # between two alerts on the war that weigh the same
 WAIT_MIN = 15                # an unread headline on it waits for the reader no longer than that, whatever the pace of the day ...
 CALLS_A_DAY = 12             # ... so many times a day, and then it waits like the rest: a war brings one every few minutes
@@ -52,8 +64,8 @@ _MONEY = re.compile(r"(?<![a-z])(?:ratings?|moody|fitch|deficit|interest|rates?|
 
 
 def no_side(title, category):
-    """Does the headline tell of the fighting, which pulls this kind of stock neither way? Banks: all five rose by the first close both times, and the
-    reader marked them -1 all the same, in 15 of the first 21 headlines of Jan 2 2027 and in two of the three after it was told otherwise: the
+    """Does the headline tell of the fighting, which pulls this kind of stock neither way? Banks: all five rose by the first close in June 2025 and in
+    February 2026, and in the five rounds together it was 18 times of 25. The reader marked them -1 all the same, in 15 of the first 21 headlines of Jan 2 2027 and in two of the three after it was told otherwise: the
     analysis of Bank Hapoalim would have been written from four of them. A rating that is cut, or a deficit, is about money and keeps its mark."""
     return category == "banks" and about(title) and not _MONEY.search(title)
 
@@ -80,21 +92,36 @@ def turn(events, since, at, began=False):
     return max(mine, key=lambda e: (e["weight"], e.get("quality", 0), e["at"]), default=None)
 
 
-def then(book):
-    """What a stock did when the earlier wars began: one (percent to the first close, percent to the fifth) for each of STARTS, None for one from before
-    it was listed. book: its daily closes, {"d", "c"}, dividends taken out."""
+def earlier(at):
+    """The rounds before the one that began at a moment. What began within APART of it is the same war."""
+    return [r for r in STARTS if _moment(r[0]) < at - APART]
+
+
+def _moment(s):
+    return datetime.fromisoformat(s.replace("Z", "+00:00"))
+
+
+def then(book, rounds, closes):
+    """What a stock did in each of these rounds: (percent to the first close after it began, percent to the fifth, percent over the five closes before
+    it), or None for one from before it was listed. book: its daily closes, {"d", "c"}, dividends taken out; closes(day): when that day's trading ends."""
     d, c, out = book.get("d") or [], book.get("c") or [], []
-    for start, _ in STARTS:
-        i = next((k for k, x in enumerate(d) if x >= start), None)
-        out.append(tuple(round((c[i + k] / c[i - 1] - 1) * 100, 1) + 0.0 for k in (0, WEEK - 1)) if i and i + WEEK <= len(c) else None)
+    for start, *_ in rounds:
+        began = _moment(start)
+        near = (began - timedelta(days=1)).date().isoformat()
+        i = next((k for k, x in enumerate(d) if x >= near and closes(x) > began), None)
+        pct = lambda a, b: round((c[a] / c[b] - 1) * 100, 1) + 0.0
+        out.append((pct(i, i - 1), pct(i + WEEK - 1, i - 1), pct(i - 1, i - 1 - WEEK) if i > WEEK else None) if i and i + WEEK <= len(c) else None)
     return out
 
 
-def precedents(rows, pct):
-    """A block for the summary: rows [(name, then(book))], or "" with nobody who was there both times. pct writes a percent."""
-    rows = [(name, got) for name, got in rows if got and all(got)]
+def precedents(rounds, rows, pct):
+    """A block for the summary. rounds: [(month, how long)]; rows: [(name, then(book))], of which only those who were there every time are told, or ""
+    with nobody. pct writes a percent."""
+    rows = [(name, got) for name, got in rows if got and len(got) == len(rounds) and all(got)]
     if not rows:
         return ""
-    return "\n".join([f"🕰 <b>כשפרצו שתי המלחמות הקודמות עם איראן ({' · '.join(m for _, m in STARTS)})</b>",
-                      *[f"• {name}: {' · '.join(pct(a) for a, _ in got)} (אחרי כשבוע: {' · '.join(pct(b) for _, b in got)})" for name, got in rows],
-                      "<i>מהסגירה שלפני ועד הסגירה הראשונה שאחרי; ביוני 2025 בתל אביב אלה יומיים יחד. התחזיות של הבוקר הן לפי ימים רגילים, והמלחמה לא נכנסה לחישוב שלהן. פעמיים זה מעט מדי כדי לדעת מה יקרה הפעם, וזה לא סימן לקנות או למכור.</i>"])
+    return "\n".join(["🕰 <b>מה עשו המניות בסבבי הלחימה הקודמים מול איראן</b>",
+                      "לפי הסדר: " + " · ".join(month + (f" ({lasted})" if lasted else "") for month, lasted in rounds),
+                      *[f"• {name}: {' · '.join(pct(g[0]).replace('+0.0%', '0.0%') for g in got)}" for name, got in rows],
+                      "<i>עד הסגירה הראשונה שאחרי תחילת הסבב, מול הסגירה שלפניו (בתל אביב, לפני 2026, אלה יומיים יחד). התחזיות של הבוקר לא יודעות על המלחמה. "
+                      "אלה מעט מקרים: הם לא אומרים מה יקרה הפעם, וזה לא סימן לקנות או למכור. השבוע שלפני כל סבב והשבוע שאחריו: באתר, בעמוד של כל מניה.</i>"])

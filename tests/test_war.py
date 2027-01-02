@@ -136,25 +136,44 @@ assert "⚠️" in say(dict(told, title="Israel and Iran agree to a ceasefire"))
 assert war.turn([told, dict(told, id="b", weight=5, titleHe="מלחמה")], il(1, 14), scan.parse_iso)["titleHe"] == "מלחמה"
 print("5 ok: a word of caution under the ranges")
 
-# 6. When a war begins: what the stocks did the two times before, from their own closes
+# 6. When a war begins: what the stocks did in the rounds before, from their own closes
+began_at = [datetime.fromisoformat(r[0].replace("Z", "+00:00")) for r in war.STARTS]
+assert all(b - a > war.APART for a, b in zip(began_at, began_at[1:])) and all(len(r) == 3 and r[1] for r in war.STARTS), "in order, and no two of the same war"
+five = ["אפריל 2024", "אוקטובר 2024", "יוני 2025", "פברואר 2026", "יוני 2026"]
+assert [r[1] for r in war.earlier(scan.parse_iso("2027-01-02T01:50:00Z"))] == five, "the war that goes on is no earlier round of itself"
+assert [r[1] for r in war.earlier(scan.parse_iso("2028-01-02T01:50:00Z"))] == [*five, "ינואר 2027"], "but it is one of the next"
 days = lambda start, n: [(datetime.fromisoformat(start) + timedelta(days=k)).date().isoformat() for k in range(n)]
-book = {"d": days("2025-06-11", 8) + days("2026-02-26", 9), "c": [100, 100, 104, 0, 0, 0, 90, 90] + [200, 200, 190, 0, 0, 0, 210, 1, 1]}
-assert war.then(book) == [(4.0, -10.0), (-5.0, 5.0)], war.then(book)          # the first close on the day it began or after it, and the fifth
-assert war.then({"d": days("2026-02-26", 9), "c": [200, 200, 190, 0, 0, 0, 210, 1, 1]}) == [None, (-5.0, 5.0)] and war.then({}) == [None, None]
-assert war.then({"d": days("2025-06-11", 8) + days("2026-02-26", 4), "c": [100] * 12})[1] is None, "the fifth close is not in yet"
-assert str(war.then({"d": days("2025-06-11", 8) + days("2026-02-26", 9), "c": [10000, 10000, 9999.9, 1, 1, 1, 9999.9, 1] + [1] * 9})[0]) == "(0.0, 0.0)", "no minus before a zero"
-text = war.precedents([("א", war.then(book)), ("חדשה", [None, (1.0, 2.0)])], scan.pct)
-assert "• א: " in text and "חדשה" not in text and "יוני 2025 · פברואר 2026" in text and "לא סימן לקנות או למכור" in text and war.precedents([("חדשה", [None, None])], scan.pct) == ""
-other = dict(book, c=[c * 3 if k > 9 else c for k, c in enumerate(book["c"])])
-bars = {"t": {"^TA125.TA": book, "POLI.TA": book, "ESLT.TA": book, "ESLT": other, "PLTR": book, "AMD": book}}
+ends = lambda suffix: lambda d: scan._close_time(datetime.fromisoformat(d), suffix)
+two = [("2025-06-13T00:00:00Z", "יוני 2025", "12 יום"), ("2026-02-28T06:00:00Z", "פברואר 2026", "")]
+d, c = days("2025-06-05", 14) + days("2026-02-20", 15), [80, 81, 80, 90, 90, 90, 90, 100, 104, 1, 1, 1, 90, 90] + [200, 200, 250, 1, 1, 1, 1, 200, 190, 1, 1, 1, 210, 1, 1]
+assert war.then({"d": d, "c": c}, two, ends(".TA")) == [(4.0, -10.0, 25.0), (-5.0, 5.0, -20.0)], "the first close after it began, the fifth, and the five before it"
+assert war.then({"d": d[14:], "c": c[14:]}, two, ends(".TA")) == [None, (-5.0, 5.0, -20.0)] and war.then({}, two, ends(".TA")) == [None, None], "not listed yet"
+assert war.then({"d": d[17:], "c": c[17:]}, two, ends(".TA"))[1] == (-5.0, 5.0, None) and war.then({"d": d[:26], "c": c[:26]}, two, ends(".TA"))[1] is None, "too few closes before it; the fifth is not in yet"
+assert str(war.then({"d": d, "c": [10000] * 8 + [9999.9] * 21}, two, ends(".TA"))[0]) == "(0.0, 0.0, 0.0)", "no minus before a zero"
+# a moment and not a day: on Oct 1 2024 the missiles came when Tel Aviv had closed and New York was trading
+evening, closes = [("2024-10-01T16:30:00Z", "אוקטובר 2024", "ערב אחד")], [100] * 11 + [50] + [75] * 8
+assert [war.then({"d": days("2024-09-20", 20), "c": closes}, evening, ends(x))[0][0] for x in (".TA", "")] == [50.0, -50.0]
+rounds = [r[1:] for r in two]
+text = war.precedents(rounds, [("א", [(4.0, -10.0, 1.0), (-5.0, 5.0, 2.0)]), ("חדשה", [None, (1.0, 2.0, 3.0)]), ("אפס", [(0.0, 1.0, 1.0), (1.0, 1.0, None)])], scan.pct)
+assert "לפי הסדר: יוני 2025 (12 יום) · פברואר 2026\n" in text and "חדשה" not in text and "לא סימן לקנות או למכור" in text and "+0.0%" not in text, text
+assert text.index("+4.0%") < text.index("-5.0%") and "10.0%" not in text and war.precedents(rounds, [("חדשה", [None, None])], scan.pct) == "" and war.precedents(rounds, [("א", [(4.0, 1.0, 1.0)])], scan.pct) == ""
+d = [x for x in days("2024-04-01", 1000) if datetime.fromisoformat(x).weekday() < 5]
+book = {"d": d, "c": [100.0] * len(d)}
+for k, first in enumerate(("2024-04-15", "2024-10-02", "2025-06-13", "2026-03-02", "2026-06-08"), 1):      # the first close of Tel Aviv after each round began
+    book["c"][d.index(first)], book["c"][d.index(first) + 4] = 100.0 + k, 100.0 - k
+other = dict(book, c=[x * 3 if k > 9 else x for k, x in enumerate(book["c"])][::-1])
+bars = {"t": {"^TA125.TA": book, "POLI.TA": book, "ESLT.TA": book, "ESLT": other, "PLTR": book, "AMD": book, "NEW.TA": {"d": d[300:], "c": book["c"][300:]}}}
 site = lambda sid, name, cur, **k: dict({"id": sid, "ticker": sid.upper(), "name": name, "currency": cur, "barDate": "2027-01-01", "reach": {"d": "2027-01-04"}}, **k)
-out = [site("poli", "בנק הפועלים", "ILS"), site("eslt", "אלביט", "ILS", focus=True), site("pltr", "Palantir", "USD", focus=True, barDate="2026-12-31"), site("amd", "AMD", "USD", barDate="2026-12-31")]
+out = [site("poli", "בנק הפועלים", "ILS"), site("eslt", "אלביט", "ILS", focus=True), site("pltr", "Palantir", "USD", focus=True, barDate="2026-12-31"), site("amd", "AMD", "USD", barDate="2026-12-31"),
+       site("new", "חדשה", "ILS")]
 began = dict(told, weight=5)
 load = lambda *a: bars
 kept = scan.war_record(None, out, [began], il(2, 5), load)
 assert (kept["opens"], kept["title"], kept["until"]) == ("2027-01-04", "ארה״ב תקפה באיראן", scan.iso(il(4, 17, 25))) and [r[0] for r in kept["rows"]] == ["ת״א-125", "בנק הפועלים", "אלביט", "Palantir"], kept
+assert kept["months"] == five and kept["lasted"] == ["לילה אחד", "ערב אחד", "12 יום", "כ-40 יום", "יום אחד"] and kept["rows"][2][1] == [(float(k), float(-k), 0.0) for k in range(1, 6)], kept["rows"]
+assert [g[0] for g in kept["rows"][3][1]] == [1.0, 0.0, 3.0, 4.0, 5.0], "New York closed later that evening than Tel Aviv"
 text = scan.war_block(kept, il(2, 9))
-assert [x in text for x in ("ת״א-125", "בנק הפועלים", "אלביט", "Palantir", "AMD")] == [True, True, True, True, False] and text.count("+4.0%") == 4 and "לא נכנסה לחישוב" in text, text
+assert [x in text for x in ("ת״א-125", "בנק הפועלים", "אלביט", "Palantir", "AMD", "חדשה")] == [True, True, True, True, False, False] and text.count("+4.0%") == 4 and "לא יודעות על המלחמה" in text, text
 assert scan.war_block(kept, il(3, 9)) == "" and scan.war_block(kept, il(4, 9)) == text and scan.war_block(None, il(4, 9)) == "", "on the first morning, and when Tel Aviv opens"
 # what opens no record: a turn that is no beginning, one that the last close already knew, and the end of a war, which weighs as much
 for e in (told, dict(began, at=scan.iso(il(1, 12))), dict(began, title="Israel and Iran agree to a ceasefire"), dict(began, kind="opinion")):
@@ -166,6 +185,18 @@ assert scan.war_record(kept, open_, [began], il(4, 12), load) is kept and scan.w
 far = {"at": "2026-06-01T00:00:00Z", "title": "", "opens": "2026-06-01", "until": "2026-06-01T14:25:00Z", "rows": []}
 assert scan.war_record(far, out, [began], il(2, 5), load)["opens"] == "2027-01-04", "another war"
 assert scan.war_record(None, [dict(s, reach=None) for s in out], [began], il(2, 5), load) is None and scan.war_record(None, [], [began], il(2, 5), load) is None
+# The list of rounds was mended while a record stood (on Jan 2 2027 it knew of two): the same record, with every round, once, and never for less than it had
+old = {k: v for k, v in dict(kept, months=["יוני 2025", "פברואר 2026"], rows=[[name, [[3.0, -3.0], [4.0, -4.0]]] for name, _ in kept["rows"]]).items() if k != "lasted"}
+later = dict(began, id="later", at=scan.iso(il(2, 20)), title="Iran fires missiles at Israel again", titleHe="איראן שיגרה שוב")
+fresh = scan.war_record(old, out, [began, later], il(2, 21), load)
+assert fresh == kept and old["months"] == ["יוני 2025", "פברואר 2026"], "only the rounds and their numbers: not the headline, nor the day"
+assert scan.war_record(fresh, out, [began, later], il(2, 21, 15), lambda *a: 1 / 0) is fresh, "and the prices are not read again"
+missing = {"t": {k: v for k, v in bars["t"].items() if k != "PLTR"}}
+for when, prices in ((il(2, 21), lambda *a: {}), (il(2, 21), lambda *a: None), (il(2, 21), lambda *a: missing), (il(4, 18), load)):
+    assert scan.war_record(old, out, [began], when, prices) is old, "no prices, a stock that would be lost, or its day is over"
+assert scan.war_record(old, [], [began], il(2, 21), load) is old
+text = scan.war_block(old, il(4, 9))
+assert "לפי הסדר: יוני 2025 · פברואר 2026\n" in text and text.count("+3.0%") == 4 and "אפריל" not in text, "what is told is what the record holds"
 marked = lambda title, **fx: {"label": "גיאופוליטיקה", "title": title, "effects": dict({"banks": -1, "aviation": -1, "defense": 1}, **fx)}
 strike = marked('ישראל וארה"ב תקפו באיראן; עשרות טילים שוגרו לישראל')
 assert [scan.macro_lean(strike, c) for c in ("banks", "aviation", "defense", "tech")] == [0, -1, 1, 0], "the reader's mark for a bank is not taken from the fighting"
@@ -180,19 +211,22 @@ assert "הרקע" in block("Kratos", "KTOS", "defense", il(4, 12)) and "❓" in 
 alone = lambda b: notify.sharp_block("אל על", -4.7, 2.4, True, index=1.2, market=".TA", behind=b)
 assert "לא זזו איתה.\n💡 הרקע" in alone("מלחמה") and "אז כנראה מדובר בחברה עצמה" not in alone("מלחמה") and "אז כנראה מדובר בחברה עצמה" in alone(""), alone("מלחמה")
 assert "סיבה אפשרית: דוחות" in block("אל על", "ELAL.TA", "aviation", il(4, 10, 20), why="דוחות") and scan.war_behind(None, {"ticker": "ELAL.TA"}, il(4, 10)) == ""
-print("6 ok: what happened the two times before")
+print("6 ok: what happened in the rounds before")
 
-# 7. The morning's analysis knows that the war began after the last close, and what the share did the two times before
+# 7. The morning's analysis knows that the war began after the last close. What the share did before is counted from the prices, and not told to the model
 st = {"id": "poli", "name": "בנק הפועלים", "nameEn": "Bank Hapoalim", "ticker": "POLI.TA", "category": "banks", "status": "traded", "match": ["הפועלים"]}
 last = {"id": "poli", "barDate": "2027-01-01", "history": [{"p": 78.0}, {"p": 79.1}], "changePct": 1.4, "currency": "ILS", "price": 79.1}
 got = scan.war_facts(kept, st, last, il(2, 7))
-assert got == {"headline": "ארה״ב תקפה באיראן", "reported": "2027-01-02 03:00", "earlier_rounds": [
-    {"broke_out": "יוני 2025", "first_close_pct": 4.0, "about_a_week_later_pct": -10.0}, {"broke_out": "פברואר 2026", "first_close_pct": -5.0, "about_a_week_later_pct": 5.0}]}, got
+assert got == {"headline": "ארה״ב תקפה באיראן", "reported": "2027-01-02 03:00"}, got
 ny = {"name": "Kratos", "ticker": "KTOS", "category": "defense"}
-assert set(scan.war_facts(kept, ny, {"barDate": "2026-12-31"}, il(3, 7))) == {"headline", "reported"}, "no prices from then are kept for it"
-for nobody in ((ny | {"category": "chips"}, {"barDate": "2026-12-31"}, il(2, 7)), (ny | {"ticker": None}, {}, il(2, 7)), (st, last, il(4, 18)), (st, dict(last, barDate="2027-01-04"), il(4, 12))):
+iai = {"id": "iai", "name": "התעשייה האווירית", "nameEn": "IAI", "category": "defense", "status": "private", "match": ["התעשייה האווירית"]}
+assert scan.war_facts(kept, ny, {"barDate": "2026-12-31"}, il(3, 7)) == got and scan.war_facts(kept, iai, {}, il(3, 7)) == got, "one that is not traded has no close to be after"
+for nobody in ((ny | {"category": "chips"}, {"barDate": "2026-12-31"}, il(2, 7)), (ny, {}, il(2, 7)), (iai | {"category": "ai"}, {}, il(2, 7)), (iai, {}, il(4, 18)),
+               (st, last, il(4, 18)), (st, dict(last, barDate="2027-01-04"), il(4, 12))):
     assert scan.war_facts(kept, *nobody) is None, nobody
 assert scan.war_facts(None, st, last, il(2, 7)) is None
+traded, private = scan.THESIS_WAR_TRADED, scan.THESIS_WAR_PRIVATE
+assert "{" not in traded + private and "has not traded since" in traded and "price" not in private and all("an open question" in x and x.startswith("- war: ") and x.endswith("score.\n") for x in (traded, private))
 asked = []
 scan.llm_ready = lambda: True
 scan.ask_model = lambda models, system, user, **k: asked.append((system, scan.json.loads(user))) or {"score": 0, "summary": "ניתוח."}
@@ -202,7 +236,10 @@ other_ = [dict(told, id="m1", title="Fed officials backed a rate hike", weight=4
 fight = [dict(e, rule="geopolitics", effects={"banks": -1}) for e in fight]
 assert scan.daily_thesis([st], [last], fight + other_, [], {}, il(2, 7), None, lambda: [], {}, kept)
 system, facts = asked[-1]
-assert facts["war"] == got and facts["price_stats"]["as_of"] == "2027-01-01" and system.count(scan.THESIS_WAR) == 1 and system.index(scan.THESIS_WAR) < system.index("- score: "), "the rule comes with it"
+assert facts["war"] == got and facts["price_stats"]["as_of"] == "2027-01-01" and system.count(traded) == 1 and system.index(traded) < system.index("- score: "), "the rule comes with it"
+assert scan.daily_thesis([iai], [], fight + other_, [], {}, il(2, 7), None, lambda: [], {}, kept) and asked[-1][1]["war"] == got and private in asked[-1][0] and traded not in asked[-1][0], "and another for a company that is not traded"
+assert scan.daily_thesis([st], [last], fight + other_, [], {}, il(2, 7), None, lambda: [], {}, kept)
+system, facts = asked[-1]
 assert [r["headline"] for r in facts["general"]] == [other_[0]["title"]], "a bank reads of the war in its own place, without the reader's -1"
 sky = [dict(fight[0], id="sky", title="המרחב האווירי של ישראל נסגר", weight=4, effects={"banks": -1, "aviation": -1}, at=scan.iso(il(2, 0)))]
 both = {"banks": -1, "aviation": -1, "defense": 1}

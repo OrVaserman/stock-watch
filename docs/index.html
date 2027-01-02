@@ -296,6 +296,9 @@ svg.spark{width:96px;height:30px;flex:none}
 .ptab.fil td:first-child{min-width:118px}
 .ptab.fil td.n .mute{font-size:12px}
 .ptab tr[role="button"]{cursor:pointer}
+.ptab.war td.n,.ptab.war th.n{font-variant-numeric:tabular-nums}
+.ptab th small{display:block;font-size:11px;font-weight:400}
+.ptab.war+.sub{margin-top:8px}
 @media (max-width:560px){.ptab{font-size:13.5px}.ptab th{white-space:normal;font-size:12px;padding:4px 3px}.ptab td{padding:8px 3px}
   .ptab td.n .mute{white-space:normal}.ptab.fil td:first-child{min-width:0}}
 .legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:13px;color:var(--mute)}
@@ -308,7 +311,7 @@ svg.mchart{width:100%;height:150px;display:block}
 .kgrid span{font-size:12.5px;color:var(--mute);line-height:1.3;display:block}
 details.fold>summary{font-size:16px;font-weight:700;cursor:pointer;list-style:none;display:flex;justify-content:space-between;align-items:center;gap:8px}
 details.fold>summary::-webkit-details-marker{display:none}
-details.fold>summary::after{content:"";width:9px;height:9px;border-inline-end:2px solid var(--mute);border-bottom:2px solid var(--mute);transform:rotate(45deg);flex:none;margin-inline-end:4px}
+details.fold>summary::after{content:"";width:9px;height:9px;border-right:2px solid var(--mute);border-bottom:2px solid var(--mute);transform:rotate(45deg);flex:none;margin-inline-end:4px}
 details.fold[open]>summary::after{transform:rotate(-135deg)}
 .jump{position:sticky;top:0;z-index:5;background:var(--bg);padding:6px 0;margin:-6px 0}
 .goal{background:var(--card2);border-radius:10px;padding:10px 12px;font-size:14.5px;line-height:1.5}
@@ -735,16 +738,31 @@ function renderToday(){var p=clear($("todayPanel")),lim=Date.now()-864e5;
   L.forEach(function(g){var u=g.main,d=dirOf(u.impact),b=el("button","trow");b.type="button";
     add(b,el("b",d==="up"?"c-up":d==="down"?"c-down":null,(d==="up"?"▲ ":d==="down"?"▼ ":"")+stockName(u.stockId)),el("span",null,u.titleHe||u.title));
     b.addEventListener("click",function(){if(u.stockId==="macro"){S.type="all";go("feed")}else openStock(u.stockId)});p.appendChild(b)})}
-/* a war that began since Tel Aviv last closed: no forecast on the page knows of it, and this is what the stocks did the two times before */
+/* a war that began since Tel Aviv last closed: no forecast on the page knows of it, and this is what the stocks did in the rounds before.
+   W.months, W.lasted: the rounds; W.rows: [name, [[to the first close, about a week after, the week before], one for each round]] */
+function warShort(m){var p=String(m).split(" ");return (p[0].length>4?p[0].slice(0,3)+"\u05f3":p[0])+(p[1]?" "+p[1].slice(2):"")}
+function warCell(x,unit){var c=el("td","n");c.appendChild(el("span",isNum(x)?tone(x)||null:"mute",isNum(x)?"\u2066"+(x>0?"+":"")+x.toFixed(1)+unit+"\u2069":"\u2013"));return c}
+function warHead(t,L){var h=el("tr");L.forEach(function(x){var c=el("th",x[2]||null,x[0]);if(x[1])c.appendChild(el("small",null,x[1]));h.appendChild(c)});t.appendChild(h)}
+function warRows(){return (S.war&&S.war.rows||[]).filter(function(r){return Array.isArray(r)&&Array.isArray(r[1])&&r[1].every(Array.isArray)})}
+var WAR_FEW="אלה מעט מקרים: הם לא אומרים מה יקרה הפעם, וזה לא סימן לקנות או למכור.",WAR_TWO="בתל אביב, לפני 2026, היום הראשון הוא יומיים יחד, כי ימי ראשון חסרים בנתונים.";
 function renderWar(){var p=clear($("warPanel")),W=S.war;p.hidden=!W||!!S.q||S.cat!=="all";if(p.hidden)return;
   p.appendChild(el("h3",null,"התחזיות כאן לא יודעות על המלחמה"));p.appendChild(el("p",null,W.title+"."));
-  p.appendChild(el("p","sub","זה קרה אחרי הסגירה האחרונה. התחזיות והטווחים באתר מחושבים לפי ימים רגילים, ומניות יכולות לזוז הרבה יותר כשהמסחר ייפתח."));
-  var R=(W.rows||[]).filter(function(r){return Array.isArray(r)&&Array.isArray(r[1])});if(!R.length)return;
-  var d=el("details","fold"),t=el("table","ptab"),h=el("tr");d.appendChild(el("summary",null,"מה המניות עשו כשפרצו שתי המלחמות הקודמות"));
-  [["יום המסחר הראשון"]].concat((W.months||[]).map(function(m){return [m,"n"]})).forEach(function(x){h.appendChild(el("th",x[1]||null,x[0]))});t.appendChild(h);
-  R.forEach(function(r){var tr=el("tr");tr.appendChild(el("td",null,r[0]));r[1].forEach(function(v){var c=el("td","n"),f=function(x){return "\u2066"+(x>0?"+":"")+x.toFixed(1)+"%\u2069"};
-    c.appendChild(el("span",v[0]>0?"c-up":v[0]<0?"c-down":null,f(v[0])));c.appendChild(el("small",null,"שבוע: "+f(v[1])));tr.appendChild(c)});t.appendChild(tr)});
-  d.appendChild(t);d.appendChild(el("p","sub","מהסגירה שלפני ועד הסגירה הראשונה שאחרי, ומתחת עד כשבוע אחרי. ביוני 2025 בתל אביב היום הראשון הוא יומיים יחד. פעמיים זה מעט מדי כדי לדעת מה יקרה הפעם, וזה לא סימן לקנות או למכור."));p.appendChild(d)}
+  p.appendChild(el("p","sub","זה קרה אחרי הסגירה האחרונה. התחזיות והטווחים באתר מחושבים לפי ימים רגילים, ומניות יכולות לזוז הרבה יותר מזה."));
+  var R=warRows();if(!R.length)return;
+  var d=el("details","fold"),t=el("table","ptab war");d.appendChild(el("summary",null,"מה עשו המניות בסבבי הלחימה הקודמים מול איראן"));
+  d.open=!!S.warOpen;d.addEventListener("toggle",function(){S.warOpen=d.open});   /* the page is drawn again every half a minute */
+  warHead(t,[["היום הראשון, באחוזים",""]].concat((W.months||[]).map(function(m,i){return [warShort(m),String((W.lasted||[])[i]||"").replace(" אחד",""),"n"]})));   /* six columns on a phone: everything is short */
+  R.forEach(function(r){var tr=el("tr"),s=active().filter(function(x){return x.name===r[0]})[0];tr.appendChild(el("td",null,r[0]));r[1].forEach(function(v){tr.appendChild(warCell(v[0],""))});
+    if(s){var o=function(){openStock(s.id)};tr.tabIndex=0;tr.setAttribute("role","button");tr.addEventListener("click",o);tr.addEventListener("keydown",function(e){if(e.key==="Enter"||e.key===" "){e.preventDefault();o()}})}
+    t.appendChild(tr)});
+  d.appendChild(t);d.appendChild(el("p","sub","מהסגירה שלפני תחילת הסבב ועד הסגירה הראשונה שאחריה. "+WAR_TWO+" "+WAR_FEW+" לחיצה על מניה מראה גם את השבוע שלפני ואת השבוע שאחרי."));p.appendChild(d)}
+/* the same on a stock's own page, above its forecast: every stock of Tel Aviv, and the defence stocks of New York (war_behind in scan.py) */
+function warBox(s){var W=S.war,p=panel("התחזית כאן לא יודעת על המלחמה"),r=warRows().filter(function(x){return x[0]===s.name})[0];p.className+=" today";
+  p.appendChild(el("p",null,W.title+"."));p.appendChild(el("p","sub","זה קרה אחרי הסגירה האחרונה. הכיוון והטווח שכאן מחושבים לפי ימים רגילים, והמניה יכולה לזוז הרבה יותר מזה."));if(!r)return p;
+  var t=el("table","ptab war");p.appendChild(el("h4","lbl","מה היא עשתה בסבבי הלחימה הקודמים מול איראן"));
+  warHead(t,[["הסבב",""],["שבוע לפני","","n"],["היום הראשון","","n"],["כשבוע אחרי","","n"]]);
+  r[1].forEach(function(v,i){var tr=el("tr"),c=el("td",null,(W.months||[])[i]||"");if((W.lasted||[])[i])c.appendChild(el("small",null,W.lasted[i]));add(tr,c,warCell(v[2],"%"),warCell(v[0],"%"),warCell(v[1],"%"));t.appendChild(tr)});
+  p.appendChild(t);p.appendChild(el("p","sub","שבוע לפני: השינוי בחמש הסגירות שלפני הסבב. היום הראשון וכשבוע אחרי נמדדים מהסגירה האחרונה שלפניו. "+(s.currency==="ILS"?WAR_TWO+" ב-2024, בגלל החגים, \"כשבוע אחרי\" הוא עד שבועיים. ":"")+WAR_FEW));return p}
 function renderAhead(){var p=clear($("aheadPanel")),L=(S.ahead||[]).filter(function(r){var n=daysTo(r.d+"T12:00:00Z");return n!==null&&n>=0&&n<=10&&(!r.s||stock(r.s)&&!stock(r.s).archived)}).slice(0,5);
   p.hidden=!L.length||!!S.q||S.cat!=="all";if(p.hidden)return;p.appendChild(el("h3",null,"מה מתקרב"));
   L.forEach(function(r){var n=daysTo(r.d+"T12:00:00Z"),b=el(r.s?"button":"div","trow");if(r.s){b.type="button";b.addEventListener("click",function(){openStock(r.s)})}
@@ -883,6 +901,7 @@ function renderDetailInner(){var box=clear($("detail")),s=stock(S.sel);
   S.restHost=el("div");main.appendChild(S.restHost);restBox(s);
 
   var f=s.forecast;
+  if(S.war&&f&&f.dir&&(s.currency==="ILS"||s.category==="defense"))main.appendChild(warBox(s));
   if(f&&f.dir){var fp=panel("תחזית לטווח הקצר"),d=dirOf(f.dir),row=el("div","fcbig "+(d==="up"?"c-up":d==="down"?"c-down":""));
     row.appendChild(el("span",null,ARROW[d]+" "+DIR[d]));
     if(isNum(f.confidence)){row.appendChild(meter(f.confidence,d));row.appendChild(el("span","num",Math.round(f.confidence)+"%"))}
