@@ -5,6 +5,7 @@ Collects prices, headlines and crowd sentiment for the stocks in watchlist.json,
 classifies each headline with keyword rules, combines the signals into a score
 with time decay, writes docs/data.json for the site, and sends Telegram alerts.
 """
+import functools
 import hashlib
 import html
 import json
@@ -178,7 +179,7 @@ REPEATS_A_CALL = 4           # of them, headlines that repeat a story already re
 READ_FEW, READ_SOON_MIN = 8, 10      # a call is worth making for so many new stories, or for one that has waited so long
 THESIS_MAX_PER_RUN = 3
 MODEL_SECONDS = 150          # model time allowed per scan, so a slow or busy model never delays prices and alerts
-CLOCK = {"start": 0.0}
+CLOCK = {"start": 0.0, "model": 0.0}      # when the scan began, and the seconds of it spent waiting for the model
 THESIS_V = 3                 # the rules that write an analysis. After a change of them each is written again the next morning, as every day
 THESIS_REDO = {"nvda", "poli"}      # ... and the same day where the older rules were found to say what was no longer so (Dec 31 2026)
 THESIS_NEW_DAYS, THESIS_OLD_DAYS = 14, 135      # a company's news and its earlier news, in days
@@ -1663,6 +1664,20 @@ def count_use(model, what):
     USE.setdefault(model, [0, 0, 0, 0])[what] += 1
 
 
+def waited(fn):
+    """Adds the time of a question to CLOCK["model"]. The morning's analyses make a scan last four minutes while every source answers at once; on
+    Jan 2 2027 such a scan was written down as a slow one, two in a row would have sent the bot to another machine, and four to the owner."""
+    @functools.wraps(fn)
+    def asked(*args, **kw):
+        began = time.monotonic()
+        try:
+            return fn(*args, **kw)
+        finally:
+            CLOCK["model"] = CLOCK.get("model", 0.0) + time.monotonic() - began
+    return asked
+
+
+@waited
 def ask_model(kind, system, user, max_tokens=3000, models=6):
     """One chat request to the configured provider. Returns parsed JSON, or None when unavailable.
     models: how many are asked, one after the other, when they do not answer."""
@@ -5606,7 +5621,7 @@ def study_step(prev, res_info, stocks, today, hour):
 
 def run(now=None):
     now = now or datetime.now(timezone.utc)
-    CLOCK["start"] = time.monotonic()
+    CLOCK.update(start=time.monotonic(), model=0.0)
     net.start()
     watch = load_json(WATCH, {"stocks": []})
     state = load_json(DATA, {})
@@ -6805,11 +6820,11 @@ def run(now=None):
     top_sources = dict(sorted((REACT.get("bySource") or {}).items(), key=lambda kv: -kv[1]["n"])[:15])
     reactions = {k: REACT.get(k) or {} for k in ("byType", "byType3", "byTypeC", "byStock", "byReader")}
     reactions["bySource"] = top_sources
-    took = round(time.monotonic() - CLOCK["start"])
-    if took >= SLOW_SCAN or SEARCH["cut"] or net.dropped():          # the limits of net.py keep a slow network from showing in the time alone
-        state["slowScans"] = ((state.get("slowScans") or []) + [{"at": iso(now), "n": scan_n, "sec": took, "on": net.spent(), **({"cut": SEARCH["cut"]} if SEARCH["cut"] else {}),
+    took, asking = round(time.monotonic() - CLOCK["start"]), round(CLOCK["model"])
+    if took - asking >= SLOW_SCAN or SEARCH["cut"] or net.dropped():          # the limits of net.py keep a slow network from showing in the time alone
+        state["slowScans"] = ((state.get("slowScans") or []) + [{"at": iso(now), "n": scan_n, "sec": took - asking, "on": net.spent(), **({"cut": SEARCH["cut"]} if SEARCH["cut"] else {}),
                                                                   **({"gone": net.dropped()} if net.dropped() else {})}])[-30:]
-    public = {"meta": {"lastRun": iso(now), "took": took, "newEvents": len(new_events), "alertSent": sent,
+    public = {"meta": {"lastRun": iso(now), "took": took, "asking": asking, "newEvents": len(new_events), "alertSent": sent,
                        "telegram": telegram_state(), "newsPaused": NEWS["paused"], "sources": sources_state,
                        "newYork": {s["ticker"]: {"got": (dual.get(s["ticker"]) or {}).get("got"),
                                                  "day": ((dual.get(s["ticker"]) or {}).get("away") or {}).get("d", [None])[-1]}

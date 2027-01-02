@@ -122,6 +122,15 @@ go()
 assert [r["n"] for r in state()["slowScans"]] == [1, 2, 5] and not flag.exists(), "one slow scan by the clock"
 scan.SLOW_SCAN = limit
 go()
+# the time the model takes to write is not a slow network
+scan.CLOCK["model"] = 0.0
+assert scan.waited(lambda a, b=0: (time.sleep(0.05), a + b)[1])(1, b=2) == 3 and 0.05 <= scan.CLOCK["model"] < 1
+limit, scan.SLOW_SCAN, thesis, n = scan.SLOW_SCAN, 1, scan.daily_thesis, len(state()["slowScans"])
+scan.daily_thesis = lambda *a, **k: scan.waited(time.sleep)(1.2) or False
+go()
+meta = json.loads(scan.DATA.read_text(encoding="utf-8"))["meta"]
+assert meta["took"] >= 1 and meta["asking"] >= 1 and len(state()["slowScans"]) == n, "a morning of analyses"
+scan.SLOW_SCAN, scan.daily_thesis = limit, thesis
 # searches that never answer: given up after three, not counted as searches that found nothing, and the scan is a slow one
 runs_before, hang = {k: v[0] for k, v in state()["qstats"].items()}, threading.Event()
 
