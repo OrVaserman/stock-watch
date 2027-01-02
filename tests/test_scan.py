@@ -1668,6 +1668,8 @@ made = [law("macro", "Trump refuses to sign chip export bill", "2026-12-27T21:39
 done_ = [law("amd", "Why AMD Is Slipping as the Chip Export Bill Becomes Law", "2026-12-29T14:50:00Z", "kalkine"), law("macro", "Chip Export Bill Becomes Law Without Trump's Signature", "2026-12-31T09:35:00Z", "BigGo")]
 desk = again_("macro", "Donald Trump says he will not sign US export controls bill on chips; what will happen if he does not veto the bill by January 8", "geopolitics", "2027-01-02T04:40:00Z")
 assert retold_day(desk, made + done_) == "2026-12-27" and retold_day(dict(desk, title="US House passes bill to tighten chip export controls"), made + done_) == "2026-12-22"
+veto = law("macro", "Trump says will not veto US chip export control bill", "2026-12-24T19:54:00Z", "Barron's")
+assert retold_day(desk, [veto, *made, *done_]) == "2026-12-27", "what he said three days before was another thing"
 assert retold_day(desk, made + done_[:1]) == "" == retold_day(desk, done_), "one outlet is not enough, and it must have been told before"
 assert retold_day(dict(desk, at="2026-12-31T20:00:00Z"), made + done_) == "", "on the day it becomes law both may be news"
 assert retold_day(dict(desk, at="2027-01-20T04:40:00Z"), made + done_) == "", "weeks later Congress may pass another"

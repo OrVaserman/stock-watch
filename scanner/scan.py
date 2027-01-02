@@ -2363,7 +2363,8 @@ def mark_retold(new_events, archive, stocks_by_id, dates, recent=()):
             mine = about(title)
             same = [(s, x) for s, x in ((law_stage(x["title"]), x) for x in kept if not x.get("past")) if s and len(mine & about(bare_title(x["title"], x.get("source", "")))) >= LAW_SAME]
             done = {x.get("source") for s, x in same if s == 3 and timedelta(days=1) <= at - parse_iso(x["at"]) < timedelta(days=LAW_DAYS)}      # a law concerns many
-            then = [x["at"] for s, x in same if s == stage and x["stockId"] == sid and at - parse_iso(x["at"]) > RETOLD_FROM]
+            word = next((w for w in ("sign", "veto") if w in title.lower()), "")          # he said on Dec 24 that he would not veto, and on the 27th that he would not sign
+            then = [x["at"] for s, x in same if s == stage and x["stockId"] == sid and word in x["title"].lower() and at - parse_iso(x["at"]) > RETOLD_FROM]
             if len(done) >= 2 and then:
                 e["first"] = min(then)
                 continue
