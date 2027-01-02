@@ -1744,7 +1744,7 @@ Return only JSON: {"items":[{"i":<index>,"relevant":<true|false>,"type":<one of:
 Rules:
 - relevant=false when the headline is not really about this company (a person with the same name, another firm), is a duplicate rewording of general chatter, or has no bearing on its value. For company "macro", relevant=true only for real events that move markets: central bank decisions, inflation data, war or ceasefire, export rules, large government budgets.
 - weight is materiality relative to company size: 1 routine mention, 2 minor, 3 meaningful, 4 major (large contract, results far from expectations, IPO date or price set), 5 exceptional.
-- For company "macro" a war is weighed by its turns. Israel joins it or is attacked, a front opens, a ceasefire begins or breaks: 4; a war begins or ends: 5. One more day of fighting like those before it, a threat or a talk about it is 2, and an article on what it does to prices is 2 or 3. In "effect" never say that the local market will fall because of a war: when Israel struck Iran in June 2025 and in February 2026, Tel Aviv's index, its banks and its defense stocks rose on the first close after, and El Al fell. Say what the effect depends on.
+- For company "macro" a war is weighed by its turns. Israel joins it or is attacked, a front opens, a ceasefire begins or breaks: 4; a war begins or ends: 5. One more day of fighting like those before it, a threat or a talk about it is 2, and an article on what it does to prices is 2 or 3. In "effect" name no direction for the local market or for the banks because of a war: say what it depends on.
 - A dividend declared or approved is type "dividend", dir 0. Weigh it by its share of marketCap: under 1% is 1, about 1-3% is 2, 3% or more is 4. The price drops by it on the ex-dividend day, which is no loss.
 - Results that only match expectations are weight 2 even if called a record. An acquisition is not automatically positive for the buyer: an expensive or debt-funded one is 0 or -1.
 - type "statement" is a public statement by the company's CEO, founder, chair or controlling shareholder: a post on X, an essay, an interview, testimony. Read what was actually said. A leader calling to slow, pause or restrict the company's own industry, warning about demand, hinting at dilution or a sale of shares, or changing strategy is weight 3 or more, and usually -1 even when it sounds responsible, because it lowers growth expectations. Routine promotional remarks are weight 1.
@@ -2436,10 +2436,13 @@ def refine_with_model(candidates, stocks_by_id, granted=None, waits=None, ripe=N
         # READ_IDLE_MIN minutes, so new headlines never wait much longer than that while the day's calls last; and one
         # when a headline would ring on its keyword, about two a day: of eight such that the reader got to from Dec 24
         # to 31, 2026, it found one worth an alert
-        elif not (calls == 0 and CALLS.get("read", 0) < read_cap() and (reader_idle() or any(e.get("important") for e in fresh)
-                                                                           or (any(war.unread(e) for e in fresh) and reader_idle(minutes=war.WAIT_MIN)))) \
+        elif not (calls == 0 and CALLS.get("read", 0) < read_cap() and (reader_idle() or any(e.get("important") for e in fresh))) \
                 and (CALLS.get("read", 0) >= classify_allowance() or (ripe and not ripe(fresh))):
-            break
+            # and war.CALLS_A_DAY times a day news of the war is read ahead of the pace, a quarter of an hour after the last call
+            if calls or CALLS.get("read", 0) >= read_cap() or CALLS.get("war", 0) >= war.CALLS_A_DAY or not reader_idle(minutes=war.WAIT_MIN) \
+                    or not any(war.unread(e) for e in fresh):
+                break
+            CALLS["war"] = CALLS.get("war", 0) + 1
         chunk = fresh[:CLASSIFY_BATCH]
         chunk += again[:min(REPEATS_A_CALL, CLASSIFY_BATCH - len(chunk))]
         taken = {id(e) for e in chunk}
@@ -3919,21 +3922,25 @@ def reach_block(stocks_out, forecasts, now, events=()):
     return "\n".join(["📐 <b>היכן צפויה הסגירה היום</b>", *rows, f"<i>בערך {ranges.model.RANGE_IN} מכל 100 סגירות נופלות בתוך טווח כזה. {said}הטווח של שאר המניות מופיע באתר.</i>"])
 
 
-def war_since_close(stocks_out, events, load=None):
-    """A war that began after Tel Aviv's last close: {"at", "title", "opens": the day Tel Aviv trades next, "rows": [[name, war.then]]: what its
-    stocks and the owner's main ones did the two times before}, or None. None of the forecasts and ranges knows of it until that day closes."""
+def war_record(rec, stocks_out, events, now, load=None):
+    """The last war that began after a close of Tel Aviv, kept from scan to scan: {"at", "title", "opens": the day Tel Aviv trades next, "until":
+    when that day closes, "rows": [[name, war.then]]: what its stocks and the owner's main ones did the two times before}. Until then no
+    forecast and no range here knows of it. A new one is opened by the reader's 5 for a fact about a war (war.turn), and not within
+    war.APART of the last: the same war is told of again and again."""
     ta = [s for s in stocks_out if s.get("currency") == "ILS" and s.get("barDate")]
-    if not ta:
-        return None
-    e = war.turn(events, max(_close_time(datetime.fromisoformat(s["barDate"]).replace(tzinfo=IL), ".TA") for s in ta), parse_iso)
-    if not e or e["weight"] < 5:
-        return None
+    if not ta or (rec and now - parse_iso(rec["at"]) < war.APART):
+        return rec
+    closed = max(_close_time(datetime.fromisoformat(s["barDate"]).replace(tzinfo=IL), ".TA") for s in ta)
+    e = war.turn(events, min(closed, now), parse_iso, began=True)
+    opens = min((s["reach"]["d"] for s in ta if (s.get("reach") or {}).get("d")), default="")
+    if not e or not opens:
+        return rec
     bars = ((load or research.load)(research.BARS, {}) or {}).get("t") or {}
     mine = [s for s in stocks_out if not s.get("muted") and (s in ta or s.get("focus"))]
     book = lambda s: bars.get(f"{s.get('ticker')}{'.TA' if s in ta else ''}") or {}          # Elbit is there twice: by its price in New York too
     rows = [["ת״א-125", war.then(bars.get("^TA125.TA") or {})], *[[s["name"], war.then(book(s))] for s in mine]]
-    return {"at": e["at"], "title": (e.get("titleHe") or e["title"]).rstrip(" ."), "opens": min((s["reach"]["d"] for s in ta if (s.get("reach") or {}).get("d")), default=""),
-            "months": [m for _, m in war.STARTS], "rows": [[name, got] for name, got in rows if got and all(got)]}
+    return {"at": e["at"], "title": (e.get("titleHe") or e["title"]).rstrip(" ."), "opens": opens, "months": [m for _, m in war.STARTS],
+            "until": iso(_close_time(datetime.fromisoformat(opens).replace(tzinfo=IL), ".TA")), "rows": [[name, got] for name, got in rows if got and all(got)]}
 
 
 def war_block(began, now):
@@ -5554,7 +5561,7 @@ def run(now=None):
     CALLS.clear()
     MENDED.clear()
     if (state.get("calls") or {}).get("day") == today_il:
-        CALLS.update({k: int(v) for k, v in state["calls"].items() if k in ("read", "backfill", "judge", "record", "slips", "mend", "late")})
+        CALLS.update({k: int(v) for k, v in state["calls"].items() if k in ("read", "backfill", "judge", "record", "slips", "mend", "late", "war")})
     use_days = dict(state.get("modelUse") or {})
     USE.clear()
     USE.update({m: list(v) for m, v in (use_days.get(today_il) or {}).items()})
@@ -6586,7 +6593,8 @@ def run(now=None):
     elif held:
         night, held = [dict(r, text=right_word(r["text"], r["text"])) for r in held], []
     digest_key = f"{today_il}-{hour_il}"
-    began = safe(war_since_close, stocks_out, events)
+    state["war"] = safe(war_record, state.get("war"), stocks_out, events, now, default=state.get("war"))
+    began = state["war"] if state["war"] and now < parse_iso(state["war"]["until"]) else None
     message, summary = None, []
     if first_run:
         parts_msg = [f"✅ <b>מעקב המניות הופעל</b>\n{len(stocks_out)} מניות במעקב. מעכשיו יגיעו לכאן התראות וסיכומים."]
@@ -6727,7 +6735,7 @@ def run(now=None):
                "outsideLog": {k: v for k, v in out_log.items() if k in stocks_by_id},
                "kpi": kpis, "research": state.get("research"), "study": state.get("study"), "dual": dual, "ending": state.get("ending"),
                "backfill": state.get("backfill"), "more": state.get("more"), "slowScans": state.get("slowScans") or [], "newsFrom": state.get("newsFrom"),
-               "checkup": state.get("checkup"), "gaps": state.get("gaps") or []}
+               "checkup": state.get("checkup"), "gaps": state.get("gaps") or [], "war": state.get("war")}
     # a refused key can only be fixed in GitHub's secrets, which a running job does not see: ask the loop
     # to hand over to a fresh run soon, so a corrected key takes effect within about 20 minutes
     flag = Path(os.environ.get("RESTART_FLAG", "/tmp/stock-watch-restart"))

@@ -87,10 +87,21 @@ def read(minutes, *events):
 
 assert read(war.WAIT_MIN - 2, fresh(YES[0])) == 0 and read(war.WAIT_MIN + 1, fresh(YES[0])) == 1
 assert read(war.WAIT_MIN + 1, fresh("Fed officials differ on rates")) == 0, "the rest keep to the pace"
-scan.CALLS["read"] = 10 ** 6
-before = len(asked)
-scan.refine_with_model([fresh(YES[1])], {}, waits=lambda e: True, ripe=lambda new: True)
-assert len(asked) == before, "a day's calls are a day's calls"
+assert read(war.WAIT_MIN + 1, fresh(YES[0])) == 1 and scan.CALLS["war"] == 1 and scan.CALLS["read"] == 51, "counted by itself as well"
+
+
+def spent(**k):
+    asked.clear()
+    scan.CALLS.clear()
+    scan.CALLS.update(k)
+    scan.LLM["ok"] = (datetime.now(UTC) - timedelta(minutes=war.WAIT_MIN + 1)).isoformat(timespec="seconds")
+    scan.LLM.pop("readAt", None)
+    scan.refine_with_model([fresh(YES[1])], {}, waits=lambda e: True, ripe=lambda new: True)
+    return len(asked)
+
+
+assert spent(read=10 ** 6) == 0, "a day's calls are a day's calls"
+assert spent(read=50, war=war.CALLS_A_DAY) == 0 and spent(read=50, war=war.CALLS_A_DAY - 1) == 1, "so many a day out of pace"
 assert "a war is weighed by its turns" in scan.CLASSIFY_SYSTEM
 print("3 ok: read without waiting for the pace")
 
@@ -133,15 +144,22 @@ bars = {"t": {"^TA125.TA": book, "POLI.TA": book, "ESLT.TA": book, "ESLT": other
 site = lambda sid, name, cur, **k: dict({"id": sid, "ticker": sid.upper(), "name": name, "currency": cur, "barDate": "2027-01-01", "reach": {"d": "2027-01-04"}}, **k)
 out = [site("poli", "בנק הפועלים", "ILS"), site("eslt", "אלביט", "ILS", focus=True), site("pltr", "Palantir", "USD", focus=True, barDate="2026-12-31"), site("amd", "AMD", "USD", barDate="2026-12-31")]
 began = dict(told, weight=5)
-show = lambda when, e=began, rows=out: scan.war_block(scan.war_since_close(rows, [e], load=lambda *a: bars), when)
-text = show(il(2, 9))
-assert [x in text for x in ("ת״א-125", "בנק הפועלים", "אלביט", "Palantir", "AMD")] == [True, True, True, True, False] and text.count("+4.0%") == 4, text
-assert show(il(3, 9)) == "" and show(il(4, 9)) == text, "on the first morning, and when Tel Aviv opens"
-assert show(il(2, 9), told) == "" and show(il(2, 9), dict(began, at=scan.iso(il(1, 12)))) == "", "a turn that is no beginning, or one that the last close already knew"
-kept = scan.war_since_close(out, [began], load=lambda *a: bars)
-assert kept["opens"] == "2027-01-04" and kept["title"] == "ארה״ב תקפה באיראן" and [r[0] for r in kept["rows"]] == ["ת״א-125", "בנק הפועלים", "אלביט", "Palantir"]
-after = [dict(s, barDate="2027-01-04") for s in out]
-assert scan.war_since_close(after, [began], load=lambda *a: bars) is None, "once Tel Aviv has closed on it, it is in the prices"
+load = lambda *a: bars
+kept = scan.war_record(None, out, [began], il(2, 5), load)
+assert (kept["opens"], kept["title"], kept["until"]) == ("2027-01-04", "ארה״ב תקפה באיראן", scan.iso(il(4, 17, 25))) and [r[0] for r in kept["rows"]] == ["ת״א-125", "בנק הפועלים", "אלביט", "Palantir"], kept
+text = scan.war_block(kept, il(2, 9))
+assert [x in text for x in ("ת״א-125", "בנק הפועלים", "אלביט", "Palantir", "AMD")] == [True, True, True, True, False] and text.count("+4.0%") == 4 and "לא נכנסה לחישוב" in text, text
+assert scan.war_block(kept, il(3, 9)) == "" and scan.war_block(kept, il(4, 9)) == text and scan.war_block(None, il(4, 9)) == "", "on the first morning, and when Tel Aviv opens"
+# what opens no record: a turn that is no beginning, one that the last close already knew, and the end of a war, which weighs as much
+for e in (told, dict(began, at=scan.iso(il(1, 12))), dict(began, title="Israel and Iran agree to a ceasefire"), dict(began, kind="opinion")):
+    assert scan.war_record(None, out, [e], il(2, 5), load) is None, e
+# through the day it opens it stays, though the last bar is today's by then; and the same war, told of again, opens no other
+open_ = [dict(s, barDate="2027-01-04") for s in out]
+again = dict(began, id="again", at=scan.iso(il(5, 22)))
+assert scan.war_record(kept, open_, [began], il(4, 12), load) is kept and scan.war_record(kept, [dict(s, barDate="2027-01-05", reach={"d": "2027-01-06"}) for s in out], [began, again], il(6, 8), load) is kept
+far = {"at": "2026-06-01T00:00:00Z", "title": "", "opens": "2026-06-01", "until": "2026-06-01T14:25:00Z", "rows": []}
+assert scan.war_record(far, out, [began], il(2, 5), load)["opens"] == "2027-01-04", "another war"
+assert scan.war_record(None, [dict(s, reach=None) for s in out], [began], il(2, 5), load) is None and scan.war_record(None, [], [began], il(2, 5), load) is None
 assert scan.macro_lean({"label": "הסלמה ביטחונית"}, "banks") == 0 and scan.macro_lean({"label": "הסלמה ביטחונית"}, "defense") == 1
 print("6 ok: what happened the two times before")
 print("ALL OK")

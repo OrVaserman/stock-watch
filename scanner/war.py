@@ -10,10 +10,12 @@ A war makes hundreds of headlines a day, and it is known to the owner from elsew
 papers that are read anyway are looked through. An alert on it is followed by another only when that is weightier or GAP_HOURS later;
 the rest are on the site and in the next summary. And the reader is told to keep a 4 for a turn: one more day of fighting is a 2.
 
-What a war does to prices is easily guessed wrong. The bot's rule and its instructions had banks fall on an escalation. But on the first
-close after Israel struck Iran, in June 2025 and again in February 2026, all five banks of Tel Aviv that are followed here rose, by 1 to 6
-percent, as did the index and the four defence stocks, and El Al fell. So a bank leans neither way now, and when a war begins the
-morning summary tells what each stock did those two times. Two times are no forecast, and the message says so.
+What a war does to prices is easily guessed wrong. The bot's rule and its instructions had banks fall on an escalation. But by the first
+close that is kept here after Israel struck Iran, in June 2025 (two sessions of Tel Aviv together, for the feed had no Sundays) and in
+February 2026, all five banks of Tel Aviv that are followed rose, by 1 to 6 percent, as did the index and the four defence stocks, and
+El Al fell. So a bank leans neither way now, and when a war begins the morning summary tells what each stock did those two times. Two
+times are no forecast, and the message says so. The two dates were typed by hand; a headline of Jan 2 2027 speaks of "the two previous wars with Iran",
+and the closes before them were those of ordinary days, but for the index of June 12 2025, which was down 1.8 percent on rumours of what came.
 """
 import re
 from datetime import timedelta
@@ -21,7 +23,9 @@ from datetime import timedelta
 STARTS = (("2025-06-13", "יוני 2025"), ("2026-02-28", "פברואר 2026"))      # the earlier wars with Iran, by the day they began
 WEEK = 5                     # closes, for the second number. The prices kept here lack the Sundays of Tel Aviv before 2026, so it is "about a week"
 GAP_HOURS = 4                # between two alerts on the war that weigh the same
-WAIT_MIN = 15                # an unread headline on it waits for the reader no longer than that, whatever the pace of the day
+WAIT_MIN = 15                # an unread headline on it waits for the reader no longer than that, whatever the pace of the day ...
+CALLS_A_DAY = 12             # ... so many times a day, and then it waits like the rest: a war brings one every few minutes
+APART = timedelta(days=60)   # a headline that says again that a war began, within so long of the last one, tells of the same war
 
 _SIDE = r"(?<![a-z])(?:iran(?:ians?)?|tehran|hezbollah|hizbollah|houthis?|hamas|hormuz)(?![a-z])"
 _ACT = (r"(?<![a-z])(?:(?:air)?strikes?|struck|attack(?:s|ed|ing)?|bomb(?:s|ed|ings?|ardment)?|missiles?|rockets?|explosions?|blasts?|war|"
@@ -52,10 +56,12 @@ def spoken_for(e, log, now, at):
         t["s"] == "macro" and about(t["t"]) and now - at(t["at"]) < timedelta(hours=GAP_HOURS) and t.get("w", 1) >= e.get("weight", 1) for t in log or [])
 
 
-def turn(events, since, at):
-    """The weightiest turn of the war since a moment, as the reader found it (a fact that weighs 4 or 5), or None."""
+def turn(events, since, at, began=False):
+    """The weightiest turn of the war since a moment, as the reader found it (a fact that weighs 4 or 5), or None. began: only one that weighs 5
+    and is not about a ceasefire, whose end weighs as much as its beginning."""
     mine = [e for e in events if e.get("stockId") == "macro" and e.get("classifiedBy") == "model" and e.get("kind") == "fact" and e.get("weight", 1) >= 4
-            and (about(e.get("title")) or (CALM.search(e.get("title") or "") and re.search(f"{_SIDE}|{_SIDE_HE}", e["title"], re.I))) and at(e["at"]) > since]
+            and (about(e.get("title")) or (CALM.search(e.get("title") or "") and re.search(f"{_SIDE}|{_SIDE_HE}", e["title"], re.I))) and at(e["at"]) > since
+            and (not began or (e["weight"] >= 5 and about(e["title"])))]
     return max(mine, key=lambda e: (e["weight"], e.get("quality", 0), e["at"]), default=None)
 
 
