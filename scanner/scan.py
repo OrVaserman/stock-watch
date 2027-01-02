@@ -1352,7 +1352,9 @@ HE_FIX = [(r"אנווידיה|אנבידיא|אנוידיה|(?<![א-ת])נביד
           (r"אנדוריל|אנדוריאל", "אנדוריל"), (r"קארמן", "קרמן"),
           (r"(?<![א-ת])([ובלהמשכ]{1,2})אד(?:ב|וו)א?נסד מיקרו ד[א-ת']+", r"\1-AMD"), (r"אד(?:ב|וו)א?נסד מיקרו ד[א-ת']+", "AMD"),
           (r"דוגמניות", "מודלים"), (r"\bדגם (?=פנימי|חדש|שפה|בינה|ה-?AI)", "מודל "),
-          (r"הפדרל ריזרב", "הפד"),
+          (r"הפדרל ריזרב", "הפד"), (r"(?<![א-ת])(?:קאתי|קייטי|קאטי) ווד(?![א-ת])", "קתי ווד"), (r"מייקל (?:בורי|בארי)(?![א-ת])", "מייקל ברי"),
+          (r"(?<![א-ת])פלמר לאקי", "פאלמר לאקי"),
+          (r"(?<![א-ת])([ובלמשכה]{0,2})מקקים(?![א-ת])", r"\1מקרים"),        # "two cockroaches prove nothing", in an analysis of Jan 2 2027
           (r"\s+([,.:;!?])", r"\1"), (r"[ \t]{2,}", " ")]
 
 
@@ -1879,7 +1881,7 @@ First settle the state of things: for each matter that changed along the way (th
 Return only JSON: {"now":[<up to 6 such lines>],"score":<-100..100, overall lean>,"summary":<3-5 sentences>,"bull":[<2-4 specific points>],"bear":[<2-4 specific points>],"watch":[<2-4 concrete things that would change the view>]}""".replace("{glossary}", GLOSSARY)
 
 
-THESIS_WAR = """- war: fighting with Iran broke out after this share's last close. The share has not traded since, so price_stats are from before it. Say so in one sentence of the summary, together with where it reaches this company's own business (flights and bookings, orders and deliveries, staff called up, credit losses): as a fact when a headline tells it, otherwise as an open question, and never as a forecast of the price. earlier_rounds, when given, are this share's own changes, to the first close after two earlier rounds broke out and to about a week after it. If you use them, give both rounds and say that two cases prove nothing. The war by itself is no reason for a high or a low score.
+THESIS_WAR = """- war: fighting with Iran broke out after this share's last close. The share has not traded since, so price_stats are from before it. Say so in one sentence of the summary, together with where it reaches this company's own business (flights and bookings, orders and deliveries, staff called up, credit losses): as a fact when a headline tells it, otherwise as an open question, and never as a forecast of the price. earlier_rounds, when given, are this share's own changes, to the first close after two earlier rounds broke out and to about a week after it. If you use them, give the same figures for both rounds (the first close, or the first close and the week), draw no trend from them, and say that two cases prove nothing. The war by itself is no reason for a high or a low score.
 """
 
 
@@ -2992,13 +2994,24 @@ def daily_thesis(watch_stocks, stocks_out, events, forecasts, analysis, now, clo
         except (TypeError, ValueError):
             score = 0
         # the same tidying the headline readings get: the analysis of Dec 21 for Bank Hapoalim carried Arabic letters
-        analysis[st["id"]] = {"score": score, "summary": clean_he(str(got["summary"]))[:1500],
-                              "bull": [clean_he(str(x))[:300] for x in (got.get("bull") or [])][:4],
-                              "bear": [clean_he(str(x))[:300] for x in (got.get("bear") or [])][:4],
-                              "watch": [clean_he(str(x))[:300] for x in (got.get("watch") or [])][:4],
+        points = lambda k: [x for x in (clean_he(str(x))[:300] for x in (got.get(k) or [])) if HEB_RE.search(x)][:4]       # a lesser model copies a headline
+        analysis[st["id"]] = {"score": score, "summary": clean_he(str(got["summary"]))[:1500], "bull": points("bull"), "bear": points("bear"), "watch": points("watch"),
                               "now": [clean_he(str(x))[:200] for x in (got.get("now") if isinstance(got.get("now"), list) else [])][:6],
                               "updatedAt": iso(now), "source": "model", "v": THESIS_V}
         changed = True
+    return changed
+
+
+def tidy_theses(analysis):
+    """The analyses kept go through clean_he and right_word in every scan, as the headlines do: a slip that is known today is put right in what was
+    written yesterday. Returns True when a word changed."""
+    changed = False
+    for a in analysis.values():
+        for k in ("summary", "bull", "bear", "watch") if isinstance(a, dict) and a.get("source") == "model" else ():
+            was = a.get(k)
+            new = [right_word(clean_he(str(x)), str(x)) for x in was] if isinstance(was, list) else right_word(clean_he(was), was) if isinstance(was, str) else was
+            if new != was:
+                a[k], changed = new, True
     return changed
 
 
@@ -6445,6 +6458,7 @@ def run(now=None):
         state["backfill"]["retold"] = state["backfill"].get("retold", []) + [sid for sid in retell if (analysis.get(sid) or {}).get("v") == THESIS_V]
     may_ring = {e["id"] for e in new_events if e.get("important") and not (stocks_by_id.get(e["stockId"]) or {}).get("muted")}
     read_over = safe(proof_theses, state, analysis, now)
+    fresh_thesis = safe(tidy_theses, analysis) or fresh_thesis
     if (MEND_LIVE and safe(mend, events, analysis, may_ring, state, now)) or fresh_thesis or read_over:
         ANALYSIS.write_text(research.to_json(analysis, indent=1, separators=(",", ": ")), encoding="utf-8")
     for out in stocks_out:

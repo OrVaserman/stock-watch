@@ -76,6 +76,12 @@ assert scan.daily_thesis(two, [], loud, [], a, now + timedelta(days=1), None, la
 scan.ask_model = lambda *x, **k: {"now": "הכול בסדר", "score": 1, "summary": "ניתוח."}
 a = {}
 assert scan.daily_thesis(two[:1], [], loud, [], a, now, None, lambda: [], {}) and a["nvda"]["now"] == [], "an answer of another shape does no harm"
+# a point that holds no Hebrew is a headline copied, and is left out; known slips are put right in what is kept as well
+scan.ask_model = lambda *x, **k: {"score": 1, "summary": "שני מקקים אינם מעידים על הכלל.", "bull": ["Kratos completes SRR for US Space Force", "קאתי ווד קנתה מניות"], "bear": [], "watch": []}
+a = {}
+assert scan.daily_thesis(two[:1], [], loud, [], a, now, None, lambda: [], {}) and a["nvda"]["bull"] == ["קתי ווד קנתה מניות"] and a["nvda"]["summary"].startswith("שני מקרים"), a
+kept = {"x": {"source": "model", "summary": "שני מקקים אינם מעידים.", "bull": ["מייקל בורי מכר"], "watch": None}, "y": {"source": "claude", "summary": "מקקים"}, "z": None}
+assert scan.tidy_theses(kept) and kept["x"]["summary"] == "שני מקרים אינם מעידים." and kept["x"]["bull"] == ["מייקל ברי מכר"] and kept["y"]["summary"] == "מקקים" and not scan.tidy_theses(kept)
 print("3 ok: written again by the new rules")
 
 # ---- 4. the archive learns that a story was an old one, and unlearns it
