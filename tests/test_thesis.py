@@ -61,6 +61,7 @@ asked = []
 scan.ask_model = lambda models, system, user, **k: asked.append((system, json.loads(user))) or {
     "now": ["הואנג חזר לתפקיד (24.11)"], "score": 10, "summary": "ניתוח.", "bull": ["א"], "bear": [], "watch": []}
 scan.llm_ready = lambda: True
+scan.THESIS_REDO = {"nvda"}      # whoever is on the list today
 written = lambda hours, v: {"summary": "ישן", "updatedAt": scan.iso(now - timedelta(hours=hours)), "source": "model", "v": v}
 two = [by_id["nvda"], dict(by_id["nvda"], id="amd", name="AMD", nameEn="Advanced Micro Devices", ticker="AMD")]
 a = {"nvda": written(9, scan.THESIS_V - 1), "amd": written(9, scan.THESIS_V - 1)}
