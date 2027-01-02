@@ -2949,7 +2949,7 @@ def event_id(stock_id, title):
 
 SOURCE_CAP = 10              # new items one extra source may add in one scan; the rest wait for the next
 SOURCE_FIRST_HOURS = 3       # a source read for the first time brings only what is this fresh, not days of backlog
-SOURCE_NAMES = dict({f["id"]: f["name"] for f in sources.FEEDS}, finnhub="Finnhub", x="X")
+SOURCE_NAMES = dict({f["id"]: f["name"] for f in [*sources.FEEDS, *sources.SITES]}, finnhub="Finnhub", x="X")
 FEED_TRIES, FEED_REST = 4, 6          # after so many refusals in a row a feed is asked again only every so many hours
 SLOW_SCAN = 240                       # seconds: a scan that took longer is written down, with the sources that were slow in it
 FEED_SECONDS = 30                     # and all of them together have so long to answer; one that does not counts as two refusals
@@ -3020,7 +3020,9 @@ def extra_sources(stocks, known, now, book, today, hour, get=None, macro=None):
                 out_.append(dict(s, sect=1))
         return out_ + ([macro] if macro and feed.get("macro") and match_rule(it["title"], MACRO_RULES) else [])
     rest = book.setdefault("rest", {})                # feeds that refuse: {"n": times in a row, "until": when to ask again}
-    awake = [f for f in sources.FEEDS if (rest.get(f["id"]) or {}).get("until", "") <= iso(now)]
+    awake = [f for f in [*sources.FEEDS, *sources.SITES] if (rest.get(f["id"]) or {}).get("until", "") <= iso(now)]
+    for f in sources.SITES:                           # what it brings from the day before is not backlog: the searches have most of it
+        started.setdefault(f["id"], today)
     key = secret("FINNHUB_API_KEY")
 
     def finnhub():
@@ -3028,8 +3030,9 @@ def extra_sources(stocks, known, now, book, today, hour, get=None, macro=None):
                 for it in sources.finnhub_news(us[s["id"]], key, (now - timedelta(days=2)).date().isoformat(), now.date().isoformat(), get)
                 if fresh(it) and sources.mentions(it["title"] + " " + it["summary"][:200], terms[s["id"]])]
     code = lambda exc: str(exc) if isinstance(exc, sources.SourceError) else type(exc).__name__
-    answers = sources.side_by_side({**{f["id"]: lambda f=f: sources.fetch_feed(f, get) for f in awake}, **({"finnhub": finnhub} if key else {})}, FEED_SECONDS)
-    for feed in sources.FEEDS:
+    whole = lambda f: [dict(it, summary="", tickers=set()) for it in fetch_news(f"site:{f['site']}", "he", None, True) or []] if f.get("site") else sources.fetch_feed(f, get)
+    answers = sources.side_by_side({**{f["id"]: lambda f=f: whole(f) for f in awake}, **({"finnhub": finnhub} if key else {})}, FEED_SECONDS)
+    for feed in [*sources.FEEDS, *sources.SITES]:
         fid, tired = feed["id"], rest.get(feed["id"]) or {}
         if feed not in awake:
             status[fid] = dict((book.get("status") or {}).get(fid) or {"s": "error"}, rest=True)
@@ -3039,7 +3042,7 @@ def extra_sources(stocks, known, now, book, today, hour, get=None, macro=None):
             if bad:
                 raise bad
             items = [it for it in found if fresh(it)]
-            pairs = [(s, dict(it, source=feed["source"])) for it in items for s in about(feed, it)]
+            pairs = [(s, dict(it, source=feed.get("source") or it.get("source") or "")) for it in items for s in about(feed, it)]
             status[fid] = {"s": "ok", "items": len(items), "new": take(fid, pairs, feed.get("quality"))}
             rest.pop(fid, None)
         except Exception as exc:                      # a feed that moved or refuses us is reported, not fatal
