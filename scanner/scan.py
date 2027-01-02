@@ -658,10 +658,18 @@ def right_word(text, about):
 OUTLET_HE = re.compile(r"(?:\s+[-|–]\s+[^-|–]{2,25})?\s+[-|–]\s+(?:TheMarker|Ynet|ynet|כלכליסט|גלובס|מעריב|ישראל היום|וואלה!?[^-|–]{0,12}|N12|ice|אייס|ביזפורטל|Bizportal|פאנדר|Funder|דה מרקר|דבר|כאן חדשות|חדשות 13|רשת 13|חדשות 12)\s*$|\s+מאת Investing\.com\s*$")
 
 
-def own_hebrew(title, he):
-    """The reader's wording of a headline that was published in Hebrew, or the headline itself (without the outlet's name) when a word of the
-    rewording looks like one of its words gone wrong: "ירידה ברווחי אל-על" came back as "ירידה ברוחי אל על", "מאות עובדים" as "ומא עובדים"."""
-    plain = OUTLET_HE.sub("", str(title or "")).strip()
+ABROAD_HE = re.compile(r"[\u0400-\u04ff\u0600-\u06ff]|vietnam\.vn|orcarouter|traders union|hebrew news|aurora|אורורה", re.I)      # Hebrew by machine
+
+
+def own_hebrew(title, he, source=""):
+    """How a headline that was published in Hebrew is written here. source: an Israeli paper's is left in its editors' own words, without the
+    outlet's name: of the 237 kept on Jan 2 2027 the reader had reworded 226, and 27 lost a figure on the way ("ירידה חדה בשקל מול הדולר
+    והיורו"), a plant that moves within Ashdod moved to it, and two had a word misspelled. A machine's Hebrew from abroad, and a headline that is cut or all but
+    empty, have the reader's wording; and the headline itself again when a word of that looks like one of its words gone wrong:
+    "ירידה ברווחי אל-על" came back as "ירידה ברוחי אל על", "מאות עובדים" as "ומא עובדים"."""
+    plain = re.sub(r"\s+", " ", OUTLET_HE.sub("", str(title or ""))).strip()
+    if source and not ABROAD_HE.search(source) and len(re.findall(r"[א-ת]", plain)) >= 15 and not plain.endswith(("...", "…")):
+        return re.sub(r'(?<=[א-ת])"(?=[א-ת])', "״", plain)
     split = lambda t: [w.strip("'") for w in re.findall(r"[א-ת](?:[א-ת'\"]*[א-ת])?", str(t).replace("״", '"').replace("׳", "'"))]
     bare = lambda w: {w} | {w[k:] for k in (1, 2) if len(w) - k >= 2 and re.fullmatch(r"[ובלהמשכ]+", w[:k])}
     own = [x for w in split(plain) for x in bare(w)]
@@ -2515,7 +2523,7 @@ def refine_with_model(candidates, stocks_by_id, granted=None, waits=None, ripe=N
             if he and amiss:
                 e.pop("titleHe", None)          # the free translation, which keeps names and figures, writes it in this same scan
             elif he:
-                e["titleHe"] = clip(own_hebrew(e["title"], he) if HEB_RE.search(e["title"]) else he, 300)
+                e["titleHe"] = clip(own_hebrew(e["title"], he, e.get("source") or "") if HEB_RE.search(e["title"]) else he, 300)
                 e.pop("heBy", None)
             if item.get("effect"):
                 e["effect"] = clip(right_word(clean_he(item["effect"]), e["title"]), 300)
@@ -6343,6 +6351,8 @@ def run(now=None):
         for k in ("titleHe", "summary", "effect"):       # stored before right_word looked at what comes in
             if e.get(k):
                 e[k] = right_word(e[k], e["title"])
+        if e.get("titleHe") and HEB_RE.search(e["title"]) and not ABROAD_HE.search(e.get("source") or "-"):      # and before a paper's words were its own
+            e["titleHe"] = clip(own_hebrew(e["title"], e["titleHe"], e.get("source") or ""), 300)
     earn = state.get("earn") or {}
     for out in stocks_out:
         F = out.get("fund") or {}
