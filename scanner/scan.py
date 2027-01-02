@@ -1353,7 +1353,7 @@ HE_FIX = [(r"אנווידיה|אנבידיא|אנוידיה|(?<![א-ת])נביד
           (r"(?<![א-ת])([ובלהמשכ]{1,2})אד(?:ב|וו)א?נסד מיקרו ד[א-ת']+", r"\1-AMD"), (r"אד(?:ב|וו)א?נסד מיקרו ד[א-ת']+", "AMD"),
           (r"דוגמניות", "מודלים"), (r"\bדגם (?=פנימי|חדש|שפה|בינה|ה-?AI)", "מודל "),
           (r"הפדרל ריזרב", "הפד"), (r"(?<![א-ת])(?:קאתי|קייטי|קאטי) ווד(?![א-ת])", "קתי ווד"), (r"מייקל (?:בורי|בארי)(?![א-ת])", "מייקל ברי"),
-          (r"(?<![א-ת])פלמר לאקי", "פאלמר לאקי"),
+          (r"(?<![א-ת])פלמר לאקי", "פאלמר לאקי"), (r"^(?:חברת |מניית )?[^.,:;]{2,40} או ליתר דיוק,? ", ""),      # "Elbit Systems, or rather Xtend ..."
           (r"(?<![א-ת])([ובלמשכה]{0,2})מקקים(?![א-ת])", r"\1מקרים"),        # "two cockroaches prove nothing", in an analysis of Jan 2 2027
           (r"\s+([,.:;!?])", r"\1"), (r"[ \t]{2,}", " ")]
 
@@ -1666,6 +1666,12 @@ def quota_named(text):
 
 def count_use(model, what):
     USE.setdefault(model, [0, 0, 0, 0])[what] += 1
+
+
+def quota_day(now):
+    """The day by which Google counts the free calls: it begins at midnight in California, which is 10:00 here. Until Jan 2 2027 a model whose day was
+    used up in the morning was left out until midnight in Israel, and the summaries of 13:00, 17:00 and 22:00 were written by a lesser one."""
+    return now.astimezone(ZoneInfo("America/Los_Angeles")).date().isoformat()
 
 
 def still_silent(silent, now):
@@ -2997,7 +3003,7 @@ def daily_thesis(watch_stocks, stocks_out, events, forecasts, analysis, now, clo
         points = lambda k: [x for x in (clean_he(str(x))[:300] for x in (got.get(k) or [])) if HEB_RE.search(x)][:4]       # a lesser model copies a headline
         analysis[st["id"]] = {"score": score, "summary": clean_he(str(got["summary"]))[:1500], "bull": points("bull"), "bear": points("bear"), "watch": points("watch"),
                               "now": [clean_he(str(x))[:200] for x in (got.get("now") if isinstance(got.get("now"), list) else [])][:6],
-                              "updatedAt": iso(now), "source": "model", "v": THESIS_V}
+                              "updatedAt": iso(now), "source": "model", "v": THESIS_V, "by": LLM.get("model")}
         changed = True
     return changed
 
@@ -5717,7 +5723,7 @@ def run(now=None):
     SILENT.update(still_silent(state.get("silent"), now))
     BUSY.update(SILENT)
     LLM.clear()
-    if (state.get("llm") or {}).get("day") == today_il:
+    if (state.get("llm") or {}).get("day") == quota_day(now):
         if state["llm"].get("v") == 2:        # model lists chosen by an older version are chosen again
             LLM.update({k: v for k, v in state["llm"].items()
                         if k not in ("day", "badKey", "exhausted") and v not in ([], None)})
@@ -6870,7 +6876,7 @@ def run(now=None):
                "lastDigest": state.get("lastDigest"), "seen": seen, "tgOffset": state.get("tgOffset", 0),
                "tgChat": TG["chat"],
                "silent": dict(SILENT), "modelUse": {k: v for k, v in sorted(dict(use_days, **{today_il: USE}).items())[-14:]}, "modelLimits": dict(LIMITS), "heOk": state.get("heOk") or [], "heSeen": state.get("heSeen") or [], "mended": ((state.get("mended") or []) + MENDED)[-60:], "judged": judged, "lookLater": look_later, "slips": state.get("slips") or [],
-               "modelCalls": {today_il: BUDGET["used"]}, "calls": dict(CALLS, day=today_il), "llm": dict(LLM, day=today_il),
+               "modelCalls": {today_il: BUDGET["used"]}, "calls": dict(CALLS, day=today_il), "llm": dict(LLM, day=quota_day(now)),
                "reactions": REACT, "scanN": scan_n, "bench": bench, "fund": fund,
                "newsPauseUntil": state.get("newsPauseUntil"), "sources": sources_state, "cik": state.get("cik"),
                "qstats": dict(sorted(qstats.items(), key=lambda kv: -kv[1][0])[:600]), "aiSearch": ai_terms,

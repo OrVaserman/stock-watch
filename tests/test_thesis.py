@@ -80,6 +80,8 @@ assert scan.daily_thesis(two[:1], [], loud, [], a, now, None, lambda: [], {}) an
 scan.ask_model = lambda *x, **k: {"score": 1, "summary": "שני מקקים אינם מעידים על הכלל.", "bull": ["Kratos completes SRR for US Space Force", "קאתי ווד קנתה מניות"], "bear": [], "watch": []}
 a = {}
 assert scan.daily_thesis(two[:1], [], loud, [], a, now, None, lambda: [], {}) and a["nvda"]["bull"] == ["קתי ווד קנתה מניות"] and a["nvda"]["summary"].startswith("שני מקרים"), a
+assert scan.clean_he("חברת אלביט מערכות או ליתר דיוק חברת הרחפנים Xtend נסחרת לפי שווי נמוך.") == "חברת הרחפנים Xtend נסחרת לפי שווי נמוך."
+assert scan.clean_he("הרווח ירד. הוא קטן, או ליתר דיוק נמחק.") == "הרווח ירד. הוא קטן, או ליתר דיוק נמחק."
 kept = {"x": {"source": "model", "summary": "שני מקקים אינם מעידים.", "bull": ["מייקל בורי מכר"], "watch": None}, "y": {"source": "claude", "summary": "מקקים"}, "z": None}
 assert scan.tidy_theses(kept) and kept["x"]["summary"] == "שני מקרים אינם מעידים." and kept["x"]["bull"] == ["מייקל ברי מכר"] and kept["y"]["summary"] == "מקקים" and not scan.tidy_theses(kept)
 print("3 ok: written again by the new rules")

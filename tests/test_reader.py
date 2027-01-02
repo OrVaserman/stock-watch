@@ -174,6 +174,9 @@ assert scan.ask_model("fast", "s", "u") and [p["model"] for p in sent] == ["lite
 scan.LLM.update(fast=["lite-1"])
 assert scan.ask_model("fast", "s", "u") and [p["model"] for p in sent] == ["lite-2", "lite-1"] and not scan.SILENT, sent
 scan.LLM.update(fast=["lite-1", "lite-2", "lite-3"])
+# the free day of a model begins at midnight in California, and its list is made anew then
+at = scan.parse_iso
+assert scan.quota_day(at("2027-01-02T07:59:00Z")) == "2027-01-01" and scan.quota_day(at("2027-01-02T08:01:00Z")) == "2027-01-02" == scan.quota_day(at("2027-01-02T23:30:00Z"))
 # the day's ceiling: nobody is asked past it
 scan.OUTAGE["on"] = False
 scan.requests.post = post_ok
