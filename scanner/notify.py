@@ -434,7 +434,8 @@ def sharp_block(name, change, swing, today, how="", last=None, peers=(), index=N
         seen.append(f"{_esc(INDEX_HE.get(market, 'המדד'))}: {_pct(index)}")
     view = sector_view(change, [c for _, c in peers], index)
     words = {"sector": "נראה כמו תנועה של כל הענף.", "market": "השוק כולו זז לאותו כיוון.",
-             "alone": "הענף והשוק לא זזו איתה, אז כנראה מדובר בחברה עצמה."}.get(view, "")
+             # an airline falls alone when a war begins, and it is not about the company
+             "alone": "הענף והשוק לא זזו איתה" + ("." if behind and not why else ", אז כנראה מדובר בחברה עצמה.")}.get(view, "")
     if seen:
         lines.append("↔️ " + ". ".join(seen) + "." + (f" {words}" if words else ""))
     lines.append(f"💡 סיבה אפשרית{f' ({_esc(about)})' if about else ''}: {_esc(why)}" if why else

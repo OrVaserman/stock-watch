@@ -177,6 +177,8 @@ assert scan.macro_lean({"label": "הסלמה ביטחונית"}, "banks") == 0 a
 block = lambda sid, tick, cat, when, why=None: notify.sharp_block(sid, -4.7, 2.4, True, why=why, behind=scan.war_behind(kept, {"ticker": tick, "category": cat}, when))
 assert "💡 הרקע: ארה״ב תקפה באיראן. סיבה שנוגעת לחברה עצמה לא נמצאה." in block("אל על", "ELAL.TA", "aviation", il(4, 10, 20)) and "לא נמצאה סיבה בחדשות" not in block("אל על", "ELAL.TA", "aviation", il(4, 10, 20))
 assert "הרקע" in block("Kratos", "KTOS", "defense", il(4, 12)) and "❓" in block("AMD", "AMD", "chips", il(4, 12)) and "❓" in block("אל על", "ELAL.TA", "aviation", il(4, 18))
+alone = lambda b: notify.sharp_block("אל על", -4.7, 2.4, True, index=1.2, market=".TA", behind=b)
+assert "לא זזו איתה.\n💡 הרקע" in alone("מלחמה") and "אז כנראה מדובר בחברה עצמה" not in alone("מלחמה") and "אז כנראה מדובר בחברה עצמה" in alone(""), alone("מלחמה")
 assert "סיבה אפשרית: דוחות" in block("אל על", "ELAL.TA", "aviation", il(4, 10, 20), why="דוחות") and scan.war_behind(None, {"ticker": "ELAL.TA"}, il(4, 10)) == ""
 print("6 ok: what happened the two times before")
 
