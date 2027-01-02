@@ -4218,19 +4218,30 @@ def post_mortems(forecasts, events, stocks_by_id, lessons, now, budget=2):
                    what, fix, f["stockId"], sig=sig, cat="miss")
 
 
-def search_summary(state, ai_terms, learned, now):
-    """For the site: what each engine found in the last week, how late stories are found, extra phrases."""
+def time_to_find(events, now, days=7):
+    """How soon after its publication a story that matters is here: {"min": the median in minutes, "hour": percent within the hour, "n": stories}, over the
+    stories on the companies of a week (weight 3 and up, each by its first report, no old one), or None for too few. Until Jan 2 2027 the figure shown was
+    the median of the last 300 headlines of any kind, late copies and the backlog of new papers among them: "9.5 hours", when it was 18 minutes."""
+    by = {}
+    for e in events:
+        if e["stockId"] != "macro" and e.get("foundAt") and e.get("via") not in (None, "", "backfill") and now - parse_iso(e["foundAt"]) <= timedelta(days=days):
+            by.setdefault((e["stockId"], e.get("story") or e["id"]), []).append(e)
+    took = sorted((parse_iso(min(x["foundAt"] for x in v)) - parse_iso(min(x["at"] for x in v))).total_seconds() / 60
+                  for v in by.values() if max(x.get("weight", 1) for x in v) >= 3 and not any(x.get("past") for x in v))
+    took = [m for m in took if 0 <= m <= 72 * 60]
+    return {"min": round(took[len(took) // 2]), "hour": round(100 * sum(m <= 60 for m in took) / len(took)), "n": len(took)} if len(took) >= 20 else None
+
+
+def search_summary(state, ai_terms, learned, now, events=()):
+    """For the site: what each engine found in the last week, how soon stories are found, extra phrases."""
     eng = {}
     for day, row in (state.get("engines") or {}).items():
         for k, v in row.items():
             e = eng.setdefault(k, {"items": 0, "new": 0})
             e["items"] += v.get("items", 0)
             e["new"] += v.get("new", 0)
-    lags = sorted(x["h"] for x in (state.get("lags") or []))
-    imp = sorted(x["h"] for x in (state.get("lags") or []) if x.get("imp"))
-    med = lambda a: a[len(a) // 2] if a else None
     eng = {k: v for k, v in eng.items() if v["items"]}       # a source that returned nothing all week (or was removed)
-    return {"engines": eng, "lagMedian": med(lags), "lagImportant": med(imp), "lagN": len(lags),
+    return {"engines": eng, "found": time_to_find(events, now),
             "aiQueries": sum(len((v or {}).get("queries", [])) for v in ai_terms.values()),
             "aiAliases": sum(len((v or {}).get("aliases", [])) for v in ai_terms.values()),
             "promoted": sum(len(v) for v in learned.values())}
@@ -5185,7 +5196,7 @@ def kpi_snapshot(forecasts, search, paper_sum, lessons, model, now):
             snap["confAvg"] = round(sum(f.get("confidence", 50) for f in d) / len(d))
             snap["calGap"] = snap["confAvg"] - snap["dirHit"]          # positive: sounds surer than it is
     if search:
-        snap["lag"] = search.get("lagMedian")
+        snap["found"] = (search.get("found") or {}).get("min")
     if paper_sum:
         st = paper_sum["strategies"]
         snap["paper"] = {k: v["ret"] for k, v in st.items()}
@@ -5334,8 +5345,8 @@ def improvement_report(kpis, lessons, paper_sum, now, study=None, research_info=
     else:
         out.append("• עוד אין תחזיות שנבדקו")
     out += reach_line(forecasts, now) + study_lines(study) + dual_lines(study, today) + early_lines(study, today) + filing_lines(study) + news_lines(research_info)
-    if today.get("lag") is not None:
-        out.append(f"• זמן גילוי חדשות (חציון): {today['lag']} שעות{delta('lag')}")
+    if today.get("found") is not None:
+        out.append(f"• ידיעה חשובה על חברה נמצאת בחציון {today['found']} דקות אחרי הפרסום{delta('found')}")
     if paper_sum:
         st = paper_sum["strategies"]
         main = st[paper_sum.get("primary", "follow")]
@@ -6739,7 +6750,7 @@ def run(now=None):
             block = preopen.message(heard, {k: esc(v) for k, v in names.items()}, now, state.get("study"), state["preopen"]["rows"], pct)
             heavy[block] = 5
             alerts.insert(0, block)
-    search_info = search_summary(state, ai_terms, learned, now)
+    search_info = search_summary(state, ai_terms, learned, now, events)
     kpis = [k for k in (state.get("kpi") or []) if k.get("date") != today_il]
     snap = safe(kpi_snapshot, forecasts, search_info, paper_sum, lessons, model, now)
     kpis = (kpis + ([snap] if snap else []))[-90:]

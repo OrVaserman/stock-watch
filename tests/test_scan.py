@@ -569,7 +569,7 @@ assert any(e["stockId"] == "pltr" and e["via"] == "yahoo" for e in res["updates"
 late = [x for x in res["lessons"] if x["id"].startswith("l-late-")]
 assert late and late[0]["sig"] == 2 and late[0]["cat"] == "search", late
 pub = json.loads(scan.DATA.read_text(encoding="utf-8"))
-assert pub["search"]["engines"]["bing"]["new"] >= 1 and pub["search"]["lagN"] >= 1, pub["search"]
+assert pub["search"]["engines"]["bing"]["new"] >= 1 and pub["search"]["found"] is None and "lagN" not in pub["search"], pub["search"]
 
 # a query that keeps finding nothing is tried less often
 qs = scan.queries_for({"id": "x", "name": "X", "queries": ["a", "b"]}, True, [], (), {"x|b": [40, 0]}, scan_n=4)

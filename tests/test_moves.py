@@ -248,6 +248,14 @@ hist = {"a": ("A", [(day - timedelta(days=9 - i), v) for i, v in enumerate([100]
         "b": ("B", [(day - timedelta(days=9 - i), v) for i, v in enumerate([100] * 5 + [100, 100.2, 100.5, 100.8, 101.1])])}
 txt = scan.weekly_report([{"id": "a", "name": "אלפא"}, {"id": "b", "name": "ביתא"}], [], [], [], hist, day)
 assert "עלו הכי הרבה" in txt and "ירדו הכי הרבה" not in txt, txt
+# how soon a story that matters is found: by its first report, a story once, without old ones, light ones and general news
+when = lambda h: scan.iso(day - timedelta(hours=h))
+found = lambda i, out, after, **k: dict({"id": f"f{i}", "story": f"s{i}", "stockId": "eslt", "at": when(out), "foundAt": when(out - after / 60), "via": "google", "weight": 3}, **k)
+week = [found(i, 30 + i, 10 + i) for i in range(19)]
+assert scan.time_to_find(week, day) is None, "too few to say"
+week += [found(50, 20, 700, story="s1"), found(51, 50, 120), found(52, 50, 900, weight=2), found(53, 50, 900, past="2026-11-01"), found(54, 50, 900, stockId="macro"),
+         found(55, 24 * 9, 900), found(56, 50, 900, via="backfill")]
+assert scan.time_to_find(week, day) == {"min": 20, "hour": 95, "n": 20}, scan.time_to_find(week, day)
 info = scan.search_summary({"engines": {"2026-12-14": {"google": {"items": 5, "new": 1}, "globenewswire": {"items": 0, "new": 0}}}}, {}, {}, day)
 assert list(info["engines"]) == ["google"], info
 print("7 ok: weekly fallers really fell; a silent source is not listed")
