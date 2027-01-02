@@ -3887,6 +3887,8 @@ def reaction_lessons(lessons, now):
 DIGEST_SYSTEM = """You write a short market digest in Hebrew for a private investor's personal stock tracker.
 Use only the facts given. A stock carries change_today_pct when its market has traded today, and
 change_last_session_pct when it has not opened yet today: then the change is the last session's, never "today's".
+session is the day that change belongs to, and at is the hour in Israel at which a headline came out (Tel Aviv closes at 17:25, on Fridays
+at 13:50; New York at 23:00). A headline that came after the session closed did not move that price: never tell the two as cause and effect.
 before_open_pct and after_close_pct are how far an American stock has moved from that last close in the thin trading
 outside regular hours: say so when it matters ("לפני הפתיחה בניו יורק"), and never add it to the session's change.
 ex_dividend: in the session the change is of, the stock traded for the first time without a dividend of that size (יום
@@ -3962,14 +3964,14 @@ def digest(stocks_out, events, now, markets=()):
             continue
         seen_story.add(e.get("story"))
         news.append({"stock": e["stockId"], "headline": e.get("titleHe") or e["title"], "why": e.get("summary", "")[:200],
-                     "lean": e.get("impact"), "weight": e.get("weight", 1)})
+                     "lean": e.get("impact"), "weight": e.get("weight", 1), "at": parse_iso(e["at"]).astimezone(IL).strftime("%Y-%m-%d %H:%M")})
     # A change is "today's" only when the stock's last bar is today's session. The 09:00 digest runs before both
     # markets open and the 13:00 one before New York does: until Dec 22 the last session's change was given to the
     # model, and printed, as today's.
     today = now.astimezone(IL).date().isoformat()
     is_today = lambda s: s.get("barDate", today) == today
     facts = [{"stock": s["name"], "id": s["id"],
-              ("change_today_pct" if is_today(s) else "change_last_session_pct"): s.get("changePct"),
+              ("change_today_pct" if is_today(s) else "change_last_session_pct"): s.get("changePct"), **({"session": s["barDate"]} if s.get("barDate") else {}),
               **({("before_open_pct" if s["outside"]["k"] == "pre" else "after_close_pct"): s["outside"]["pc"]} if s.get("outside") else {}),
               **({"ex_dividend": f"{money_of(s.get('currency'))(s['exDiv']['a'])}, {s['exDiv']['y']}% of the price".replace(LRM, "")}
                  if (s.get("exDiv") or {}).get("a") else {}),

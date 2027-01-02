@@ -294,6 +294,11 @@ scan.digest(rows, [], nine)
 fa, fb = asked["user"]["stocks"]
 assert "change_last_session_pct" in fa and "change_today_pct" not in fa and "change_today_pct" in fb, (fa, fb)
 assert "change_last_session_pct" in asked["system"]
+# ... nor is what came out after a session told as the reason for its change: on Jan 2 2027 El Al had closed at -1.3% eleven hours before the sky was closed
+night = {"id": "n1", "stockId": "elal", "at": "2026-12-14T22:54:00Z", "foundAt": "2026-12-14T23:00:00Z", "title": "המרחב האווירי נסגר", "titleHe": "המרחב האווירי נסגר", "weight": 5, "impact": "down"}
+scan.digest([dict(r, barDate="2026-12-14") for r in rows], [night], nine)
+facts = asked["user"]
+assert facts["news"][0]["at"] == "2026-12-15 00:54" and {s["session"] for s in facts["stocks"]} == {"2026-12-14"} and "never tell the two as cause and effect" in asked["system"]
 scan.ask_model, scan.llm_ready = (lambda *a, **k: None), (lambda: False)
 print("9 ok: yesterday's change is not reported as today's")
 
