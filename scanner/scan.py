@@ -658,6 +658,8 @@ def right_word(text, about):
         text = re.sub(r"(?<![א-ת])([ובלמשכ]{0,2}ה?שבבים) וה?שבבים(?![א-ת])", r"\1", text)
     if text and "העדפה של" in text and re.search(r"testif|testimony|(?<![א-ת])[והש]?העיד[הו]?(?![א-ת])", about, re.I):
         text = re.sub(r"(?<![א-ת])העדפה של(?![א-ת])", "עדות של", text)
+    if text and "קלאוד" in text and "claude" in about.lower():          # the model's name, and not Google's cloud
+        text = re.sub(r"(?<![א-ת])([ובלמשכה]{0,2})קלאוד(?![א-ת])", lambda m: (m[1] + "-" if m[1] else "") + "Claude", text)
     if text and "מני " in text:
         text = re.sub(r"(?<![א-ת])([ובלמשכה]{0,2})מני (?:עת|ית)(?![א-ת])", r"\1מניית", text)
     return re.sub(r"(?<![א-ת])(זכ(?:תה|ה|ו)) בחוזק(?= [א-ת])", r"\1 בחוזה", text) if text else text

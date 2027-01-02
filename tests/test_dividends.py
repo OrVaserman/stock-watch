@@ -392,6 +392,8 @@ said = "העדפה של הנהלת אנבידיה בנושא זליגת שבבי
 assert scan.right_word(said, "Huang tells Senate panel in testimony") == said.replace("העדפה", "עדות") and scan.right_word(said, "Huang favours local buyers") == said
 alert = "ג'נסן הואנג העיד בפני סנאט ארה״ב\n💡 " + said
 assert scan.right_word(alert, alert) == alert.replace("העדפה", "עדות"), "one that waits for the morning is known by its own text"
+assert scan.right_word("פרשת הפרטיות של קלאוד מחמירה, משתמשים בקלאוד", "Anthropic's Claude privacy row deepens") == "פרשת הפרטיות של Claude מחמירה, משתמשים ב-Claude"
+assert scan.right_word("גוגל קלאוד צמחה", "Google Cloud grew") == "גוגל קלאוד צמחה"
 assert scan.right_word("מחיר היעד של מני עת AMD עשוי להגיע", "") == "מחיר היעד של מניית AMD עשוי להגיע" and scan.right_word("מני כהן מונה עת פרש", "") == "מני כהן מונה עת פרש"
 # a letter left standing alone: a stutter, a prefix parted from its word, a word cut short; a letter that counts something stays, and so does a doubt
 for was, now_ in (("וחתמה על ע עסקה בשווי 44.6 מיליארד דולר", "וחתמה על עסקה בשווי 44.6 מיליארד דולר"), ("בזמן ש לקוחות אנבידיה בוחנים חלופות", "בזמן שלקוחות אנבידיה בוחנים חלופות"),
