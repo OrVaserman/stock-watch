@@ -204,7 +204,7 @@ def score(book):
 def words(up):
     """The chance in words: "84% לסיים בעלייה"."""
     p, way = (up, "בעלייה") if up >= 50 else (100 - up, "בירידה")
-    return "כמעט חצי-חצי אם תסיים בעלייה או בירידה" if p < 55 else f"סיכוי של {'יותר מ-95' if p > 95 else round(p)}% לסיים {way}"
+    return "סיכוי כמעט שווה לסיים בעלייה או בירידה" if p < 55 else f"סיכוי של {'יותר מ-95' if p > 95 else round(p)}% לסיים {way}"
 
 
 def line(a, prices):

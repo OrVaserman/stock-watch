@@ -552,7 +552,7 @@ function restNow(s){var R=s.reach,r=s.rest,ta=s.currency==="ILS",st=((S.study||{
   if(!r||!R||!R.v||r.d!==R.d||!st||!st.ok||!t||Date.now()-t>(l?5:45)*6e4||!isNum(v.chg))return null;
   var m=exMin(t,ta);if(m<st.m[0]||m>=st.end)return null;
   var a=aheadNow(st,m,v.chg,R.v);a.chg=v.chg;a.pLo=R.ref*(1+a.lo/100);a.pHi=R.ref*(1+a.hi/100);a.up0=a.up>=50;a.p=a.up0?a.up:100-a.up;return a}
-function restWords(a){return a.p<55?"כמעט חצי-חצי אם תסיים בעלייה או בירידה":(a.p>95?"יותר מ-95":Math.round(a.p))+"% לסיים את היום "+(a.up0?"בעלייה":"בירידה")}
+function restWords(a){return a.p<55?"סיכוי כמעט שווה לסיים בעלייה או בירידה":(a.p>95?"יותר מ-95":Math.round(a.p))+"% לסיים את היום "+(a.up0?"בעלייה":"בירידה")}
 function restBox(s){var a=restNow(s),h=S.restHost;if(!h)return;clear(h);h.hidden=!a;if(!a)return;
   var p=panel("איך היום צפוי להסתיים"),row=el("div","fcbig "+(a.p<55?"":a.up0?"c-up":"c-down"));row.appendChild(el("span",null,restWords(a)));if(a.p>=55)row.appendChild(meter(a.p,a.up0?"up":"down"));p.appendChild(row);
   p.appendChild(el("p","sub","המניה עומדת עכשיו ב-"+fpi(a.chg)+" מול הסגירה הקודמת. הסגירה צפויה בין "+divSum(s,a.pLo)+" ל-"+divSum(s,a.pHi)+" ("+fpi(a.lo)+" עד "+fpi(a.hi)+")."));
@@ -628,7 +628,7 @@ function fcRow(s){var f=s.forecast,box=el("div","fc");
   if(isNum(f.confidence)){box.appendChild(meter(f.confidence,d));box.appendChild(el("span","num mute",Math.round(f.confidence)+"%"))}
   if(f.strong){var sg=el("span","tag","תחזית חזקה");sg.title="בחמש שנים של המניות במעקב, תחזיות בביטחון כזה פגעו ב-63% מהמקרים";tg.appendChild(sg)}
   if(f.basis==="base")tg.appendChild(el("span","tag",f.newsDir?"לפי הרגל, החדשות נבדקות ברקע":"לפי הרגל, בלי חדשות"));if(f.basis==="filing")tg.appendChild(el("span","tag","לפי סוג הדיווח הרשמי, נמדד על שנים של דיווחים"));if(f.basis==="memory")tg.appendChild(el("span","tag","לפי ידיעות דומות מהעבר"));if(f.basis==="newyork")tg.appendChild(el("span","tag","לפי המחיר בניו יורק"));if(f.basis==="outside")tg.appendChild(el("span","tag","לפי המסחר מחוץ לשעות"));
-  var rn=restNow(s);if(rn){var rt=el("span","tag rest "+(rn.p<55?"":rn.up0?"c-up":"c-down"),"עכשיו: "+(rn.p<55?"חצי-חצי אם היום יסתיים בעלייה":restWords(rn)));rt.title="לפי מה שמניות עשו מהשעה הזאת ועד הסגירה בשנתיים האחרונות";clear(tg).appendChild(rt)}
+  var rn=restNow(s);if(rn){var rt=el("span","tag rest "+(rn.p<55?"":rn.up0?"c-up":"c-down"),"עכשיו: "+restWords(rn));rt.title="לפי מה שמניות עשו מהשעה הזאת ועד הסגירה בשנתיים האחרונות";clear(tg).appendChild(rt)}
   if(tg.firstChild)box.appendChild(tg);
   return box}
 function chg(n){var p=el("span","pill num "+(n>0?"up":n<0?"down":""),fmtPct(n));return p}
