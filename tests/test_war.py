@@ -160,6 +160,12 @@ assert scan.war_record(kept, open_, [began], il(4, 12), load) is kept and scan.w
 far = {"at": "2026-06-01T00:00:00Z", "title": "", "opens": "2026-06-01", "until": "2026-06-01T14:25:00Z", "rows": []}
 assert scan.war_record(far, out, [began], il(2, 5), load)["opens"] == "2027-01-04", "another war"
 assert scan.war_record(None, [dict(s, reach=None) for s in out], [began], il(2, 5), load) is None and scan.war_record(None, [], [began], il(2, 5), load) is None
+marked = lambda title, **fx: {"label": "גיאופוליטיקה", "title": title, "effects": dict({"banks": -1, "aviation": -1, "defense": 1}, **fx)}
+strike = marked('ישראל וארה"ב תקפו באיראן; עשרות טילים שוגרו לישראל')
+assert [scan.macro_lean(strike, c) for c in ("banks", "aviation", "defense", "tech")] == [0, -1, 1, 0], "the reader's mark for a bank is not taken from the fighting"
+for money in ("Moody's cuts Israel's rating over war with Iran", "מודי'ס הורידה את דירוג ישראל בגלל המלחמה באיראן", "War with Iran widens Israel's deficit"):
+    assert war.about(money) and scan.macro_lean(marked(money), "banks") == -1, money
+assert scan.macro_lean(marked("Fed raises rates"), "banks") == -1 and scan.macro_lean(marked("Israel and Iran agree to a ceasefire", banks=1), "banks") == 1
 assert scan.macro_lean({"label": "הסלמה ביטחונית"}, "banks") == 0 and scan.macro_lean({"label": "הסלמה ביטחונית"}, "defense") == 1
 # a sharp move with no reason of its own is set against the war, until Tel Aviv has closed on it
 block = lambda sid, tick, cat, when, why=None: notify.sharp_block(sid, -4.7, 2.4, True, why=why, behind=scan.war_behind(kept, {"ticker": tick, "category": cat}, when))
@@ -184,15 +190,18 @@ scan.llm_ready = lambda: True
 scan.ask_model = lambda models, system, user, **k: asked.append((system, scan.json.loads(user))) or {"score": 0, "summary": "ניתוח."}
 fight = [dict(told, id=f"w{k}", title=t, weight=5, at=scan.iso(il(2, 1, k))) for k, t in enumerate(
     ("U.S. launches airstrikes against Iran", "Missiles fired from Tehran hit a base", "Israel strikes Hezbollah in Lebanon", "Explosions heard across Iran"))]
-other_ = [dict(told, id="m1", title="Fed officials backed a rate hike", weight=4, rule="macro", label="ריבית", effects={"banks": 1}, at=scan.iso(il(1, 1)))]
+other_ = [dict(told, id="m1", title="Fed officials backed a rate hike", weight=4, rule="macro", label="ריבית", effects={"banks": 1, "defense": -1}, at=scan.iso(il(1, 1)))]
 fight = [dict(e, rule="geopolitics", effects={"banks": -1}) for e in fight]
 assert scan.daily_thesis([st], [last], fight + other_, [], {}, il(2, 7), None, lambda: [], {}, kept)
 system, facts = asked[-1]
 assert facts["war"] == got and facts["price_stats"]["as_of"] == "2027-01-01" and system.count(scan.THESIS_WAR) == 1 and system.index(scan.THESIS_WAR) < system.index("- score: "), "the rule comes with it"
-assert [r["headline"] for r in facts["general"]] == [fight[3]["title"], fight[2]["title"], other_[0]["title"]], facts["general"]
+assert [r["headline"] for r in facts["general"]] == [other_[0]["title"]], "a bank reads of the war in its own place, without the reader's -1"
 sky = [dict(fight[0], id="sky", title="המרחב האווירי של ישראל נסגר", weight=4, effects={"banks": -1, "aviation": -1}, at=scan.iso(il(2, 0)))]
-for sector, first in (("banks", False), ("aviation", True)):
-    part = scan.thesis_news(dict(st, category=sector), [dict(e, effects={"banks": -1, "aviation": -1}) for e in fight] + sky, [], {"poli": st}, il(2, 7))["general"]
+both = {"banks": -1, "aviation": -1, "defense": 1}
+part = scan.thesis_news(dict(st, category="defense"), [dict(e, effects=both) for e in fight] + other_, [], {"poli": st}, il(2, 7))["general"]
+assert [r["headline"] for r in part] == [fight[3]["title"], fight[2]["title"], other_[0]["title"]], "two of the war, and the rest of the world beside them"
+for sector, first in (("defense", False), ("aviation", True)):
+    part = scan.thesis_news(dict(st, category=sector), [dict(e, effects=both) for e in fight + sky], [], {"poli": st}, il(2, 7))["general"]
     assert len(part) == 2 and (sky[0]["title"] in [r["headline"] for r in part]) is first, part
 assert scan.daily_thesis([st], [last], fight + other_, [], {}, il(2, 7), None, lambda: [], {}) and "war" not in asked[-1][1] and asked[-1][0] == scan.THESIS_SYSTEM, "without one, nothing is said"
 print("7 ok: the analysis knows of it")

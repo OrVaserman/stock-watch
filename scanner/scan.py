@@ -653,7 +653,7 @@ def right_word(text, about):
     if text and "שנאי" in text and "transformer" not in about.lower() and re.search(r"chip|gpu|semiconductor|nvidia|שבב", about, re.I):
         text = CHIPS.sub(lambda m: m[1] + ("שבבים" if m[2] else "שבב"), text)
         text = re.sub(r"(?<![א-ת])([ובלמשכ]{0,2}ה?שבבים) וה?שבבים(?![א-ת])", r"\1", text)
-    if text and "העדפה של" in text and re.search(r"testif|testimony|(?<![א-ת])[והש]?העיד", about, re.I):
+    if text and "העדפה של" in text and re.search(r"testif|testimony|(?<![א-ת])[והש]?העיד[הו]?(?![א-ת])", about, re.I):
         text = re.sub(r"(?<![א-ת])העדפה של(?![א-ת])", "עדות של", text)
     if text and "מני " in text:
         text = re.sub(r"(?<![א-ת])([ובלמשכה]{0,2})מני (?:עת|ית)(?![א-ת])", r"\1מניית", text)
@@ -1834,7 +1834,7 @@ First settle the state of things: for each matter that changed along the way (th
 Return only JSON: {"now":[<up to 6 such lines>],"score":<-100..100, overall lean>,"summary":<3-5 sentences>,"bull":[<2-4 specific points>],"bear":[<2-4 specific points>],"watch":[<2-4 concrete things that would change the view>]}""".replace("{glossary}", GLOSSARY)
 
 
-THESIS_WAR = """- war: fighting with Iran broke out after this share's last close. The share has not traded since, and neither price_stats nor short_term_forecast holds it. Say so in one sentence of the summary, together with where it reaches this company's own business (flights and bookings, orders and deliveries, staff called up, credit losses): as a fact when a headline tells it, otherwise as an open question, and never as a forecast of the price. earlier_rounds, when given, are this share's own changes, to the first close after two earlier rounds broke out and to about a week after it. If you use them, give both rounds and say that two cases prove nothing. The war by itself is no reason for a high or a low score.
+THESIS_WAR = """- war: fighting with Iran broke out after this share's last close. The share has not traded since, so price_stats are from before it. Say so in one sentence of the summary, together with where it reaches this company's own business (flights and bookings, orders and deliveries, staff called up, credit losses): as a fact when a headline tells it, otherwise as an open question, and never as a forecast of the price. earlier_rounds, when given, are this share's own changes, to the first close after two earlier rounds broke out and to about a week after it. If you use them, give both rounds and say that two cases prove nothing. The war by itself is no reason for a high or a low score.
 """
 
 
@@ -3362,7 +3362,10 @@ SIZE_MULT = {0: 0.3, 1: 0.7, 2: 1.0, 3: 1.4}                # the model's estima
 
 
 def macro_lean(e, category):
-    """Which way a general news item pulls one category of stocks: -1, 0 or 1. As the reader marked it, or by its rule."""
+    """Which way a general news item pulls one category of stocks: -1, 0 or 1. As the reader marked it, or by its rule; but the fighting itself pulls
+    a bank neither way, whatever the reader marked (war.no_side)."""
+    if war.no_side(e.get("title"), category):
+        return 0
     if "effects" in e:
         return e["effects"].get(category, 0)
     rule = next((r for r in MACRO_RULES if r["label"] == e.get("label")), None)

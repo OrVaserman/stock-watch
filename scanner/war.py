@@ -45,6 +45,16 @@ def about(title):
     return bool(title) and bool(ABOUT.search(title)) and not CALM.search(title)
 
 
+_MONEY = re.compile(r"(?<![a-z])(?:ratings?|moody|fitch|deficit|interest|rates?|credit|loans?|banks?)(?![a-z])|דירוג|מודי|גירעון|ריבית|אשראי|הלווא|בנק", re.I)
+
+
+def no_side(title, category):
+    """Does the headline tell of the fighting, which pulls this kind of stock neither way? Banks: all five rose by the first close both times, and the
+    reader marked them -1 all the same, in 15 of the first 21 headlines of Jan 2 2027 and in two of the three after it was told otherwise: the
+    analysis of Bank Hapoalim would have been written from four of them. A rating that is cut, or a deficit, is about money and keeps its mark."""
+    return category == "banks" and about(title) and not _MONEY.search(title)
+
+
 def unread(e):
     """A headline on the war, from a paper, that the reader has not seen yet."""
     return e.get("stockId") == "macro" and e.get("classifiedBy") != "model" and about(e.get("title"))
