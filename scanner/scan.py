@@ -1759,7 +1759,10 @@ Hebrew style for "he", "why" and "effect":
   ("Here's why", "Prediction:", "(Hint: ...)") and say what is actually claimed.
 - Use these spellings: {glossary}. Product and model names stay in English (Claude, Mythos, Gemini, F-35, RATTLER).
   Tickers stay as they are (AMD, KTOS). Translate CEO as מנכ"ל, Fed as הפד, AI model as מודל (never דגם),
-  data center as מרכז נתונים, guidance as תחזית, analyst price target as מחיר יעד.
+  data center as מרכז נתונים, guidance as תחזית, analyst price target as מחיר יעד, chip as שבב (never שנאי, a transformer),
+  awarded a contract as זכתה בחוזה, lock-up expiry as תום תקופת החסימה של המניות, AI inference as הסקה, a boom as פריחה, a worker who was
+  paid off as עובד שקיבל שוחד, shares shed $5 billion as המניה איבדה 5 מיליארד דולר משווייה, a fraud-detection vendor as ספקית לאיתור הונאות.
+- An idiom is translated by what it means, not by its words: "lifts the lid on" is חושף, "on the line" is בסכנה.
 - companyHe is the company's name in Hebrew text. When "he", "why" or "effect" name the company, write it so (a short
   form is fine), and never the name of another company in its place.
 - Write only Hebrew letters, digits and these English names; never Arabic, Russian or other scripts.
