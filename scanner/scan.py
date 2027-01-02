@@ -3101,7 +3101,8 @@ def extra_sources(stocks, known, now, book, today, hour, get=None, macro=None, w
         except Exception as exc:                      # a feed that moved or refuses us is reported, not fatal
             status[fid] = {"s": "error", "why": code(exc)}
             k = tired.get("n", 0) + (1 if fid in answers else FEED_TRIES // 2)
-            shy[fid] = iso(now + timedelta(hours=24))
+            if status[fid]["why"] in ("HTTP 403", "HTTP 429"):          # it refused, and was not merely out of reach
+                shy[fid] = iso(now + timedelta(hours=24))
             rest[fid] = dict({"n": k}, **({"until": iso(now + timedelta(hours=FEED_REST))} if k >= FEED_TRIES else {}))
         if took >= 5:
             status[fid]["sec"] = took
