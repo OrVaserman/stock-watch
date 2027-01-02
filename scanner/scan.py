@@ -29,6 +29,7 @@ import dividends
 import hebrew
 import model as fmodel
 import net
+import nowcast
 import paper
 import proof
 import research
@@ -3880,6 +3881,16 @@ def reach_block(stocks_out, forecasts, now):
     return "\n".join(["📐 <b>היכן צפויה הסגירה היום</b>", *rows, f"<i>בערך {ranges.model.RANGE_IN} מכל 100 סגירות נופלות בתוך טווח כזה. {said}הטווח של שאר המניות מופיע באתר.</i>"])
 
 
+def ending_block(stocks_out):
+    """For the summaries while a market is open: where the owner's main stocks are likely to end the day from where they stand."""
+    rows = []
+    for s in stocks_out:
+        if s.get("rest") and s.get("focus") and not s.get("muted"):
+            money = money_of(s.get("currency"))
+            rows.append((esc(s["name"]), s["changePct"], s["rest"], (money(s["rest"]["pLo"]), money(s["rest"]["pHi"]))))
+    return nowcast.message(rows, pct)
+
+
 def held_lines(since, stocks_out):
     """The headlines the second look kept from ringing, by name: should it ever hold back something that mattered,
     the owner sees it in the next summary."""
@@ -4432,7 +4443,29 @@ def reach_now(ticker, closes, now, study, results="", own=None, future=None, gap
     priced = lambda g: dict(g, pLo=round(ref * (1 + g["lo"] / 100), 2), pHi=round(ref * (1 + g["hi"] / 100), 2))
     told = results == "out" or results_within(suffix, day, due)
     far = None if told is None or (told and suffix) else ranges.expected_week(st, vol, told)
-    return got and dict(priced(got), d=day.isoformat(), ref=round(ref, 2), **({"week": priced(far)} if far else {}))
+    return got and dict(priced(got), d=day.isoformat(), ref=round(ref, 2), v=round(float(vol), 3), **({"week": priced(far)} if far else {}))
+
+
+def whole_session(suffix, t):
+    """(market, minute of the day by the exchange's clock, minute of its last trade) at a moment inside a whole session, or None: the
+    eves of holidays in New York and the Fridays of Tel Aviv are shorter, and were not measured (nowcast.py)."""
+    z = t.astimezone(MARKET_CLOSE[suffix][0])
+    m, name = z.hour * 60 + z.minute, "ta" if suffix else "us"
+    whole = z.weekday() < 4 if suffix else not no_session(z.date(), "") and outside.close_hour(z.date()) == 16
+    return (name, m, nowcast.ENDS[name]) if whole and nowcast.STARTS[name] <= m < nowcast.ENDS[name] else None
+
+
+def rest_of_day(s, suffix, now, study):
+    """Where this stock is likely to end the day, from where it stands (nowcast.py): {"up", "lo", "hi", "pLo", "pHi", "at": the time of the
+    price it goes by}, or None: only inside a whole session, by a price of today, and in a market where the past bore it out."""
+    r, at = s.get("reach") or {}, s.get("priceAt")
+    got = whole_session(suffix, parse_iso(at)) if at and now - parse_iso(at) < timedelta(minutes=45) and whole_session(suffix, now) else None
+    st = (((study or {}).get("now") or {}).get(got[0]) or {}) if got else {}
+    if not st.get("ok") or not r.get("v") or s.get("barDate") != r.get("d") or not isinstance(s.get("changePct"), (int, float)) \
+            or parse_iso(at).astimezone(MARKET_CLOSE[suffix][0]).date().isoformat() != r["d"]:
+        return None
+    a = nowcast.ahead(st, got[1], s["changePct"], r["v"], got[2])
+    return dict(a, at=at, d=r["d"], **{k: round(r["ref"] * (1 + a[v] / 100), 2) for k, v in (("pLo", "lo"), ("pHi", "hi"))})
 
 
 def daily_book(closes):
@@ -5369,7 +5402,7 @@ def study_step(prev, res_info, stocks, today, hour):
     if not res_info or res_info.get("tickers", 0) < 0.9 * max(1, res_info.get("wanted", 1)):
         return None                                   # the bars are still being collected
     if (prev and (prev.get("trainedOn") == today or hour < STUDY_HOUR) and prev.get("tickers") == res_info.get("tickers")
-            and "filings" in prev and "dual" in prev and "rates" in prev and "ranges" in prev and "reach" in prev and "week" in (prev["reach"] or {"week": 0}) and prev.get("resV") == RES_V and (prev.get("outside") is not None or not OUT_LIVE)):
+            and "filings" in prev and "dual" in prev and "rates" in prev and "ranges" in prev and "reach" in prev and "week" in (prev["reach"] or {"week": 0}) and "now" in prev and prev.get("resV") == RES_V and (prev.get("outside") is not None or not OUT_LIVE)):
         return None
     bars = research.load(research.BARS, None)
     if not bars:
@@ -5387,7 +5420,8 @@ def study_step(prev, res_info, stocks, today, hour):
         reach["results"] = safe(results_hours, sec) or {}
     return {"reach": reach, "ranges": safe(year_ranges, bars, [s["ticker"] for s in stocks if s.get("ticker")], today) or {}, "filings": filings, "dual": safe(fmodel.dual_study, bars), "rates": safe(fmodel.rate_study, bars) or {}, "results": safe(filing_dates, sec) or {}, "resV": RES_V, "outside": early, "trainedOn": today, "tickers": res_info.get("tickers"), "stockDays": m["stockDays"], "stocks": m["stocks"],
             "firstBar": res_info.get("firstBar"), "grades": m["grades"],
-            "promoted": sorted(k for k, f in m["fits"].items() if f["promote"])}
+            "promoted": sorted(k for k, f in m["fits"].items() if f["promote"]),
+            "now": safe(nowcast.study, research.load(research.session_path(), {}), bars.get("t", bars)) or {}}
 
 
 def run(now=None):
@@ -5835,6 +5869,8 @@ def run(now=None):
                     if ny:
                         ny.update({k: rule[k] for k in ("used", "usedHit", "usedHabit") if k in rule})
                         out["newYork"] = ny
+                side = ".TA" if st["ticker"].endswith(".TA") else ""
+                safe(nowcast.grade, state.get("ending"), st["id"], closes, lambda d: now >= _settled_time(datetime.fromisoformat(d).replace(tzinfo=MARKET_CLOSE[side][0]), side))
                 if "." not in st["ticker"]:
                     bar = closes[-1][0].date().isoformat()
                     mine = outs.pop(st["id"], None) or {}
@@ -6015,6 +6051,9 @@ def run(now=None):
                 if said:
                     reach.update(lo=said["lo"], hi=said["hi"], why=said["rw"], at=said["at"], **{k: round(reach["ref"] * (1 + said[v] / 100), 2) for k, v in (("pLo", "lo"), ("pHi", "hi"))})
                 out["reach"] = reach
+                rest = safe(rest_of_day, out, ".TA" if st["ticker"].endswith(".TA") else "", now, state.get("study"))
+                if rest:
+                    out["rest"] = rest
             # The move is the last daily bar's, so the alert and the record are kept per bar. Until Dec 22 they
             # were kept per Israeli date: at every midnight the same bar alerted again, and the repeat took the
             # coming day's key, so that session's own alert was held back until the next midnight.
@@ -6484,6 +6523,10 @@ def run(now=None):
             summary.append(digest(stocks_out, events, now, [*market_line(bench, future, now), *([opened] if opened else []), *(due or [])]))
             if hour_il == DIGEST_HOURS[0]:
                 summary += [x for x in [safe(reach_block, stocks_out, forecasts, now)] if x]
+            else:                      # a market is open: where its stocks are likely to end the day, kept for all of them and told of the owner's main ones
+                state["ending"] = nowcast.record(state.get("ending"), [dict({"d": s["rest"]["d"], "s": s["id"], "t": hour_il, "mv": s["changePct"]}, **{k: s["rest"][k] for k in ("up", "lo", "hi")})
+                                                                       for s in stocks_out if s.get("rest")])
+                summary += [x for x in [safe(ending_block, stocks_out)] if x]
             if hour_il == DIGEST_HOURS[-1] and kpis:   # the evening digest carries the day's improvement report
                 report = safe(improvement_report, kpis, lessons, paper_sum, now, state.get("study"), state.get("research"), forecasts)
                 if report:
@@ -6582,7 +6625,7 @@ def run(now=None):
                                   "sp500": day_change(bench.get("^GSPC")), "ta125": day_change(bench.get("^TA125.TA"))}},
               "stocks": stocks_out, "updates": [{k: v for k, v in e.items() if k != "snippet"} for e in sorted(events + shown, key=lambda e: e["at"], reverse=True)], "forecasts": forecasts, "weights": weights, "model": model,
               "reactions": reactions, "lessons": trim_lessons(lessons), "adjust": ADJ,
-              "search": search_info, "paper": paper_sum, "tuesday": tue_sum, "preopen": safe(preopen.summary, state.get("preopen"), state.get("study")), "reachLive": safe(ranges.score, forecasts), "checkup": {k: (state.get("checkup") or {}).get(k) for k in ("at", "items")}, "ahead": safe(dates_ahead.rows, now, stocks_out, 21), "kpi": kpis[-60:], "research": state.get("research"), "study": state.get("study"),
+              "search": search_info, "paper": paper_sum, "tuesday": tue_sum, "preopen": safe(preopen.summary, state.get("preopen"), state.get("study")), "reachLive": safe(ranges.score, forecasts), "endingLive": safe(nowcast.score, state.get("ending")), "checkup": {k: (state.get("checkup") or {}).get(k) for k in ("at", "items")}, "ahead": safe(dates_ahead.rows, now, stocks_out, 21), "kpi": kpis[-60:], "research": state.get("research"), "study": state.get("study"),
               "backfill": {k: v for k, v in (state.get("backfill") or {}).items() if k != "queue"}}
     private = {"unexplained": unexplained[-60:], "learnedQueries": learned, "alerted": alerted,
                "lastDigest": state.get("lastDigest"), "seen": seen, "tgOffset": state.get("tgOffset", 0),
@@ -6604,7 +6647,7 @@ def run(now=None):
                "future": future, "filedAt": state.get("filedAt"), "halts": state.get("halts") or {}, "preopen": state.get("preopen"), "marks": state.get("marks") or [],
                "outside": {k: v for k, v in outs.items() if k in stocks_by_id},
                "outsideLog": {k: v for k, v in out_log.items() if k in stocks_by_id},
-               "kpi": kpis, "research": state.get("research"), "study": state.get("study"), "dual": dual,
+               "kpi": kpis, "research": state.get("research"), "study": state.get("study"), "dual": dual, "ending": state.get("ending"),
                "backfill": state.get("backfill"), "more": state.get("more"), "slowScans": state.get("slowScans") or [], "newsFrom": state.get("newsFrom"),
                "checkup": state.get("checkup"), "gaps": state.get("gaps") or []}
     # a refused key can only be fixed in GitHub's secrets, which a running job does not see: ask the loop
