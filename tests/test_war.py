@@ -125,8 +125,9 @@ book = {"d": days("2025-06-11", 8) + days("2026-02-26", 9), "c": [100, 100, 104,
 assert war.then(book) == [(4.0, -10.0), (-5.0, 5.0)], war.then(book)          # the first close on the day it began or after it, and the fifth
 assert war.then({"d": days("2026-02-26", 9), "c": [200, 200, 190, 0, 0, 0, 210, 1, 1]}) == [None, (-5.0, 5.0)] and war.then({}) == [None, None]
 assert war.then({"d": days("2025-06-11", 8) + days("2026-02-26", 4), "c": [100] * 12})[1] is None, "the fifth close is not in yet"
+assert str(war.then({"d": days("2025-06-11", 8) + days("2026-02-26", 9), "c": [10000, 10000, 9999.9, 1, 1, 1, 9999.9, 1] + [1] * 9})[0]) == "(0.0, 0.0)", "no minus before a zero"
 text = war.precedents([("א", war.then(book)), ("חדשה", [None, (1.0, 2.0)])], scan.pct)
-assert "• א: " in text and "חדשה" not in text and "יוני 2025 · פברואר 2026" in text and "-0.0%" not in war.precedents([("א", [(-0.0, -0.0)] * 2)], scan.pct) and "לא סימן לקנות או למכור" in text and war.precedents([("חדשה", [None, None])], scan.pct) == ""
+assert "• א: " in text and "חדשה" not in text and "יוני 2025 · פברואר 2026" in text and "לא סימן לקנות או למכור" in text and war.precedents([("חדשה", [None, None])], scan.pct) == ""
 other = dict(book, c=[c * 3 if k > 9 else c for k, c in enumerate(book["c"])])
 bars = {"t": {"^TA125.TA": book, "POLI.TA": book, "ESLT.TA": book, "ESLT": other, "PLTR": book, "AMD": book}}
 site = lambda sid, name, cur, **k: dict({"id": sid, "ticker": sid.upper(), "name": name, "currency": cur, "barDate": "2027-01-01", "reach": {"d": "2027-01-04"}}, **k)

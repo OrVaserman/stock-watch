@@ -5782,6 +5782,8 @@ def run(now=None):
                                                  "Reddit", etype="social", important=w >= 3))
             state["reddit"] = rd
         sources_state = dict(SOURCES, at=iso(now), more=more_status, names=SOURCE_NAMES)
+    else:                                                         # the papers are read on every scan, the rest above on the wide ones
+        sources_state = dict(sources_state, more=dict(sources_state.get("more") or {}, **more_status), names=SOURCE_NAMES)
     halts_was = (sources_state.get("more") or {}).get("halts") or {}
     if full or (ny_now and halts_was.get("s") == "ok"):             # every scan while New York trades, as long as it answers
         try:
