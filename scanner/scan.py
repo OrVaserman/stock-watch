@@ -3793,7 +3793,8 @@ before_open_pct and after_close_pct are how far an American stock has moved from
 outside regular hours: say so when it matters ("לפני הפתיחה בניו יורק"), and never add it to the session's change.
 ex_dividend: in the session the change is of, the stock traded for the first time without a dividend of that size (יום
 האקס). Its price dropped by the dividend, which is not a loss, and the change given is already net of it: say so in a few
-words, and never call that drop a fall.
+words, and never call that drop a fall. chance_now: the stock trades right now, and this is the chance that its day ends up or
+down from where the price stands: give it in these words when you speak of that stock, and not as a forecast.
 "top": 1-2 short sentences on the development that matters most today and what it means for
 the price. "lines": one item per stock that moved or had news, most important first, at most 7: the stock's name as
 given, and one short plain sentence (what happened, and the bot's forecast where relevant). Natural Hebrew as in an
@@ -3874,8 +3875,9 @@ def digest(stocks_out, events, now, markets=()):
               **({("before_open_pct" if s["outside"]["k"] == "pre" else "after_close_pct"): s["outside"]["pc"]} if s.get("outside") else {}),
               **({"ex_dividend": f"{money_of(s.get('currency'))(s['exDiv']['a'])}, {s['exDiv']['y']}% of the price".replace(LRM, "")}
                  if (s.get("exDiv") or {}).get("a") else {}),
-              "forecast": DIR_HE[s["forecast"]["dir"]] if s.get("forecast") else None,
-              "confidence": (s.get("forecast") or {}).get("confidence")} for s in stocks_out]
+              **({"chance_now": nowcast.words(s["rest"]["up"])} if s.get("rest") else
+                 {"forecast": DIR_HE[s["forecast"]["dir"]] if s.get("forecast") else None, "confidence": (s.get("forecast") or {}).get("confidence")})}
+             for s in stocks_out]
     got = ask_model(THESIS_MODELS, DIGEST_SYSTEM, json.dumps({"stocks": facts, "news": news[:15]}, ensure_ascii=False),
                     max_tokens=900) if llm_ready() else None
     head = "\n".join([f"🗞 <b>סיכום מעקב מניות · {now.astimezone(IL):%H:%M}</b>", *markets, *trading_note(now)])
@@ -3898,24 +3900,31 @@ def digest(stocks_out, events, now, markets=()):
     if not any_today and now.astimezone(IL).weekday() < 5:       # said once, instead of on every line
         out.append("<i>השינויים הם של יום המסחר האחרון: השווקים עוד לא נפתחו היום.</i>")
     when = lambda s: "" if not any_today else " היום" if is_today(s) else " ביום המסחר האחרון"
+    meant = lambda s: (s.get("reach") or {}).get("d") or ""         # beside today's move a call says which day it is for
+    of_when = lambda s: "" if not any_today or not is_today(s) or not meant(s) else "בבוקר: " if meant(s) == today else "ליום המסחר הבא: "
     top = [n["headline"] for n in news[:3]]
     if top:
         out += ["<b>מה חשוב:</b>"] + [f"• {esc(clip(t, 160))}" for t in top] + [""]
     for s in stocks_out:
         if "forecast" not in s:
             continue
-        fc = s["forecast"]
-        out.append(f"{DIR_ICON.get(fc['dir'], '⚪')} <b>{esc(s['name'])}</b>"
+        # While a stock trades, its morning's call is old news: on a rehearsal of Jan 4 2027 a line read "+7.7% today, expected to fall".
+        # Then the line tells how the day is likely to end from where the price stands (nowcast.py).
+        fc, rest = s["forecast"], s.get("rest")
+        icon = ("🟢" if rest["up"] >= 55 else "🔴" if rest["up"] <= 45 else "⚪") if rest else DIR_ICON.get(fc["dir"], "⚪")
+        out.append(f"{icon} <b>{esc(s['name'])}</b>"
                    + (f" {pct(s['changePct'])}{when(s)}" if "changePct" in s else "")
                    + (f" (אחרי ניכוי דיבידנד של {money_of(s.get('currency'))(s['exDiv']['a'])})" if (s.get("exDiv") or {}).get("a") else "")
                    + (f" · {'לפני הפתיחה' if s['outside']['k'] == 'pre' else 'אחרי הנעילה'} {pct(s['outside']['pc'])}"
                       if abs((s.get("outside") or {}).get("pc") or 0) >= 1 else "")
-                   + f" · {DIR_HE[fc['dir']]} ({fc['confidence']}%)"
-                   + ("" if fc.get("basis") == "base" else " · לפי סוג הדיווח הרשמי" if fc.get("basis") == "filing"
+                   + (f" · {nowcast.words(rest['up'])}" if rest else f" · {of_when(s)}{DIR_HE[fc['dir']]} ({fc['confidence']}%)")
+                   + ("" if rest or fc.get("basis") == "base" else " · לפי סוג הדיווח הרשמי" if fc.get("basis") == "filing"
                       else " · לפי המחיר בניו יורק" if fc.get("basis") == "newyork"
                       else " · לפי המסחר מחוץ לשעות" if fc.get("basis") == "outside" else ""))
-    plain = sum((s.get("forecast") or {}).get("basis") == "base" for s in stocks_out)      # said once, instead of on every line
-    out.append("\n<i>" + (("התחזיות הן לפי ההרגל של כל מניה ב-60 ימי המסחר האחרונים" + (", חוץ מאלה שכתוב לידן אחרת" if any("forecast" in s and s["forecast"].get("basis") != "base" for s in stocks_out) else "") + ". ") if plain else "")
+    calls = [s["forecast"].get("basis") for s in stocks_out if "forecast" in s and not s.get("rest")]
+    trading = any(s.get("rest") and "forecast" in s for s in stocks_out)                    # said once, instead of on every line
+    out.append("\n<i>" + (nowcast.NOTE + " " if trading else "")
+               + ((("לשאר, התחזית היא" if trading else "התחזיות הן") + " לפי ההרגל של כל מניה ב-60 ימי המסחר האחרונים" + (", חוץ מאלה שכתוב לידן אחרת" if any(b != "base" for b in calls) else "") + ". ") if "base" in calls else "")
                + f"{len(since)} כותרות חדשות ב-{hours} השעות האחרונות.</i>")
     return "\n".join(out + held_lines(since, stocks_out) + old_lines(since, stocks_out) + again_line(since, stocks_out))
 
@@ -3980,14 +3989,15 @@ def war_block(began, now):
     return war.precedents([(esc(name), got) for name, got in began["rows"]], pct)
 
 
-def ending_block(stocks_out):
-    """For the summaries while a market is open: where the owner's main stocks are likely to end the day from where they stand."""
+def ending_block(stocks_out, told=False):
+    """For the summaries while a market is open: where the owner's main stocks are likely to end the day from where they stand. told: the
+    chances stand in the summary's own lines, and only the two prices are left to tell."""
     rows = []
     for s in stocks_out:
         if s.get("rest") and s.get("focus") and not s.get("muted"):
             money = money_of(s.get("currency"))
             rows.append((esc(s["name"]), s["changePct"], s["rest"], (money(s["rest"]["pLo"]), money(s["rest"]["pHi"])) if "pLo" in s["rest"] else None))
-    return nowcast.message(rows, pct)
+    return nowcast.between(rows) if told else nowcast.message(rows, pct)
 
 
 def held_lines(since, stocks_out):
@@ -6645,7 +6655,7 @@ def run(now=None):
             else:                      # a market is open: where its stocks are likely to end the day, kept for all of them and told of the owner's main ones
                 state["ending"] = nowcast.record(state.get("ending"), [dict({"d": s["rest"]["d"], "s": s["id"], "t": hour_il, "mv": s["changePct"]}, **{k: s["rest"][k] for k in ("up", "lo", "hi") if k in s["rest"]})
                                                                        for s in stocks_out if s.get("rest")])
-                summary += [x for x in [safe(ending_block, stocks_out)] if x]
+                summary += [x for x in [safe(ending_block, stocks_out, nowcast.NOTE in summary[-1])] if x]
             if hour_il == DIGEST_HOURS[-1] and kpis:   # the evening digest carries the day's improvement report
                 report = safe(improvement_report, kpis, lessons, paper_sum, now, state.get("study"), state.get("research"), forecasts)
                 if report:

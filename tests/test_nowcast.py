@@ -1,5 +1,6 @@
 """How the day will end for a stock that stands here now. Run: python tests/test_nowcast.py"""
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -183,11 +184,18 @@ d, text, by = go(il(4, 13), ta=1.5)
 r = by["poli"]["rest"]
 want = nowcast.ahead(st["ta"], 12 * 60 + 45, by["poli"]["changePct"], by["poli"]["reach"]["v"], 1045)
 assert r["up"] == want["up"] > 75 and r["lo"] < 1.5 < r["hi"] and r["d"] == "2027-01-04" and not by["amd"].get("rest"), r
-assert text.count("⏱") == 1 and "בנק הפועלים</b> \u200e+1.5%\u200e עכשיו. סיכוי של" in text and "לסיים בעלייה. סגירה צפויה בין" in text and "Palantir</b> " not in text.split("⏱")[1], text
+# while it trades a stock's line tells how its day is likely to end, and not the morning's call; the block adds the two prices alone
+row = lambda name: next(l for l in text.split("\n") if f"<b>{name}</b>" in l and "%" in l)
+assert "🟢 <b>בנק הפועלים</b>" in row("בנק הפועלים"), row("בנק הפועלים")
+assert "היום · סיכוי של" in row("בנק הפועלים") and row("בנק הפועלים").endswith("לסיים בעלייה") and "צפויה" not in row("בנק הפועלים") and "ללא כיוון" not in row("בנק הפועלים"), row("בנק הפועלים")
+assert "לסיים" not in row("AMD") and re.search(r"\(\d+%\)$", row("AMD")), "its market is not open yet: the morning's call"
+assert nowcast.NOTE in text and "לשאר, התחזית היא לפי ההרגל" in text
+assert text.count("⏱") == 1 and "⏱ <b>היכן צפויה הסגירה מכאן</b>" in text and "• <b>בנק הפועלים</b>: בין" in text.split("⏱")[1] and "Palantir</b>" not in text.split("⏱")[1], text
 assert d["endingLive"] == {"n": 0, "ok": 0, "inN": 0, "in": 0, "said": None} and d["study"]["now"]["us"]["ok"]
 d, text, by = go(il(4, 17), ta=-0.9, us=0.1)
 block = text.split("⏱")[1]
-assert "בנק הפועלים" in block and "לסיים בירידה" in block and "Palantir" in block and by["poli"]["rest"]["up"] < 20 and 40 < by["pltr"]["rest"]["up"] < 62, block
+assert "🔴 <b>בנק הפועלים</b>" in row("בנק הפועלים") and "לסיים בירידה" in row("בנק הפועלים") and "לסיים" in row("Palantir")
+assert "בנק הפועלים" in block and "Palantir" in block and by["poli"]["rest"]["up"] < 20 and 40 < by["pltr"]["rest"]["up"] < 62, block
 assert not go(il(4, 17, 30), ta=-0.9)[2]["poli"].get("rest"), "the day is over there, though the price is of 17:13"
 d, text, by = go(il(4, 18, 30), ta=-0.9)
 assert not by["poli"].get("rest")
@@ -212,11 +220,25 @@ for spoil in ({"priceAt": scan.iso(il(4, 20))}, {"barDate": "2027-01-01"}, {"rea
 # the chance borne out and the two prices not: the chance alone is told, kept and judged
 half = scan.rest_of_day(sure, "", il(4, 22, 40), dict(STUDY, now=dict(st, us=dict(st["us"], okHold=False))))
 assert set(half) == {"up", "at", "d"} and half["up"] > 90, half
+assert scan.ending_block([{"name": "א", "focus": True, "currency": "USD", "changePct": 2.0, "rest": half}], True) == "", "no two prices, and the chance was told"
 text = scan.ending_block([{"name": "א", "focus": True, "currency": "USD", "changePct": 2.0, "rest": half}])
 assert "לסיים בעלייה" in text and "סגירה צפויה" not in text and "במחיר שבין" not in nowcast.line(half, None) and nowcast.line(half, None).endswith("לסיים בעלייה."), text
 book = nowcast.record(None, [{"d": "2027-01-04", "s": "a", "t": 22, "mv": 2.0, "up": half["up"]}])
 nowcast.grade(book, "a", [(il(1, 0), 100.0), (il(4, 0), 101.0)], lambda d: True)
 assert book["rows"][0]["ok"] and "in" not in book["rows"][0] and nowcast.score(book) == {"n": 1, "ok": 1, "inN": 0, "in": 0, "said": half["up"]}
 assert scan.rest_of_day(sure, "", il(4, 22, 40), None) is None and scan.rest_of_day({}, "", il(4, 22, 40), STUDY) is None
+# beside today's move a call says which day it is for: this morning's, where nothing can be said of the rest of the day, or the next session's
+bare = dict(sure, id="a", name="א", currency="USD", forecast={"dir": "down", "confidence": 46, "basis": "base"}, barDate="2027-01-04")
+of = lambda when, **k: next(l for l in scan.digest([dict(bare, **k)], [], when).split("\n") if "<b>א</b>" in l)
+assert of(il(4, 22, 1)).endswith("היום · בבוקר: צפויה לרדת (46%)") and of(il(4, 23, 30), reach={"d": "2027-01-05"}).endswith("היום · ליום המסחר הבא: צפויה לרדת (46%)")
+assert of(il(4, 22, 1), rest=half).endswith("לסיים בעלייה") and of(il(5, 9, 1), reach={"d": "2027-01-05"}).endswith("+2.0%\u200e · צפויה לרדת (46%)"), of(il(5, 9, 1), reach={"d": "2027-01-05"})
+real_ask, real_ready = scan.ask_model, scan.llm_ready
+given = []
+scan.llm_ready = lambda: True
+scan.ask_model = lambda kind, system, user, **k: given.append(json.loads(user)) or {"top": "יום רגוע.", "lines": [{"stock": "א", "text": "עלתה."}]}
+one = dict(sure, id="a", name="א", focus=True, currency="USD", forecast={"dir": "down", "confidence": 46, "basis": "base"}, rest=half)
+text = scan.digest([one], [], il(4, 22, 1))
+assert nowcast.NOTE not in text and given[0]["stocks"][0]["chance_now"] == nowcast.words(half["up"]) and "forecast" not in given[0]["stocks"][0] and "לסיים בעלייה" in scan.ending_block([one], nowcast.NOTE in text)
+scan.ask_model, scan.llm_ready = real_ask, real_ready
 print("6 ok: said while it is open, judged by the close")
 print("ALL OK")

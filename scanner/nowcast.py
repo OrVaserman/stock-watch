@@ -236,6 +236,17 @@ def line(a, prices):
     return f"⏱ מכאן ועד הסגירה: {words(a['up'])}" + (f", במחיר שבין {prices[0]} ל-{prices[1]}." if prices else ".")
 
 
+NOTE = ("למניות שנסחרות עכשיו כתוב הסיכוי לסיים את היום מעל הסגירה הקודמת או מתחתיה, לפי שנתיים של ימי מסחר: איפה מניות עמדו בשעה הזאת ואיפה סיימו. "
+        "זה מה שכבר נמצא במחיר, ולא סימן לקנות או למכור.")
+
+
+def between(rows):
+    """The two prices alone, where the chances were told already, or ""."""
+    rows = [(name, two) for name, _, _, two in rows if two]
+    return "\n".join(["⏱ <b>היכן צפויה הסגירה מכאן</b>", *[f"• <b>{name}</b>: בין {lo} ל-{hi}" for name, (lo, hi) in rows],
+                      "<i>בערך 80 מכל 100 ימים כאלה הסתיימו בתוך הטווח.</i>"]) if rows else ""
+
+
 def message(rows, pct):
     """A block for the summary: rows [(name, move, {"up", "lo", "hi"}, the two prices as text, or None)], or ""."""
     if not rows:
