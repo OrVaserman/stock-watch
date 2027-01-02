@@ -551,11 +551,11 @@ function exMin(t,ta){if(!ta)return nyMin(t);var p=new Intl.DateTimeFormat("en-GB
 function restNow(s){var R=s.reach,r=s.rest,ta=s.currency==="ILS",st=((S.study||{}).now||{})[ta?"ta":"us"],l=liveOf(s),v=px(s),t=l?l.t:r&&r.at?Date.parse(r.at):0;
   if(!r||!R||!R.v||r.d!==R.d||!st||!st.ok||!t||Date.now()-t>(l?5:45)*6e4||!isNum(v.chg))return null;
   var m=exMin(t,ta);if(m<st.m[0]||m>=st.end)return null;
-  var a=aheadNow(st,m,v.chg,R.v);a.chg=v.chg;a.pLo=R.ref*(1+a.lo/100);a.pHi=R.ref*(1+a.hi/100);a.up0=a.up>=50;a.p=a.up0?a.up:100-a.up;return a}
+  var a=aheadNow(st,m,v.chg,R.v);a.chg=v.chg;a.pLo=R.ref*(1+a.lo/100);a.pHi=R.ref*(1+a.hi/100);a.two=!!st.okHold;a.up0=a.up>=50;a.p=a.up0?a.up:100-a.up;return a}
 function restWords(a){return a.p<55?"סיכוי כמעט שווה לסיים בעלייה או בירידה":(a.p>95?"יותר מ-95":Math.round(a.p))+"% לסיים את היום "+(a.up0?"בעלייה":"בירידה")}
 function restBox(s){var a=restNow(s),h=S.restHost;if(!h)return;clear(h);h.hidden=!a;if(!a)return;
   var p=panel("איך היום צפוי להסתיים"),row=el("div","fcbig "+(a.p<55?"":a.up0?"c-up":"c-down"));row.appendChild(el("span",null,restWords(a)));if(a.p>=55)row.appendChild(meter(a.p,a.up0?"up":"down"));p.appendChild(row);
-  p.appendChild(el("p","sub","המניה עומדת עכשיו ב-"+fpi(a.chg)+" מול הסגירה הקודמת. הסגירה צפויה בין "+divSum(s,a.pLo)+" ל-"+divSum(s,a.pHi)+" ("+fpi(a.lo)+" עד "+fpi(a.hi)+")."));
+  p.appendChild(el("p","sub","המניה עומדת עכשיו ב-"+fpi(a.chg)+" מול הסגירה הקודמת."+(a.two?" הסגירה צפויה בין "+divSum(s,a.pLo)+" ל-"+divSum(s,a.pHi)+" ("+fpi(a.lo)+" עד "+fpi(a.hi)+").":"")));
   p.appendChild(el("p","sub","לפי שנתיים של ימי מסחר: איפה מניות עמדו בשעה הזאת, ואיפה סיימו. ככל שהיום מתקדם התשובה בטוחה יותר. זה מה שכבר נמצא במחיר, ולא סימן לקנות או למכור."));h.appendChild(p)}
 function reachBox(s){var R=s.reach,bx=el("div","reach"),T=((S.study||{}).reach)||{},mine=(T.by||{})[s.ticker]||(T.by||{})[s.ticker+".TA"],P=function(v){return divSum(s,v)};
   var t0=new Date().toLocaleDateString("en-CA",{timeZone:"Asia/Jerusalem"});
@@ -1197,7 +1197,7 @@ function reachPanel(T,L){var p=panel("הטווח הצפוי לסגירה"),K={da
   var w=T.week;if(w)p.appendChild(el("p","sub","לחמישה ימי מסחר קדימה: במבחן "+w["in"]+"% מ-"+w.n.toLocaleString("en-US")+" נפלו בתוך הטווח"+(L.weekN?", ובפועל "+L.weekIn+" מתוך "+L.weekN:"")+"."));
   return p}
 function endPanel(N,L){var p=panel("איך היום צפוי להסתיים"),M=[["ta","תל אביב"],["us","ניו יורק"]].filter(function(m){return (N[m[0]]||{}).ok});
-  p.appendChild(el("p",null,"כשהמסחר פתוח מופיע ליד כל מניה הסיכוי שתסיים את היום בעלייה או בירידה, לפי מה שמניות עשו מאותה שעה ומאותו מקום ועד הסגירה. בבוקר זה קרוב להטלת מטבע. ככל שהיום מתקדם נשאר פחות זמן להתהפך, והתשובה בטוחה יותר."));
+  p.appendChild(el("p",null,"כשהמסחר פתוח מופיע ליד כל מניה הסיכוי שתסיים את היום בעלייה או בירידה, לפי מה שמניות עשו מאותה שעה ומאותו מקום ועד הסגירה. בפתיחה התשובה עוד חלשה. ככל שהיום מתקדם נשאר פחות זמן להתהפך, והיא בטוחה יותר."));
   var t=el("table","ptab"),h=el("tr");[["המניה סיימה בצד שנאמר"]].concat(M.map(function(m){return [m[1],"n"]})).forEach(function(x){h.appendChild(el("th",x[1]||null,x[0]))});t.appendChild(h);
   var at=function(m,k){return N[m][k]},first=function(m){return Object.keys(at(m,"right")).map(Number).sort(function(a,b){return a-b})};
   [["בפתיחה",function(m,K){return K[0]}],["אחרי שעתיים",function(m,K){return K[2]}],["באמצע היום",function(m,K){return K[Math.floor(K.length/2)]}],["בשעה האחרונה",function(m,K){return K[K.length-1]}]].forEach(function(r){var tr=el("tr");tr.appendChild(el("td",null,r[0]));

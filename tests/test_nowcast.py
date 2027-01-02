@@ -44,7 +44,7 @@ st = nowcast.study(ses, bars)
 json.dumps(st)
 for m in ("ta", "us"):
     g = st[m]
-    assert g["ok"] and g["days"] >= nowcast.DAYS_MIN and g["n"] > 3000, g
+    assert g["ok"] and g["okHold"] and g["days"] >= nowcast.DAYS_MIN and g["n"] > 3000, g
     assert all(abs(a - b) <= 4 for a, b, n in g["bins"] if n >= 300) and all(77 <= a <= 83 for a, n in g["hold"].values()), (g["bins"], g["hold"])
     last = max(g["right"])
     assert g["right"][0] < 70 < 84 < g["right"][last] and g["brier"][0] < g["brier"][1], g["right"]
@@ -90,6 +90,13 @@ assert len(nowcast.day_rows(one, {t: bars[t]})) == n - 7
 one["t"][t]["x"][day] = [p and p * 1.02 for p in row]           # a dividend paid since: the hours are as they were printed, the daily close is not
 a, b = ([r for r in nowcast.day_rows(s, {t: bars[t]}) if r[2] == date.fromisoformat(day).toordinal()] for s in (one, {"t": {t: ses["t"][t]}}))
 assert len(a) == len(b) == 7 and all(abs(x[6] - y[6]) < 1e-3 and abs(x[5] - y[5]) < 1e-3 for x, y in zip(a, b))
+ord_ = date.fromisoformat(day).toordinal()                       # the day it reacted to its company's results is left out, its own alone
+rows = nowcast.day_rows({"t": {k: ses["t"][k] for k in ("S1", "S3")}}, bars, {"S1": {ord_}})
+assert {r[3] for r in rows if r[2] == ord_} == {"S3"} and {r[3] for r in rows if r[2] != ord_} == {"S1", "S3"}
+# a far move is a group of its own; where there are too few of them, they go by the next smaller one and not by the whole hour
+slot, x, u = (np.array(v) for v in zip(*[(1, z, 0.01 * z * k) for z in (0.1, 0.4, 0.9, 1.5, 2.5) for k in range(40 if z == 2.5 else 80)]))
+got = nowcast._curves(slot, x, u, np.ones(len(x), bool))[1]
+assert len(got) == len(nowcast.SIZES) + 1 == 5 and (got[4] == got[3]).all() and got[3][-1] == np.max(u[x == 1.5]) and not (got[3] == got[2]).all()
 print("4 ok: the days that go in")
 
 # 5. The page makes the same sum by itself, from the live price
@@ -177,7 +184,7 @@ r = by["poli"]["rest"]
 want = nowcast.ahead(st["ta"], 12 * 60 + 45, by["poli"]["changePct"], by["poli"]["reach"]["v"], 1045)
 assert r["up"] == want["up"] > 75 and r["lo"] < 1.5 < r["hi"] and r["d"] == "2027-01-04" and not by["amd"].get("rest"), r
 assert text.count("⏱") == 1 and "בנק הפועלים</b> \u200e+1.5%\u200e עכשיו. סיכוי של" in text and "לסיים בעלייה. סגירה צפויה בין" in text and "Palantir</b> " not in text.split("⏱")[1], text
-assert d["endingLive"] == {"n": 0, "ok": 0, "in": 0, "said": None} and d["study"]["now"]["us"]["ok"]
+assert d["endingLive"] == {"n": 0, "ok": 0, "inN": 0, "in": 0, "said": None} and d["study"]["now"]["us"]["ok"]
 d, text, by = go(il(4, 17), ta=-0.9, us=0.1)
 block = text.split("⏱")[1]
 assert "בנק הפועלים" in block and "לסיים בירידה" in block and "Palantir" in block and by["poli"]["rest"]["up"] < 20 and 40 < by["pltr"]["rest"]["up"] < 62, block
@@ -199,8 +206,17 @@ assert [x["t"] for x in done] == [17, 22] and done[1]["ok"] and done[1]["c"] == 
 NOWT.update(t=il(4, 22, 40), us=2.0)
 sure = {"priceAt": scan.iso(il(4, 22, 38)), "barDate": "2027-01-04", "changePct": 2.0, "reach": {"d": "2027-01-04", "v": 2.0, "ref": 100.0}}
 assert scan.rest_of_day(sure, "", il(4, 22, 40), STUDY)["up"] > 90 and scan.rest_of_day(sure, "", il(4, 22, 40), dict(STUDY, now=dict(st, us=dict(st["us"], ok=False)))) is None
-for spoil in ({"priceAt": scan.iso(il(4, 20))}, {"barDate": "2027-01-01"}, {"reach": {"d": "2027-01-05", "v": 2.0, "ref": 100.0}}, {"reach": None}, {"changePct": None}):
+for spoil in ({"priceAt": scan.iso(il(4, 20))}, {"barDate": "2027-01-01"}, {"reach": {"d": "2027-01-05", "v": 2.0, "ref": 100.0}}, {"reach": None}, {"changePct": None},
+              {"reach": {"d": "2027-01-04", "ref": 100.0}}, {"reach": dict(sure["reach"], why="results")}):       # too young; a day of results
     assert scan.rest_of_day(dict(sure, **spoil), "", il(4, 22, 40), STUDY) is None, spoil
+# the chance borne out and the two prices not: the chance alone is told, kept and judged
+half = scan.rest_of_day(sure, "", il(4, 22, 40), dict(STUDY, now=dict(st, us=dict(st["us"], okHold=False))))
+assert set(half) == {"up", "at", "d"} and half["up"] > 90, half
+text = scan.ending_block([{"name": "א", "focus": True, "currency": "USD", "changePct": 2.0, "rest": half}])
+assert "לסיים בעלייה" in text and "סגירה צפויה" not in text and "במחיר שבין" not in nowcast.line(half, None) and nowcast.line(half, None).endswith("לסיים בעלייה."), text
+book = nowcast.record(None, [{"d": "2027-01-04", "s": "a", "t": 22, "mv": 2.0, "up": half["up"]}])
+nowcast.grade(book, "a", [(il(1, 0), 100.0), (il(4, 0), 101.0)], lambda d: True)
+assert book["rows"][0]["ok"] and "in" not in book["rows"][0] and nowcast.score(book) == {"n": 1, "ok": 1, "inN": 0, "in": 0, "said": half["up"]}
 assert scan.rest_of_day(sure, "", il(4, 22, 40), None) is None and scan.rest_of_day({}, "", il(4, 22, 40), STUDY) is None
 print("6 ok: said while it is open, judged by the close")
 print("ALL OK")

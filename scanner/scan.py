@@ -3894,7 +3894,7 @@ def ending_block(stocks_out):
     for s in stocks_out:
         if s.get("rest") and s.get("focus") and not s.get("muted"):
             money = money_of(s.get("currency"))
-            rows.append((esc(s["name"]), s["changePct"], s["rest"], (money(s["rest"]["pLo"]), money(s["rest"]["pHi"]))))
+            rows.append((esc(s["name"]), s["changePct"], s["rest"], (money(s["rest"]["pLo"]), money(s["rest"]["pHi"])) if "pLo" in s["rest"] else None))
     return nowcast.message(rows, pct)
 
 
@@ -4430,11 +4430,11 @@ def results_within(suffix, day, due):
 
 def reach_now(ticker, closes, now, study, results="", own=None, future=None, gap=None, due=None):
     """Between which two prices the coming session is expected to close, 80 times of 100 (ranges.py): {"d": its day, "ref": the
-    close before it, "lo", "hi": percent from there, "pLo", "pHi": the prices, "why"}, or None. closes: the daily ones,
-    dividends taken out. results: "out" when that session reacts to results already published, "due" when they come before it, "" on
-    any other day, None when that is not known; due: when the next ones come (results_within), for "week", the range of the fifth
-    close from then. own, future: the moves outside regular hours since that close; gap: Elbit's from its price in New York, as
-    dual_now measured it."""
+    close before it, "lo", "hi": percent from there, "pLo", "pHi": the prices, "why", "v": its usual day, which the forecast of the
+    rest of the day goes by (nowcast.py)}, or None. closes: the daily ones, dividends taken out. results: "out" when that session
+    reacts to results already published, "due" when they come before it, "" on any other day, None when that is not known; due: when
+    the next ones come (results_within), for "week", the range of the fifth close from then. own, future: the moves outside regular
+    hours since that close; gap: Elbit's from its price in New York, as dual_now measured it."""
     st = (study or {}).get("reach") or {}
     suffix, day = ".TA" if ticker.endswith(".TA") else "", coming_session(ticker, now)
     past = [(t, c) for t, c in closes if t.date() < day]
@@ -4450,7 +4450,8 @@ def reach_now(ticker, closes, now, study, results="", own=None, future=None, gap
     priced = lambda g: dict(g, pLo=round(ref * (1 + g["lo"] / 100), 2), pHi=round(ref * (1 + g["hi"] / 100), 2))
     told = results == "out" or results_within(suffix, day, due)
     far = None if told is None or (told and suffix) else ranges.expected_week(st, vol, told)
-    return got and dict(priced(got), d=day.isoformat(), ref=round(ref, 2), v=round(float(vol), 3), **({"week": priced(far)} if far else {}))
+    return got and dict(priced(got), d=day.isoformat(), ref=round(ref, 2), **({"v": round(float(vol), 3)} if len(past) >= nowcast.AGE else {}),
+                        **({"week": priced(far)} if far else {}))
 
 
 def whole_session(suffix, t):
@@ -4463,15 +4464,18 @@ def whole_session(suffix, t):
 
 
 def rest_of_day(s, suffix, now, study):
-    """Where this stock is likely to end the day, from where it stands (nowcast.py): {"up", "lo", "hi", "pLo", "pHi", "at": the time of the
-    price it goes by}, or None: only inside a whole session, by a price of today, and in a market where the past bore it out."""
+    """Where this stock is likely to end the day, from where it stands (nowcast.py): {"up", "at": the time of the price it goes by, and
+    "lo", "hi", "pLo", "pHi" where the past bore out the two prices as well}, or None: only inside a whole session, by a price of
+    today, and in a market where the past bore it out."""
     r, at = s.get("reach") or {}, s.get("priceAt")
     got = whole_session(suffix, parse_iso(at)) if at and now - parse_iso(at) < timedelta(minutes=45) and whole_session(suffix, now) else None
     st = (((study or {}).get("now") or {}).get(got[0]) or {}) if got else {}
     if not st.get("ok") or not r.get("v") or s.get("barDate") != r.get("d") or not isinstance(s.get("changePct"), (int, float)) \
-            or parse_iso(at).astimezone(MARKET_CLOSE[suffix][0]).date().isoformat() != r["d"]:
-        return None
+            or parse_iso(at).astimezone(MARKET_CLOSE[suffix][0]).date().isoformat() != r["d"] or r.get("why") == "results":
+        return None                              # a day of results goes on more than others do: on 44 of them it was too sure
     a = nowcast.ahead(st, got[1], s["changePct"], r["v"], got[2])
+    if not st.get("okHold"):                     # the chance was borne out there, the two prices were not
+        return {"up": a["up"], "at": at, "d": r["d"]}
     return dict(a, at=at, d=r["d"], **{k: round(r["ref"] * (1 + a[v] / 100), 2) for k, v in (("pLo", "lo"), ("pHi", "hi"))})
 
 
@@ -5428,7 +5432,7 @@ def study_step(prev, res_info, stocks, today, hour):
     return {"reach": reach, "ranges": safe(year_ranges, bars, [s["ticker"] for s in stocks if s.get("ticker")], today) or {}, "filings": filings, "dual": safe(fmodel.dual_study, bars), "rates": safe(fmodel.rate_study, bars) or {}, "results": safe(filing_dates, sec) or {}, "resV": RES_V, "outside": early, "trainedOn": today, "tickers": res_info.get("tickers"), "stockDays": m["stockDays"], "stocks": m["stocks"],
             "firstBar": res_info.get("firstBar"), "grades": m["grades"],
             "promoted": sorted(k for k, f in m["fits"].items() if f["promote"]),
-            "now": safe(nowcast.study, research.load(research.session_path(), {}), bars.get("t", bars)) or {}}
+            "now": safe(nowcast.study, research.load(research.session_path(), {}), bars.get("t", bars), reacts) or {}}
 
 
 def run(now=None):
@@ -6366,7 +6370,7 @@ def run(now=None):
             block += "\n" + m["ex"]
         rest, money = next((o.get("rest") for o in stocks_out if o["id"] == st["id"]), None), money_of(st.get("currency"))
         if rest and m["bar"] == rest["d"]:           # will it hold until the close? by what such days did from this hour on
-            block += "\n" + nowcast.line(rest, (money(rest["pLo"]), money(rest["pHi"])))
+            block += "\n" + nowcast.line(rest, (money(rest["pLo"]), money(rest["pHi"])) if "pLo" in rest else None)
         heavy[block] = 5
         alerts.append(block)
     spy = safe(fetch_outside, "SPY") if early_moves else None
@@ -6537,7 +6541,7 @@ def run(now=None):
             if hour_il == DIGEST_HOURS[0]:
                 summary += [x for x in [safe(reach_block, stocks_out, forecasts, now)] if x]
             else:                      # a market is open: where its stocks are likely to end the day, kept for all of them and told of the owner's main ones
-                state["ending"] = nowcast.record(state.get("ending"), [dict({"d": s["rest"]["d"], "s": s["id"], "t": hour_il, "mv": s["changePct"]}, **{k: s["rest"][k] for k in ("up", "lo", "hi")})
+                state["ending"] = nowcast.record(state.get("ending"), [dict({"d": s["rest"]["d"], "s": s["id"], "t": hour_il, "mv": s["changePct"]}, **{k: s["rest"][k] for k in ("up", "lo", "hi") if k in s["rest"]})
                                                                        for s in stocks_out if s.get("rest")])
                 summary += [x for x in [safe(ending_block, stocks_out)] if x]
             if hour_il == DIGEST_HOURS[-1] and kpis:   # the evening digest carries the day's improvement report

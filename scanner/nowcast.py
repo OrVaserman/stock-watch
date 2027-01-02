@@ -8,8 +8,17 @@ it closed. What a move does from there on is taken along with its size and with 
 which turn around are both in it.
 
 That gives two things for any minute of a session: the chance that the day ends above yesterday's close, and the two prices
-between which 80 of 100 such days closed. Every month is graded by the months before it alone. Only what was borne out is shown
-(passed): in every group of answers the share that came true is near the one that was said, and the range holds near 80.
+between which 80 of 100 such days closed. Every month is graded by the months before it alone, and the bar was written down before
+the first price was in: of every group of answers the share that came true within 5 points of the one that was said, and the range
+holding 76 to 84 of 100 closes at every hour. Each is shown only in a market where it held, and every night decides again.
+
+Jan 2 2027, the stocks of the list. New York, 413 days: said 54.5, 64.9, 74.9, 85.4 and 96.8, came true 55.1, 67.3, 76.8, 86.4 and 97.5,
+and the range held 79 to 83. Tel Aviv, 286 days: said 53.3, 65.1, 74.8, 85.3 and 95.9, came true 52.3, 65.4, 75.6, 85.9 and 96.1; but its range
+held 74 at the open and 87 in the last hour, and is not shown. The stock ended the day on the side that was named on 59 of 100 days by
+the price of the open there, 80 by that of one o'clock, 90 by that of five; in New York on 67, 87 at half past twelve, 93 at half past three.
+How the stock came to where it stands, by a gap or since the open, and what the other stocks of its market did, added nothing.
+The day on which a stock reacts to its company's results goes on more than others do: on 44 of them what was said at 82 came true on 70,
+so those days are left out here, and nothing is said on them.
 
 It is no call to buy or sell: what the price has done by now is in the price, and from here on the chances of a rise and of a fall
 are about even."""
@@ -21,9 +30,10 @@ import numpy as np
 import model
 
 SLOTS = 9                                   # the hours of research.session_rows
-SIZES = (0.25, 0.6, 1.2)                    # how far it stands from yesterday's close, in usual days: four groups
+SIZES = (0.25, 0.6, 1.2, 2.0)               # how far it stands from yesterday's close, in usual days: five groups
 QS = (0.0, 2.5, 5.0, 10.0, 15.0, 20.0, 25.0, 30.0, 35.0, 40.0, 45.0, 50.0, 55.0, 60.0, 65.0, 70.0, 75.0, 80.0, 85.0, 90.0, 95.0, 97.5, 100.0)
 MIN_ROWS, FIRST_ROWS = 60, 1500             # rows a group needs; rows a market's hour needs before the first graded month
+AGE = 61                                    # closes a stock needs behind it, here and where the forecast is shown: with fewer its usual day is a guess
 ENDS = {"us": 960, "ta": 1045}              # minute of the day of the last trade: 16:00 in New York, 17:25 in Tel Aviv
 BINS = (50, 60, 70, 80, 90, 100)
 OFF, HOLD, BIN_MIN, DAYS_MIN = 5.0, (76.0, 84.0), 200, 100          # the bar, set before the first result was seen
@@ -31,7 +41,8 @@ OFF, HOLD, BIN_MIN, DAYS_MIN = 5.0, (76.0, 84.0), 200, 100          # the bar, s
 
 def day_rows(session, bars, skip=None):
     """One row an hour: (market, slot, day, ticker, watched, x, u). Slot 0 is the open, k the end of the k-th hour of session_rows.
-    x: how far it stood from yesterday's close, u: how far from there it closed, both in usual days. Only whole sessions: on the eve
+    x: how far it stood from yesterday's close, u: how far from there it closed, both in usual days. skip: {ticker: days, as ordinals,
+    on which it reacted to its company's results}, which are not like the rest. Only whole sessions: on the eve
     of a holiday in New York, on a Friday in Tel Aviv and where the feed stopped early an hour says something else of the close."""
     last = {}
     market = lambda t: "ta" if t.endswith(".TA") else "us"
@@ -48,14 +59,16 @@ def day_rows(session, bars, skip=None):
             continue
         c = np.array(b["c"], dtype=float)
         r = model._ret(c)
-        vol, at, m = model.ewma_vol(r), {d: i for i, d in enumerate(b["d"])}, market(t)
+        vol, at, m, out_of = model.ewma_vol(r), {d: i for i, d in enumerate(b["d"])}, market(t), (skip or {}).get(t, ())
         for d, row in rec["x"].items():
             i = at.get(d)
             k = max((j for j, p in enumerate(row) if p), default=-1)
-            if i is None or i < 61 or k < 0 or k != usual[m] or abs(r[i]) > model.BAD_MOVE:
+            if i is None or i < AGE or k < 0 or k != usual[m] or abs(r[i]) > model.BAD_MOVE:
                 continue
             f = c[i] / row[k]                                   # dividends and splits taken out, as in the daily prices
             num, v = date.fromisoformat(d).toordinal(), vol[i]
+            if num in out_of:
+                continue
             points = [(0, b["o"][i])] + [(j + 1, row[j] * f) for j in range(k) if row[j]]
             for s, p in points:
                 if p and p > 0 and abs(p / c[i - 1] - 1) * 100 < model.BAD_MOVE:
@@ -68,12 +81,16 @@ def size_of(a):
 
 
 def _curves(slot, x, u, now):
-    """{slot: [the spread of what was left, along the day's own direction, for each size]}; a size with too few days has the whole hour's."""
+    """{slot: [the spread of what was left, along the day's own direction, for each size]}. A size with too few days has the next
+    smaller one's; the smallest, the whole hour's."""
     v, a, out = u * np.where(x < 0, -1.0, 1.0), np.searchsorted(SIZES, np.abs(x), side="right"), {}
     for s in np.unique(slot[now]):
         here = now & (slot == s)
-        whole = np.percentile(v[here], QS)
-        out[int(s)] = [np.percentile(v[here & (a == k)], QS) if (here & (a == k)).sum() >= MIN_ROWS else whole for k in range(len(SIZES) + 1)]
+        last, out[int(s)] = np.percentile(v[here], QS), []
+        for k in range(len(SIZES) + 1):
+            mine = here & (a == k)
+            last = np.percentile(v[mine], QS) if mine.sum() >= MIN_ROWS else last
+            out[int(s)].append(last)
     return out
 
 
@@ -106,10 +123,10 @@ def _grade(rows):
     return np.array(said), np.array(true), np.array(slots), np.array(inside), len(days)
 
 
-def study(session, bars):
+def study(session, bars, skip=None):
     """{market: {"m": the minute of each slot, "q": its curves, "bins": [[said, came true, n]], "hold": {slot: [inside, n]}, "n", "days",
-    "ok"}} for the markets there is enough of, or None."""
-    rows, out = day_rows(session, bars), {}
+    "ok": may the chance be shown, "okHold": and the two prices}} for the markets there is enough of, or None."""
+    rows, out = day_rows(session, bars, skip), {}
     for m in ("ta", "us"):
         mine = [r for r in rows if r[0] == m]
         if len(mine) < FIRST_ROWS:
@@ -131,8 +148,8 @@ def study(session, bars):
                   "bins": bins, "hold": hold, "n": len(said), "days": days,
                   "right": {int(s): round(100 * float(np.mean((said[slots == s] >= 0.5) == true[slots == s])), 1) for s in np.unique(slots)},
                   "brier": [round(brier(said), 4), round(brier(np.full(len(said), float(true.mean()))), 4)],
-                  "ok": bool(days >= DAYS_MIN and all(abs(a - b) <= OFF for a, b, n in bins if n >= BIN_MIN)
-                             and all(HOLD[0] <= a <= HOLD[1] for a, n in hold.values() if n >= BIN_MIN))}
+                  "ok": bool(days >= DAYS_MIN and all(abs(a - b) <= OFF for a, b, n in bins if n >= BIN_MIN)),
+                  "okHold": bool(days >= DAYS_MIN and all(HOLD[0] <= a <= HOLD[1] for a, n in hold.values() if n >= BIN_MIN))}
     return out or None
 
 
@@ -189,15 +206,18 @@ def grade(book, sid, closes, settled):
         i = at.get(r["d"]) if r["s"] == sid and "c" not in r else None
         if i and settled(r["d"]):
             r["c"] = round((closes[i][1] / closes[i - 1][1] - 1) * 100, 2)
-            r["ok"], r["in"] = (r["c"] > 0) == (r["up"] >= 50), r["lo"] <= r["c"] <= r["hi"]
+            r["ok"] = (r["c"] > 0) == (r["up"] >= 50)
+            if "lo" in r:
+                r["in"] = r["lo"] <= r["c"] <= r["hi"]
             n += 1
     return n
 
 
 def score(book):
-    """Of what was said: {"n", "ok": ended on the likelier side, "said": the chance given to that side on average, "in": inside the two prices}."""
+    """Of what was said: {"n", "ok": ended on the likelier side, "said": the chance given to that side on average, "inN", "in": how many
+    were given with two prices, and ended between them}."""
     done = [r for r in (book or {}).get("rows") or [] if "ok" in r]
-    return {"n": len(done), "ok": sum(r["ok"] for r in done), "in": sum(r["in"] for r in done),
+    return {"n": len(done), "ok": sum(r["ok"] for r in done), "inN": sum("in" in r for r in done), "in": sum(bool(r.get("in")) for r in done),
             "said": round(float(np.mean([max(r["up"], 100 - r["up"]) for r in done])), 1) if done else None}
 
 
@@ -209,12 +229,12 @@ def words(up):
 
 def line(a, prices):
     """The same in one line, for the alert on a sharp move."""
-    return f"⏱ מכאן ועד הסגירה: {words(a['up'])}, במחיר שבין {prices[0]} ל-{prices[1]}."
+    return f"⏱ מכאן ועד הסגירה: {words(a['up'])}" + (f", במחיר שבין {prices[0]} ל-{prices[1]}." if prices else ".")
 
 
 def message(rows, pct):
-    """A block for the summary: rows [(name, move, {"up", "lo", "hi"}, the two prices as text)], or ""."""
+    """A block for the summary: rows [(name, move, {"up", "lo", "hi"}, the two prices as text, or None)], or ""."""
     if not rows:
         return ""
-    return "\n".join(["⏱ <b>איך היום צפוי להסתיים</b>", *[f"• <b>{name}</b> {pct(move)} עכשיו. {words(a['up'])}. סגירה צפויה בין {lo} ל-{hi}" for name, move, a, (lo, hi) in rows],
+    return "\n".join(["⏱ <b>איך היום צפוי להסתיים</b>", *[f"• <b>{name}</b> {pct(move)} עכשיו. {words(a['up'])}" + (f". סגירה צפויה בין {two[0]} ל-{two[1]}" if two else "") for name, move, a, two in rows],
                       "<i>מול הסגירה הקודמת, לפי שנתיים של ימי מסחר: איפה מניות עמדו בשעה הזאת ואיפה סיימו. זה מה שכבר נמצא במחיר, ולא סימן לקנות או למכור.</i>"])
