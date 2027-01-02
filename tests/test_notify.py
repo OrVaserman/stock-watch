@@ -339,6 +339,9 @@ blocks = notify.night_blocks(many)
 assert len(blocks) == 1 + notify.HELD_SHOWN and "20 התראות" in blocks[0] and any("headline 3<" in b for b in blocks)
 assert all("📈" not in b and "💡" in b for b in blocks[1:]) and notify.night_push(many).count("•") == 4
 assert "התראה אחת" in notify.night_blocks(many[:1])[0]
+night = [{"at": "2027-01-01T23:37:26Z", "w": 4, "text": "תיקון"}, {"at": "2027-01-02T00:00:00Z", "w": 3, "text": "עדות"},
+         {"at": "2027-01-02T00:30:00Z", "w": 4, "text": "חוזה"}, {"at": "2027-01-02T02:15:01Z", "w": 5, "text": "מלחמה"}]
+assert [b.split(" · ")[0] for b in notify.night_blocks(night)[1:]] == ["מלחמה", "תיקון", "חוזה", "עדות"], "the phone shows the first lines alone: the weightiest"
 print("12 ok: a busy night stays readable")
 
 # 13. The same event in other words is recognised without the reader; other sums, other events and general news that

@@ -94,10 +94,11 @@ def night_item(rec):
 
 
 def night_blocks(held):
-    """The morning message: everything that waited, weightiest kept if there is a lot, in the order it came."""
+    """The morning message: what waited, the weightiest first, for its first lines are all a phone shows of it; of one weight, in the order it came.
+    On the morning of Jan 2 2027 the war would have stood last, under a correction and a testimony."""
     n = len(held)
     head = "🌙 <b>בזמן שעות השקט</b>: " + ("התראה אחת" if n == 1 else f"{n} התראות")
-    show = sorted(sorted(held, key=lambda r: -r.get("w", 0))[:HELD_SHOWN], key=lambda r: r["at"])
+    show = sorted(held, key=lambda r: (-r.get("w", 0), r["at"]))[:HELD_SHOWN]
     if len(show) < n:
         head += f"\nכאן {len(show)} החשובות, וכל השאר באתר."
     return [head] + [night_item(r) for r in show]
