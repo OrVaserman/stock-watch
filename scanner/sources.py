@@ -27,6 +27,7 @@ FEEDS = [
     {"id": "globes-all", "name": "גלובס, דף הבית", "source": "גלובס", "quality": 1.0, "macro": True,
      "url": "https://www.globes.co.il/webservice/rss/rssfeeder.asmx/FeederNode?iID=2"},
     {"id": "ynet", "name": "ynet כלכלה", "source": "ynet", "macro": True, "url": "https://www.ynet.co.il/Integration/StoryRss6.xml"},
+    {"id": "ynet-news", "name": "ynet חדשות", "source": "ynet", "macro": True, "url": "https://www.ynet.co.il/Integration/StoryRss2.xml"},
     {"id": "maariv", "name": "מעריב כלכלה", "source": "מעריב", "macro": True, "url": "https://www.maariv.co.il/rss/rssfeedskalkalabaarez"},
     # TheMarker's feed (themarker.com/srv/tm-all-articles) was tried on Dec 22 for the Tel Aviv companies and
     # answered HTTP 403 to the scanner, like Maya and GlobeNewswire before it: not read. Funder (rssNews.aspx) answered 403 as well on
@@ -57,9 +58,9 @@ FEEDS = [
 # has it. A search by a company's name finds a headline only once it ranks there: from Dec 27 to Jan 1 the weighty headlines of Bizportal,
 # Globes and Ice were found that way a median of 110 to 210 minutes after they were published, those of American sites within 40.
 SITES = [
-    {"id": "s-calcalist", "name": "כלכליסט, דרך Google", "site": "calcalist.co.il"},
-    {"id": "s-themarker", "name": "TheMarker, דרך Google", "site": "themarker.com"},
-    {"id": "s-bizportal", "name": "ביזפורטל, דרך Google", "site": "bizportal.co.il"},
+    {"id": "s-calcalist", "name": "כלכליסט, דרך Google", "site": "calcalist.co.il", "macro": True},
+    {"id": "s-themarker", "name": "TheMarker, דרך Google", "site": "themarker.com", "macro": True},
+    {"id": "s-bizportal", "name": "ביזפורטל, דרך Google", "site": "bizportal.co.il", "macro": True},
     {"id": "s-ice", "name": "אייס, דרך Google", "site": "ice.co.il"},
     {"id": "s-funder", "name": "פאנדר, דרך Google", "site": "funder.co.il"},
     {"id": "s-passportnews", "name": "פספורטניוז (תעופה), דרך Google", "site": "passportnews.co.il"},

@@ -1,0 +1,121 @@
+"""News of the war: what counts as it, from where it comes, and how much of it rings.
+Run: python tests/test_war.py"""
+import json
+import os
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+os.environ["GEMINI_API_KEY"] = "test-key"            # a reader exists: the headlines may wait for it
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scanner"))
+import notify  # noqa: E402
+import scan  # noqa: E402
+import sources  # noqa: E402
+import war  # noqa: E402
+
+UTC, IL = timezone.utc, ZoneInfo("Asia/Jerusalem")
+NOW = datetime(2027, 1, 2, 2, 40, tzinfo=UTC)
+
+# 1. What counts: a side and an act, in either language and order
+YES = ["U.S. strikes Iran nuclear sites", "US and Israel launch strikes on Iran", "Israel attacks Iran", "Trump says U.S. bombed Iranian targets",
+       "Explosions heard in Tehran", "Iran fires dozens of missiles at Israel", "Iran vows retaliation after U.S. strikes", "Israel closes its airspace",
+       "Houthis attack tanker in Red Sea", "Hezbollah rockets hit northern Israel", "Missiles at central Israel",
+       "Oil prices climb, bitcoin slides as U.S. and Israel launch new strikes on Iran", "Oil jumps as Iran war widens",
+       'ארה"ב וישראל תקפו באיראן', 'צה"ל תוקף בטהרן', "ישראל תקפה מטרות באיראן", "איראן שיגרה טילים לישראל", "מתקפת טילים מאיראן", "המרחב האווירי נסגר",
+       "המרחב האווירי של ישראל נסגר עד להודעה חדשה", "פיקוד העורף: אין לימודים מחר", "הבורסה ביום שאחרי התקיפה באיראן", "חיזבאללה ירה טילים לצפון"]
+NO = ["Elbit wins $100 million missile contract", "Israel's Rafael unveils new missile interceptor", "Software war heats up between OpenAI and Anthropic",
+      "Iran nuclear talks resume in Oman", "Trump eases Iran sanctions", "Price war: Israeli supermarkets cut prices", "AI chip war with China escalates",
+      "Elbit sells UK drone engine factory after years of anti-Israel attacks", "Iran ceasefire enters into force after strikes", "Warner Bros deal", "", None,
+      "הפסקת האש עם איראן נכנסה לתוקף", "ההסכם עם איראן נכנס לתוקף", "אלביט זכתה בחוזה לטילים", "מלחמת המחירים של הבנקים", "איראן והסנקציות: מה הלאה"]
+assert [t for t in YES if not war.about(t)] == [] and [t for t in NO if war.about(t)] == []
+assert {scan.match_rule(t, scan.MACRO_RULES)["label"] for t in YES} == {"הסלמה ביטחונית"}
+assert scan.match_rule("Iran and Israel agree to a ceasefire", scan.MACRO_RULES)["label"] == scan.match_rule("הפסקת אש עם איראן", scan.MACRO_RULES)["label"] == "רגיעה ביטחונית"
+assert scan.match_rule("Elbit wins $100 million missile contract", scan.MACRO_RULES) is None and scan.match_rule("Fed cuts rates again", scan.MACRO_RULES)["label"] == "הורדת ריבית"
+print("1 ok: what counts as the war")
+
+
+# 2. It comes from the papers that are read whole, as general news; the rest of their front page does not
+class R:
+    def __init__(self, content=b""):
+        self.status_code, self.content, self.text = 200, content, content.decode("utf-8", "ignore")
+
+
+def rss(titles, at=NOW - timedelta(minutes=20)):
+    row = lambda t: f"<item><title>{t}</title><link>https://x/{abs(hash(t))}</link><pubDate>{at:%a, %d %b %Y %H:%M:%S} GMT</pubDate></item>"
+    return ("<?xml version='1.0' encoding='utf-8'?><rss><channel>" + "".join(map(row, titles)) + "</channel></rss>").encode("utf-8")
+
+
+FRONT = {"cnbc.com/id/100003114": ["U.S. strikes Iran nuclear sites", "Ten recipes for the new year"], "StoryRss2.xml": ["צה״ל תוקף בטהרן", "הזמרת השיקה אלבום"],
+         "twz.com": ["Iran fires missiles at a US base"]}            # a trade paper is not asked for general news
+calls = []
+scan.fetch_news = lambda q, lang, *a, **k: calls.append(q) or ([{"title": "הבורסה ביום שאחרי התקיפה באיראן", "at": NOW - timedelta(minutes=9), "url": "u", "source": "כלכליסט"}] if "calcalist" in q else [])
+get = lambda url, headers=None, **kw: R(rss(next((v for k, v in FRONT.items() if k in url), [])))
+STOCKS = [{"id": "poli", "name": "בנק הפועלים", "ticker": "POLI.TA", "category": "banks", "status": "traded", "match": ["הפועלים"]}]
+got, _, _, status = scan.extra_sources(STOCKS, set(), NOW, {"started": {f["id"]: "2026-12-01" for f in sources.FEEDS}}, "2027-01-02", 4, get, {"id": "macro"})
+assert sorted((e["via"], e["stockId"], e["title"]) for e in got) == [("cnbc", "macro", "U.S. strikes Iran nuclear sites"), ("s-calcalist", "macro", "הבורסה ביום שאחרי התקיפה באיראן"),
+                                                                     ("ynet-news", "macro", "צה״ל תוקף בטהרן")], got
+assert all(e["rule"] == "geopolitics" and e["weight"] == 3 and not e["important"] and not e["norule"] for e in got)
+print("2 ok: from the papers that are read whole")
+
+# 3. The reader sees it within a quarter of an hour, when it has used up its calls for now
+asked = []
+scan.classify_allowance = lambda now=None: 0
+
+
+def reader(kind, system, user, max_tokens=0, **k):
+    asked.append(json.loads(user))
+    scan.LLM["ok"] = datetime.now(UTC).isoformat(timespec="seconds")
+    return {"items": [{"i": x["i"], "relevant": True, "type": "geopolitics", "dir": 0, "weight": 4, "he": "ארה״ב תקפה באיראן", "kind": "fact", "effects": {"defense": 1, "aviation": -1}} for x in asked[-1]]}
+
+
+scan.ask_model = reader
+fresh = lambda title, **k: dict({"id": title[:9], "stockId": "macro", "title": title, "at": scan.iso(NOW), "foundAt": scan.iso(NOW), "source": "CNBC", "quality": 0.9, "norule": False,
+                                 "rule": "geopolitics", "label": "הסלמה ביטחונית", "weight": 3, "classifiedBy": "rules", "dir": 0, "important": False, "impact": "flat", "url": ""}, **k)
+
+
+def read(minutes, *events):
+    asked.clear()
+    scan.READ_IDS.clear()
+    scan.CALLS.clear()
+    scan.CALLS["read"], scan.BUDGET["used"] = 50, 0
+    scan.LLM.clear()
+    scan.LLM["ok"] = (datetime.now(UTC) - timedelta(minutes=minutes)).isoformat(timespec="seconds")
+    scan.refine_with_model(list(events), {}, waits=lambda e: True, ripe=lambda new: True)
+    return len(asked)
+
+
+assert read(war.WAIT_MIN - 2, fresh(YES[0])) == 0 and read(war.WAIT_MIN + 1, fresh(YES[0])) == 1
+assert read(war.WAIT_MIN + 1, fresh("Fed officials differ on rates")) == 0, "the rest keep to the pace"
+scan.CALLS["read"] = 10 ** 6
+before = len(asked)
+scan.refine_with_model([fresh(YES[1])], {}, waits=lambda e: True, ripe=lambda new: True)
+assert len(asked) == before, "a day's calls are a day's calls"
+assert "a war is weighed by its turns" in scan.CLASSIFY_SYSTEM
+print("3 ok: read without waiting for the pace")
+
+# 4. One alert in some hours, unless the next is weightier
+ev = lambda title, weight=4, minutes=0, sid="macro": {"stockId": sid, "title": title, "weight": weight, "dir": 0, "at": scan.iso(NOW + timedelta(minutes=minutes))}
+log = []
+notify.remember(log, ev(YES[0]), scan.iso(NOW))
+at = lambda minutes: NOW + timedelta(minutes=minutes)
+weigh = notify.term_weights([])
+assert notify.hold_back(ev(YES[5], minutes=90), log, at(90), (), weigh) == "again" and notify.hold_back(ev(YES[5], 5, 90), log, at(90), (), weigh) == ""
+assert notify.hold_back(ev(YES[5], minutes=250), log, at(250), (), weigh) == "", "the next one, hours later"
+assert notify.hold_back(ev("Iran and Israel agree to a ceasefire", minutes=60), log, at(60), (), weigh) == "", "its end is news of another kind"
+assert notify.hold_back(ev("Fed raises rates by a quarter point", minutes=60), log, at(60), (), weigh) == ""
+assert notify.hold_back(ev("Iran war lifts El Al shares", minutes=60, sid="elal"), log, at(60), (), weigh) == "", "a company's own news is not meant"
+print("4 ok: one alert in some hours")
+
+# 5. After a turn since the last close the morning's ranges come with a word of caution
+il = lambda d, h, m=0: datetime(2027, 1, d, h, m, tzinfo=IL)
+row = [{"id": "poli", "name": "בנק הפועלים", "focus": True, "currency": "ILS", "barDate": "2027-01-01", "reach": {"d": "2027-01-04", "lo": -2.3, "hi": 2.4, "pLo": 77.3, "pHi": 81.0, "why": "weekend"}}]
+told = dict(fresh(YES[0]), classifiedBy="model", kind="fact", weight=4, titleHe="ארה״ב תקפה באיראן", at=scan.iso(il(2, 3)))
+say = lambda *events: scan.reach_block(row, [], il(4, 9, 1), events)
+assert "⚠️ מאז הסגירה האחרונה: ארה״ב תקפה באיראן." in say(told) and "ולא על ימים שאחרי אירוע כזה" in say(told)
+for quiet in (dict(told, weight=3), dict(told, kind="opinion"), dict(told, classifiedBy="rules"), dict(told, at=scan.iso(il(1, 12))), dict(told, stockId="elal"), dict(told, title="Fed raises rates")):
+    assert "⚠️" not in say(quiet) and "היכן צפויה הסגירה היום" in say(quiet), quiet
+assert "⚠️" in say(dict(told, title="Israel and Iran agree to a ceasefire")) and "⚠️" not in say(dict(told, title="Russia and Ukraine agree to a ceasefire"))
+assert war.turn([told, dict(told, id="b", weight=5, titleHe="מלחמה")], il(1, 14), scan.parse_iso)["titleHe"] == "מלחמה"
+print("5 ok: a word of caution under the ranges")
+print("ALL OK")

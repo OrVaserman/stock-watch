@@ -13,6 +13,8 @@ import re
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+import war
+
 IL = ZoneInfo("Asia/Jerusalem")
 LRM = "\u200e"
 
@@ -283,10 +285,14 @@ def hold_back(e, log, now, names=(), weigh=None):
     day before; but among them were real news (Anthropic's decision to slow down, a day after its head called for
     regulation), so kind and direction alone do not decide.
 
+    The war has a measure of its own: after an alert on it another one waits some hours, unless it is weightier (war.spoken_for).
+
     Such a headline stays on the site, counts in the forecast like any other, and is mentioned in the next summary."""
     weight = e.get("weight", 1)
     if weight < 5 and now - _at(e["at"]) > timedelta(hours=OLD_HOURS):
         return "old"
+    if war.spoken_for(e, log, now, _at):
+        return "again"
     for t in log or []:
         if (t["s"] == e["stockId"] and now - _at(t["at"]) < timedelta(hours=TOLD_HOURS)
                 and t.get("w", 1) >= weight and t.get("d", 0) * (e.get("dir") or 0) >= 0
