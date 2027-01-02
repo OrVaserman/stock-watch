@@ -998,7 +998,7 @@ def maya_events(reports, stocks, known, now):
         for st in stocks:
             if not st.get("ticker", "").endswith(".TA"):
                 continue
-            if not any(m in text.lower() for m in [x.lower() for x in st.get("match", [])] + [st["name"].lower()]):
+            if not names_it(text, [*st.get("match", []), st["name"]]):
                 continue
             eid = hashlib.sha1(f"{st['id']}maya{rep_['code']}".encode()).hexdigest()[:16]
             if eid in known:
@@ -2575,7 +2575,9 @@ SEARCH_TERMS_SYSTEM = """You help a news scanner not miss material news about on
 Return only JSON: {"queries": [up to 4 short news-search phrases, English or Hebrew, that would find material news the
 company name alone misses: main products, subsidiaries, big customers or programmes, current CEO or founder],
 "aliases": [up to 4 distinctive names that, when they appear in a headline, almost surely mean this company: product or
-brand names, a subsidiary, the CEO's full name. Never generic words]}"""
+brand names, a subsidiary, the CEO's full name. Never generic words],
+"he": the company's name in Hebrew letters as Israeli newspapers write it (אנבידיה for Nvidia), or "" when they write it in Latin letters,
+when you are not sure, or when the word also means something else (אפל is "dark", אמזון a river)}"""
 GENERIC = {"stock", "stocks", "shares", "company", "bank", "ai", "chip", "chips", "defense", "airline", "israel", "the",
            "group", "systems", "technologies", "holdings", "industries", "inc", "ltd"}
 
@@ -2590,7 +2592,9 @@ def ai_search_terms(stock, recent):
     qs = [str(q).strip()[:60] for q in (got.get("queries") or []) if str(q).strip()][:4]
     al = [str(a).strip()[:40] for a in (got.get("aliases") or [])
           if len(str(a).strip()) >= 4 and str(a).strip().lower() not in GENERIC][:4]
-    return {"queries": qs, "aliases": al}
+    he = " ".join(str(got.get("he") or "").split())          # a stock added by its English name had no Hebrew headlines: Nvidia, until Jan 2 2027
+    he = he if re.fullmatch(r"[א-ת][א-ת '\"׳״-]{4,29}", he) and not any(HEB_RE.search(m) for m in [stock.get("name") or "", *stock.get("match", [])]) else ""
+    return dict({"queries": qs, "aliases": al}, **({"he": he} if he else {}))
 
 
 MEND_SYSTEM = """You proofread short Hebrew texts about the stock market, written or translated by a machine. In each one "suspect" lists the words that a word list does not know, or that contain letters of another alphabet. Most are slips: a misspelled, cut or garbled word. Some are correct names or rare words.
@@ -3076,6 +3080,13 @@ def queries_for(stock, full, extra, ai=(), qstats=None, scan_n=0):
     return out
 
 
+def names_it(title, terms, ticker=""):
+    """Does a headline name the company? terms: what it is called, each as a word of its own: until Jan 2 2027 three letters inside
+    another word were enough, and "Amazon CEO says the Mamdani-backed delivery bill..." was given to AMD. ticker: counts by itself in
+    capitals and from four letters on ("KTOS Rises 8%"); a shorter one is a word too often."""
+    return sources.mentions(title, terms) or bool(len(ticker or "") >= 4 and re.search(rf"(?<![A-Za-z]){re.escape(ticker)}(?![A-Za-z])", title or ""))
+
+
 # What moves a whole sector often does not name the company. On Dec 15 2026 the five big banks in Tel Aviv fell by 2.5 to 3.3 percent
 # and on Dec 29 they rose by 1.1 to 2.1, while their index stood nearly still, and both times the owner was told of Hapoalim that no
 # reason was found: the bot knew of no other bank, and read only headlines with Hapoalim in them. So for a sector of which
@@ -3107,14 +3118,14 @@ def collect_events(stock, known_ids, now, full=True, extra=(), ai=None, qstats=N
     is_macro = stock["id"] == "macro"
     rules = MACRO_RULES if is_macro else COMPANY_RULES
     ai = ai or {}
-    match = [m.lower() for m in stock.get("match", []) + stock.get("leaders", []) + list(ai.get("aliases", []))]
+    match = [m.lower() for m in stock.get("match", []) + stock.get("leaders", []) + list(ai.get("aliases", [])) + [ai.get("he")] if m]
     # headlines usually name a leader by surname only; short surnames would match unrelated words
     match += [n.split()[-1].lower() for n in stock.get("leaders", []) if len(n.split()[-1]) >= 5]
     if stock.get("display") and len(stock["display"]) >= 3:
         match.append(f"({stock['display'].lower()})")
     skip = [m.lower() for m in stock.get("notMatch", [])]   # a namesake company ("אלביט הדמיה")
     new = []
-    qs = queries_for(stock, full, extra, ai.get("queries", []), qstats, scan_n)
+    qs = queries_for(stock, full, extra, [*ai.get("queries", []), *([ai["he"]] if ai.get("he") else [])], qstats, scan_n)
     jobs = [("google", q) for q in qs]
     if stock.get("focus") and not is_macro:     # the last day alone, in each language, every scan
         en = next((q for q in qs if not re.search(r"[֐-׿]", q)), None)
@@ -3150,7 +3161,7 @@ def collect_events(stock, known_ids, now, full=True, extra=(), ai=None, qstats=N
             title = item["title"]
             if not title or (now - item["at"]) > timedelta(days=3) or NOT_NEWS_RE.search(title):
                 continue
-            if by and not any(m in title.lower() for m in by):
+            if by and not (any(m in title.lower() for m in by) if whole else names_it(title, by, stock.get("display"))):
                 continue
             if out_ and any(m in title.lower() for m in out_):
                 continue
@@ -3161,7 +3172,7 @@ def collect_events(stock, known_ids, now, full=True, extra=(), ai=None, qstats=N
             st_e["new"] += 1
             qrec[1] += 1
             new.append(build_event(stock, item, eid, q, engine, now, rules, match))
-            if whole and not any(m in title.lower() for m in match):
+            if whole and not names_it(title, match):
                 new[-1].update(sect=1, subject=1)
     return new
 
@@ -5153,7 +5164,7 @@ def backfill_step(bf, stocks, stocks_by_id, now, today, begun=None):
                     if not title or not (window[0] <= item["at"].date().isoformat() <= window[1]):
                         continue
                     bf["inWindow"] += 1
-                    if match and not any(m in title.lower() for m in match):
+                    if match and not names_it(title, match, st.get("display")):
                         continue
                     rule = match_rule(title, COMPANY_RULES, match, st.get("leaders", []))
                     negated = bool(rule) and any(n in title.lower() for n in NEGATIONS) and rule["type"] not in ("management", "delay")

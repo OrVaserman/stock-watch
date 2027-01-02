@@ -208,7 +208,7 @@ scan.reddit_posts = lambda terms: None
 scan.fetch_sentiment = lambda sym: None
 scan.fetch_outside = lambda ticker: []
 scan.daily_thesis = lambda *a, **k: False
-scan.ai_search_terms = lambda *a, **k: None
+terms_of, scan.ai_search_terms = scan.ai_search_terms, lambda *a, **k: None
 scan.second_look = lambda *a, **k: None
 scan.research.BARS, scan.research.ARCHIVE, scan.research.MODEL = tmp / "bars.json", tmp / "archive.json", tmp / "model.json"
 scan.research.HOURS, scan.research.fetch_hours = tmp / "hours.json", lambda ticker, first: []
@@ -320,5 +320,12 @@ fresh()
 for k in range(15):
     scan.run(AT + timedelta(minutes=5 * k))
 assert len(due) == len(set(due)) == scan.SUGGEST_DAILY, due
+ask, scan.ask_model = scan.ask_model, lambda *a, **k: {"queries": ["Intel 18A"], "aliases": ["Lip-Bu Tan", "ai"], "he": HE}
+INTC = {"id": "intc", "name": "Intel", "nameEn": "Intel Corporation", "match": ["intel"]}
+for HE, want in (("אינטל", "אינטל"), ("אפל", None), ("Intel", None), ("", None), (None, None)):
+    assert terms_of(INTC, []).get("he") == want, HE
+HE = "אינטל"
+assert terms_of(INTC, []) == {"queries": ["Intel 18A"], "aliases": ["Lip-Bu Tan"], "he": "אינטל"} and "he" not in terms_of(dict(INTC, match=["intel", "אינטל"]), [])
+scan.ask_model = ask
 print("6 ok: search suggestions")
 print("all queue checks passed")

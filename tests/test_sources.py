@@ -46,6 +46,9 @@ assert sources.mentions("AMD unveils a new chip", ["amd"])
 assert sources.mentions("Why AMD's stock fell", ["amd"])
 assert sources.mentions("רווחי שיא לפועלים ברבעון", ["פועלים"]) and sources.mentions("בנק הפועלים", ["הפועלים"])
 assert not sources.mentions("ההפועליםיות", ["פועלים"])
+assert not sources.mentions("Amazon CEO says the Mamdani-backed delivery bill makes business untenable", ["amd"]) and sources.mentions("Will that reveal more Nvidias?", ["nvidia"])
+assert sources.mentions("אל-על מגדילה את צי המטוסים", ["אל על"]) and sources.mentions("מטוס של אל־על", ["אל על"]) and sources.mentions("El-Al adds flights", ["el al"])
+assert sources.mentions("״נקסט ויז׳ן לא על המדף״", ["נקסט ויז'ן"]) and sources.mentions("תע״א חתמה על חוזה", ['תע"א']) and not sources.mentions("אריתריאה", ["ארית"])
 assert sources.tickers_in("Kratos (Nasdaq: KTOS) said") == {"KTOS"}
 
 # ---- feeds ------------------------------------------------------------------

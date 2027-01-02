@@ -28,10 +28,9 @@ FEEDS = [
      "url": "https://www.globes.co.il/webservice/rss/rssfeeder.asmx/FeederNode?iID=2"},
     {"id": "ynet", "name": "ynet כלכלה", "source": "ynet", "macro": True, "url": "https://www.ynet.co.il/Integration/StoryRss6.xml"},
     {"id": "maariv", "name": "מעריב כלכלה", "source": "מעריב", "macro": True, "url": "https://www.maariv.co.il/rss/rssfeedskalkalabaarez"},
-    {"id": "funder", "name": "פאנדר", "source": "פאנדר", "url": "https://www.funder.co.il/rssNews.aspx"},
-    {"id": "calcalist", "name": "כלכליסט", "source": "כלכליסט", "macro": True, "url": "https://www.calcalist.co.il/GeneralRSS/0,16335,L-8,00.xml"},
     # TheMarker's feed (themarker.com/srv/tm-all-articles) was tried on Dec 22 for the Tel Aviv companies and
-    # answered HTTP 403 to the scanner, like Maya and GlobeNewswire before it: not read.
+    # answered HTTP 403 to the scanner, like Maya and GlobeNewswire before it: not read. Funder (rssNews.aspx) answered 403 as well on
+    # Jan 2 2027, and at the one address of a Calcalist feed that could be found (GeneralRSS/0,16335,L-8,00.xml) there is none: 404.
     # GlobeNewswire's feed answered HTTP 403 to the scanner on every day from Dec 12 to Dec 21 and was removed;
     # PR Newswire is the wire that answers (the all-releases feed listed on its own RSS page)
     {"id": "prnewswire", "name": "הודעות לעיתונות (PR Newswire)", "source": "PR Newswire", "quality": 0.9, "tickers": True,
@@ -76,18 +75,25 @@ class SourceError(Exception):
     """A source that refused or failed. Carries a short code that is safe to publish: no URL, no key."""
 
 
+# one name, written in several ways: אל-על and אל על, תע״א and תע"א, נקסט ויז׳ן and נקסט ויז'ן
+SAME = str.maketrans({**dict.fromkeys("׳’‘`´", "'"), **dict.fromkeys("״“”„", '"'), **dict.fromkeys("־-–—", " ")})
+
+
+def plain(text):
+    return re.sub(r"\s+", " ", (text or "").lower().translate(SAME)).strip()
+
+
 def mentions(text, terms):
-    """Is one of the terms in the text as a word of its own? "amd" must not match "Amdocs". A Hebrew term may
-    carry the one- or two-letter prefixes Hebrew attaches to a name (ב, ל, ו, ה, מ, ש, כ)."""
-    low = (text or "").lower()
-    for t in terms:
-        t = (t or "").lower().strip()
+    """Is one of the terms in the text as a word of its own? "amd" must not match "Amdocs" or "Mamdani"; "Nvidias" is Nvidia. A
+    Hebrew term may carry the one- or two-letter prefixes Hebrew attaches to a name (ב, ל, ו, ה, מ, ש, כ)."""
+    low = plain(text)
+    for t in map(plain, terms):
         if not t or t not in low:
             continue
-        if re.search(r"[\u0590-\u05ff]", t):
-            pat = r"(?<![\u0590-\u05ff])[ובלמהשכ]{0,2}" + re.escape(t) + r"(?![\u0590-\u05ff])"
+        if re.search(r"[א-ת]", t):                # the quotation marks of Hebrew, ״ and ׳, are not letters
+            pat = r"(?<![א-ת])[ובלמהשכ]{0,2}" + re.escape(t) + r"(?![א-ת])"
         else:
-            pat = r"(?<![a-z0-9])" + re.escape(t) + r"(?![a-z0-9])"
+            pat = r"(?<![a-z0-9])" + re.escape(t) + r"s?(?![a-z0-9])"
         if re.search(pat, low):
             return True
     return False

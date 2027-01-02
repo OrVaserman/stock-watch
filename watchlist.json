@@ -107,10 +107,13 @@
       "status": "private",
       "statusNote": "החברה הביטחונית של פאלמר לאקי, מייסד אוקיולוס. פרטית ולא נסחרת.",
       "queries": [
-        "Anduril Industries"
+        "Anduril Industries",
+        "אנדוריל"
       ],
       "match": [
-        "anduril"
+        "anduril",
+        "אנדוריל",
+        "פאלמר לאקי"
       ],
       "leaders": [
         "Palmer Luckey"
@@ -137,7 +140,8 @@
       "match": [
         "אל על",
         "el al airlines",
-        "el al israel"
+        "el al israel",
+        "el al"
       ]
     },
     {
@@ -217,7 +221,8 @@
       "match": [
         "נקסט ויז'ן",
         "נקסט ויזן",
-        "next vision"
+        "next vision",
+        "nextvision"
       ]
     },
     {
@@ -237,7 +242,8 @@
       "match": [
         "ארית",
         "רשף טכנולוגיות",
-        "aryt"
+        "aryt",
+        "reshef technologies"
       ]
     },
     {
@@ -257,7 +263,8 @@
       "match": [
         "מנועי בית שמש",
         "בית שמש מנועים",
-        "bet shemesh engines"
+        "bet shemesh engines",
+        "beit shemesh engines"
       ]
     },
     {
@@ -275,7 +282,8 @@
         "Kratos Defense"
       ],
       "match": [
-        "kratos"
+        "kratos",
+        "קרטוס"
       ],
       "leaders": [
         "Eric DeMarco"
@@ -299,7 +307,8 @@
         "AeroVironment"
       ],
       "match": [
-        "aerovironment"
+        "aerovironment",
+        "אירוויירונמנט"
       ],
       "leaders": [
         "Wahid Nawabi"
@@ -364,11 +373,14 @@
       "leaders": [],
       "queries": [
         "NVIDIA",
-        "NVIDIA Corporation"
+        "NVIDIA Corporation",
+        "אנבידיה"
       ],
       "match": [
         "nvidia",
-        "nvidia corporation"
+        "nvidia corporation",
+        "אנבידיה",
+        "אנווידיה"
       ],
       "ticker": "NVDA",
       "display": "NVDA",

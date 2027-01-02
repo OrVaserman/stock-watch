@@ -1085,6 +1085,26 @@ assert "for e in feed.entries[:100]:" in _src and "entries[:100 if window else 3
 print("focus search checks passed")
 
 
+# ---- whose headline is it: a name is a word of its own, in either language, and a ticker counts in capitals ----
+HEADS = {"Amazon CEO says the Mamdani-backed delivery bill makes business untenable": [], "NVDA Halts China Shipments": ["nvda"], "AMD and Nvidias of the world": ["amd", "nvda"],
+         "אנבידיה תקים קמפוס בקריית טבעון": ["nvda"], "רפאל ואנדוריל בדרך לעסקת ענק": ["anduril", "rafael"], "מי זה פאלמר לאקי": ["anduril"], "אל-על מגדילה את הצי": ["elal"],
+         "El Al adds flights to New York": ["elal"], "KTOS Rises 8% as drones soar": ["ktos"], "The ants marched on, poli sci students say": [], "תע״א חתמה על חוזה": ["iai"],
+         "Beit Shemesh Engines wins an order": ["bsen"], "״נקסט ויז׳ן לא על המדף״": ["nxsn"], "הבורסה באריתריאה": []}
+_old_news, LIST = scan.fetch_news, json.loads((Path(__file__).resolve().parent.parent / "watchlist.json").read_text(encoding="utf-8"))["stocks"]
+_t = datetime(2026, 12, 29, 13, 0, tzinfo=timezone.utc)
+scan.fetch_news = lambda q, lang, window=None, fresh=False: [{"title": t, "source": "x", "url": "u", "at": _t} for t in HEADS]
+whose = {t: [] for t in HEADS}
+for st_ in LIST:
+    for e in scan.collect_events(st_, set(), _t, full=False):
+        whose[e["title"]].append(st_["id"])
+assert {t: sorted(w) for t, w in whose.items()} == HEADS, {t: w for t, w in whose.items() if sorted(w) != HEADS[t]}
+intc, asked = {"id": "intc", "name": "Intel", "nameEn": "Intel Corporation", "display": "INTC", "queries": ["Intel"], "match": ["intel"]}, []
+scan.fetch_news = lambda q, lang, window=None, fresh=False: asked.append((q, lang)) or [{"title": "אינטל תסגור מפעל", "source": "x", "url": "u", "at": _t}]
+assert not scan.collect_events(intc, set(), _t, full=True) and len(scan.collect_events(intc, set(), _t, full=True, ai={"queries": [], "aliases": [], "he": "אינטל"})) == 1 and ("אינטל", "he") in asked
+scan.fetch_news = _old_news
+print("whose headline checks passed")
+
+
 # ---- a bank's sector: read by its own name, looked up when the stock jumps ----
 asked = []
 def _sector(q, lang, window=None, fresh=False):
